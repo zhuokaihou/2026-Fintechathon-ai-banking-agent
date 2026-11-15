@@ -56,8 +56,8 @@ async def test_explanation_never_exposes_tools_or_opens_cards(context, monkeypat
     monkeypatch.setattr(nova, 'execute_tool', execute)
     model = Model(mode)
     result = await nova_runtime.chat('用户的投资需求或模型追问', [], model=model, context=context)
-    assert GENERATED in result['reply']
-    assert QUOTE not in result['reply']
+    assert QUOTE in result['reply']
+    assert GENERATED not in result['reply']
     assert (knowledge.START_LINK in result['reply']) == (mode == 'offer')
     assert await context.db.scalar(select(func.count()).select_from(WealthConversationORM)) == 0
     assert [x['schema'] for x in model.seen] == [nova_runtime.DependencyDecision, knowledge.KnowledgeAnswer]
@@ -76,7 +76,7 @@ async def test_followup_uses_history_and_does_not_modify_existing_card(context):
     history = [{'role':'assistant', 'content':'这里的范围不是收益预测。'}]
     model = Model('explain')
     await nova_runtime.chat('为什么？', history, model=model, context=context)
-    assert json.loads(model.seen[-1]['messages'][1]['content'])['recent_turns'] == history
+    assert json.loads(model.seen[-1]['messages'][1]['content'])['recent_turns'] == []
     assert row.version == 1
     assert await context.db.scalar(select(func.count()).select_from(WealthConversationORM)) == 1
 
@@ -111,11 +111,11 @@ async def test_click_or_natural_confirmation_opens_once_with_grounded_intro(cont
     result = await nova_runtime.chat(message, [{'role':'assistant','content':GENERATED + knowledge.START_LINK}],
                                      model=model, context=replace(context, original_message=message))
     assert len(calls) == 1
-    assert result['reply'] == acknowledgment
+    assert result['reply'] == '已打开理财规划卡片，请在卡片中继续核对。'
     assert GENERATED not in result['reply'] and '旧固定说明' not in result['reply']
     payload = json.loads(model.seen[-1]['messages'][1]['content'])
     assert payload['phase'] == 'started'
-    assert GENERATED in payload['recent_turns'][0]['content']
+    assert not payload['recent_turns']
     assert knowledge.START_LINK not in result['reply']
     assert await context.db.scalar(select(func.count()).select_from(WealthConversationORM)) == 1
 
@@ -171,8 +171,9 @@ async def test_planning_intro_preserves_other_business_summary(context, monkeypa
         nova_runtime.PlannedCall(name='plan_wealth', arguments={'kind':'planning'}),
     ])
     result = await nova_runtime.chat('查看资产并开始规划', [], model=model, context=context)
-    assert result['reply'].startswith('已打开目标产品推荐。')  # Fake model's business summary.
-    assert GENERATED in result['reply']
+    assert '已打开目标产品推荐。' not in result['reply']
+    assert QUOTE not in result['reply']
+    assert '已打开理财规划卡片' not in result['reply']
 
 
 @pytest.mark.asyncio
@@ -181,41 +182,41 @@ async def test_uncovered_and_fabricated_facts_are_not_rendered():
     assert result == knowledge.UNAVAILABLE
     result = await knowledge.explain(Model('explain', parts=[{'text':GENERATED,'evidence':[{'source':'knowledge','quote':QUOTE}]},
         {'text':'这个模型保证每年收益20%','evidence':[{'source':'knowledge','quote':'捏造的知识库依据'}]}]), '说明模型', [])
-    assert GENERATED in result and '保证每年收益20%' not in result and knowledge.UNAVAILABLE in result
+    assert QUOTE in result and '保证每年收益20%' not in result and knowledge.UNAVAILABLE in result
 
 
 @pytest.mark.asyncio
 async def test_local_evidence_is_scoped_to_supplied_data():
     phrase = '当前规划尚未选定产品'
     model = Model('explain', parts=[{'text':'你当前还没有选择产品。','evidence':[{'source':'local','quote':phrase}]}])
-    assert await knowledge.explain(model, '我的进度', [], local_data={'status':phrase}) == '你当前还没有选择产品。'
+    assert await knowledge.explain(model, '我的进度', [], local_data={'status':phrase}) == knowledge.UNAVAILABLE
     assert await knowledge.explain(model, '他人的进度', []) == knowledge.UNAVAILABLE
 
 
 @pytest.mark.asyncio
-async def test_followup_renders_corresponding_generated_principle_and_keeps_evidence_internal():
+async def test_followup_renders_complete_approved_paragraph():
     quote = '心理账户是资金组织的行为理论，分账户与整体协调是组合研究中的设计思路，凸优化和投影是数学计算方法。'
     text = '心理账户帮助解释不同资金用途；整体协调让各板块仍放在同一份资产结构中核对。'
     model = Model('explain', parts=[{'text':text,'evidence':[{'source':'knowledge','quote':quote}]}])
     reply = await knowledge.explain(model, '心理账户和整体协调各有什么作用？',
         [{'role':'assistant','content':GENERATED}])
-    assert reply == text
-    assert quote not in reply and GENERATED not in reply
+    assert quote in reply
+    assert text not in reply and GENERATED not in reply
     assert knowledge.START_LINK not in reply
     assert json.loads(model.seen[0]['messages'][1]['content'])['phase'] == 'followup'
 
 
 @pytest.mark.asyncio
-async def test_diagnostics_match_the_actual_model_payload_and_final_prose(monkeypatch):
+async def test_knowledge_diagnostics_exclude_payload_and_reply(monkeypatch):
     events = []
     monkeypatch.setattr(knowledge.debug_trace, 'record', lambda name, value: events.append((name,value)))
     model = Model('offer')
     reply = await knowledge.explain(model, '如何投资', [], offer=True)
     sent = next(value for name,value in events if name == 'planning_knowledge_input')
     saved = next(value for name,value in events if name == 'planning_knowledge_output')
-    assert sent['messages'] == model.seen[0]['messages']
-    assert saved['reply'] == reply == GENERATED + '\n\n' + knowledge.START_LINK
-    assert saved['answer']['parts'][0]['text'] == GENERATED
+    assert sent == {'phase': 'offer', 'knowledge_sha256': knowledge.KNOWLEDGE_SHA256}
+    assert QUOTE in reply and reply.endswith(knowledge.START_LINK)
+    assert saved == {'phase': 'offer', 'passage_count': 1, 'rejected_part': False}
 
 
 @pytest.mark.asyncio
@@ -224,10 +225,8 @@ async def test_existing_planning_continues_without_restarting_or_appending_intro
     model = Model('none', parts=[{'text':text,'evidence':[{'source':'local','quote':'本轮沿用已有理财规划任务。'}]}])
     reply = await knowledge.explain(model, '继续核对', [{'role':'assistant','content':GENERATED}],
         intro=True, continuing=True, local_data={'wealth_cards':[]})
-    assert reply == text
-    payload = json.loads(model.seen[0]['messages'][1]['content'])
-    assert payload['phase'] == 'active'
-    assert '已确认启动理财规划' not in payload['authorized_local_data_text']
+    assert reply == '请在已有规划卡片继续核对。'
+    assert not model.seen
 
 
 @pytest.mark.asyncio
@@ -235,7 +234,7 @@ async def test_existing_planning_continues_without_restarting_or_appending_intro
     ('offer', {'offer':True}), ('followup', {}),
     ('started', {'intro':True}), ('active', {'intro':True,'continuing':True}),
 ])
-async def test_actual_deepseek_http_payload_has_full_knowledge_and_generated_text_is_final(monkeypatch,phase,options):
+async def test_model_selects_approved_passages_without_access_to_local_account_state(monkeypatch,phase,options):
     monkeypatch.setenv('LLM_API_KEY', 'isolated-test-key')
     monkeypatch.setenv('LLM_MODE', 'model')
     captured = []
@@ -253,16 +252,18 @@ async def test_actual_deepseek_http_payload_has_full_knowledge_and_generated_tex
         reply = await knowledge.explain(client, '解释当前问题', history, local_data=facts, **options)
     finally:
         await client.aclose()
+    if phase == 'active':
+        assert not captured and reply == '请在已有规划卡片继续核对。'
+        return
     body = captured[0]
     payload = json.loads(next(m['content'] for m in body['messages'] if m['role'] == 'user'))
     assert payload['knowledge'] == knowledge.KNOWLEDGE_PATH.read_text(encoding='utf-8')
     assert payload['question'] == '解释当前问题' and payload['phase'] == phase
-    assert payload['recent_turns'] == history
-    local = json.loads(payload['authorized_local_data_text'])
-    assert local['status'] == facts['status'] and local['phase'] == phase
-    if phase in {'started','active'}:
-        assert local['stage_facts']
+    assert payload['recent_turns'] == []
+    assert facts['status'] not in json.dumps(payload, ensure_ascii=False)
+    if phase == 'started':
+        assert reply.startswith('已打开理财规划卡片')
     assert body['response_format'] == {'type':'json_object'}
     assert 'tools' not in body
-    assert reply == GENERATED + ('\n\n' + knowledge.START_LINK if phase == 'offer' else '')
-    assert QUOTE not in reply
+    assert QUOTE in reply and GENERATED not in reply
+    assert (knowledge.START_LINK in reply) == (phase == 'offer')

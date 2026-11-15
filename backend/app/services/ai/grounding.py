@@ -20,7 +20,7 @@ MAX_ROWS = 10
 TOOL_LABELS = {
     'describe_bank_capabilities': 'BankAgent 业务能力',
     'get_current_time': '当前时间', 'get_financial_overview': '账户概览',
-    'get_bill_analysis': '账单分析', 'list_transactions': '流水查询', 'get_transaction': '流水详情',
+    'verify_outgoing_transfer': '转账核验', 'get_bill_analysis': '账单分析', 'list_transactions': '流水查询', 'get_transaction': '流水详情',
     'list_contacts': '联系人查询', 'search_contacts': '联系人查询',
     'list_cards': '卡片查询', 'get_card': '卡片详情', 'list_card_transactions': '用卡记录',
     'preview_card_operation': '卡片操作预览', 'request_subscription_cancellation': '取消订阅',
@@ -36,7 +36,8 @@ TOOL_LABELS = {
     'plan_wealth': '理财规划与推荐',
     'manage_wealth_positions': '理财持仓',
     'show_wealth_returns': '理财收益',
-    'get_bill_catalog': '账单整理目录', 'list_bill_anomalies': '账单异常核对',
+    'manage_payment_requests': '收款申请', 'manage_subscription_task': '订阅任务',
+    'manipulate_calender_event': '日程任务', 'get_bill_catalog': '账单整理目录', 'list_bill_anomalies': '账单异常核对',
     'preview_bill_merchant_change': '商户变更预览', 'prepare_bill_change': '账单修改确认卡',
 }
 
@@ -319,6 +320,31 @@ def body(name: str, result: dict) -> list[str]:
             lines.append('本期尚未结束，当前仅为截至查询时间的数据。')
         lines.append('分类和异常明细可能截断；异常提示需核对，不认定欺诈或永久一次性支出。')
         return lines
+    if name == 'verify_outgoing_transfer':
+        from .nova_tools import TransferVerificationEvidence
+        d = TransferVerificationEvidence.model_validate(d).model_dump(mode='json')
+        recipient = literal(d['recipient'])
+        amount = money(d['amount_fen'])
+        scope = '指定付款账户' if d['account_scope'] == 'selected' else '本人可查询付款账户'
+        period = (f'北京时间 {d["start"] or "现有记录起"} 至 {d["end"] or "查询时点"}'
+                  if d['start'] or d['end'] else '截至查询时点的可查询历史')
+        lines = [f'{scope}，{period}。核验向 {recipient} 转出 {amount} 的记录。']
+        if d['recipient_card_last4']:
+            lines.append(f'收款卡尾号 {literal(d["recipient_card_last4"])}。')
+        if d['ambiguous']:
+            tails = '、'.join(literal(tail) for tail in d['candidate_card_tails'])
+            if tails:
+                lines.append(f'匹配记录的收款卡尾号：{tails}。')
+            return lines + ['匹配记录无法归为同一收款人，请补充收款卡尾号、日期或付款账户后再查。']
+        if d['legacy_name_only']:
+            lines.append('匹配的早期流水仅记录收款人姓名，无法核实具体收款账户。')
+        counts = d['counts']
+        for key, label in (('completed', '已完成'), ('pending', '银行处理中'), ('failed', '失败'), ('cancelled', '已取消')):
+            if key in counts:
+                if type(counts[key]) is not int or counts[key] < 1:
+                    raise ValueError('INVALID_TRANSFER_COUNT')
+                lines.append(f'{label} {counts[key]} 笔。')
+        return lines if counts else lines + ['在以上范围内未查到匹配记录。']
     if name in {'list_transactions', 'get_transaction'}:
         rows = d.get('items', []) if name == 'list_transactions' else [d]
         return ([page_notice(d, min(len(rows), MAX_ROWS))] if name == 'list_transactions' else []) + [
@@ -367,7 +393,9 @@ def body(name: str, result: dict) -> list[str]:
                          f'金额 {money(row.get("amount_fen"))}，' +
                          ('已批准。' if row.get('approved') is True else f'被拒绝：{literal(row.get("message") or "原因未提供")}。'))
         return lines
-    if name == 'request_subscription_cancellation':
+    if name == 'manage_subscription_task' and d.get('cancelled_task'):
+        return ['已关闭本会话的订阅任务卡，银行订阅状态未变更。']
+    if name in {'request_subscription_cancellation', 'manage_subscription_task'}:
         if d.get('executed') is not False:
             raise ValueError('CANCEL_STATE_NOT_VERIFIED')
         if d.get('form_opened'):
@@ -421,6 +449,19 @@ def body(name: str, result: dict) -> list[str]:
             lines.append(literal(d['notice']))
         lines.append('提交订单后，付款仍须本人在订单卡片中确认。')
         return lines
+    if name == 'manipulate_calender_event':
+        if not (d.get('task_opened') or d.get('task_updated') or result.get('task_opened') or result.get('task_updated')):
+            raise ValueError('CALENDAR_TASK_NOT_VERIFIED')
+        return ['已准备日程任务卡。请核对内容并确认，日程尚未变更。']
+    if name == 'manage_payment_requests':
+        if isinstance(result.get('items'), list):
+            return [f'当前范围有 {len(result["items"])} 条收款申请。', *[
+                f'{literal(item.get("requester_name") or item.get("payer_name") or "交易对手")}，'
+                f'{money(item.get("amount_fen"))}，状态 {literal(item["status"])}。'
+                for item in result['items'][:MAX_ROWS]]]
+        if result.get('payment_request_tasks') or d.get('task_opened') or result.get('task_opened'):
+            return ['已打开收款申请任务卡。请在卡片中核对并办理。']
+        raise ValueError('PAYMENT_REQUEST_STATE_UNVERIFIED')
     if name == 'create_calendar_event':
         if d.get('created'):
             event = d['event']
@@ -498,7 +539,9 @@ def body(name: str, result: dict) -> list[str]:
                 *[literal(line, 600) for line in card['lines']], literal(card['notice']),
                 '请在下方确认卡核对并点击；聊天文字不能代为确认。']
     if name in {'manage_transfer_task', 'manage_collection_request', 'assess_wealth_risk', 'plan_wealth', 'manage_wealth_positions', 'show_wealth_returns'}:
-        return [result.get('reply') or '请核对可信任务卡；聊天不代为确认、验证或执行交易。']
+        text = result.get('trusted_reply') or result.get('reply')
+        return [literal(line, 1500)[1:-1] for line in text.splitlines() if line.strip()] if text else [
+            '请核对当前任务卡。交易确认与验证由本人完成。']
     raise ValueError('UNSUPPORTED_EVIDENCE_SOURCE')
 
 
@@ -533,7 +576,10 @@ def evidence_for(index: int, item: dict) -> Evidence | None:
             'MISSING_SELECTION': '请先选择具体对象或补充名称。',
             'MISSING_SHOP': '请指定鲜花店或蛋糕店。',
             'INVALID_ARGUMENTS': '查询条件未通过校验，请补充明确的对象和范围。',
-            'TOOL_NOT_ALLOWED': '第一阶段尚未开放该操作，请到对应工作台办理。',
+            'TOOL_NOT_ALLOWED': '该操作不在本轮已核验的计划范围内。',
+            'TOOL_SCOPE_MISMATCH': '请求超出本轮已核验的工具、动作或参数范围。',
+            'USER_CONFIRMATION_REQUIRED': '请在对应的业务卡片核对并确认。',
+            'INVALID_TRANSFER_PERIOD': '请选择有效的转账查询日期范围。',
             'PARAMETER_NOT_GROUNDED': '参数缺少本轮原文依据，请明确产品、数值、单位或情景假设。',
         }.get(result['error'], '暂时无法查询，请稍后重试；未取得可核验结果。')
         if name == 'preview_card_operation' and result.get('message') and result['error'] not in {
@@ -589,7 +635,7 @@ def collect(trace: list[dict]) -> list[Evidence]:
             and (e := evidence_for(i, item)) is not None]
 
 
-def ground_reply(reply: dict, message: str, request_id: str | None = None) -> dict:
+def ground_reply(reply: dict, message: str, request_id: str | None = None, *, model_answer: bool = True) -> dict:
     """覆盖所有回答出口；失败时仅降级正文，不重放工具，不改变任务状态。"""
     try:
         evidence = collect(reply.get('tool_calls', []))
@@ -600,7 +646,7 @@ def ground_reply(reply: dict, message: str, request_id: str | None = None) -> di
                               'reason_codes': ['EVIDENCE_UNAVAILABLE'], 'sources': []}}
     reasons = []
     selection = None
-    if reply.get('mode') == 'model' and not any(e.tool.startswith('manage_') for e in evidence):
+    if model_answer and reply.get('mode') == 'model' and not any(e.tool.startswith('manage_') for e in evidence):
         try:
             selection = AnswerSelection.model_validate_json(reply.get('reply') or '')
             allowed = {e.evidence_id for e in evidence}

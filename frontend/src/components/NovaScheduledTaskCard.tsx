@@ -1,7 +1,7 @@
 import {requestFeedback} from '../utils/requestFeedback';
 import { useEffect, useState, type FormEvent } from 'react';
 import * as bank from '../services/bank';
-import { dismissNovaScheduledTask, linkNovaScheduledTask, type NovaChatScheduledTask } from '../services/nova';
+import { dismissNovaScheduledTask, confirmNovaScheduledTask, type NovaChatScheduledTask } from '../services/nova';
 import { beijingTime, fromBeijingInput } from '../utils/time';
 
 const STATUS: Record<string, string> = {
@@ -43,11 +43,15 @@ export default function NovaScheduledTaskCard({ task, sessionId, accounts, disab
       if (missing.length) return;
       const instant = fromBeijingInput(`${day}T${time}`);
       if (new Date(instant).getTime() <= Date.now()) throw new Error('执行时间必须晚于当前时间');
-      const lock = lockAmount.trim() ? { amount: lockAmount.trim(), account_id: accountId } : undefined;
-      const created = await bank.createScheduledTask(description.trim(), instant, lock);
-      onUpdated(await linkNovaScheduledTask(sessionId, task.entry_id, created.task_id));
-      setView(created);
-      if (lock) onActivity?.();
+      const locked = lockAmount.trim();
+      const cards = await confirmNovaScheduledTask(sessionId, task.entry_id, {
+        description: description.trim(),
+        scheduled_at: instant,
+        ...(locked ? { lock_amount: locked, lock_account_id: accountId } : {}),
+      });
+      onUpdated(cards);
+      setView(cards.find(card => card.entry_id === task.entry_id)?.task ?? null);
+      if (locked) onActivity?.();
     });
   };
   const start = () => act(async () => {
@@ -92,7 +96,7 @@ export default function NovaScheduledTaskCard({ task, sessionId, accounts, disab
       <p className="hint">保存时立即锁定资金；可自由支配余额不足则保存失败。</p>
       <div className="nova-transfer-actions">
         <button type="button" className="secondary" disabled={off} onClick={() => void dismiss()}>不创建</button>
-        <button type="submit" disabled={off || missing.length > 0}>{busy ? '正在保存…' : '保存定时任务'}</button>
+        <button type="submit" disabled={off || missing.length > 0 || Boolean(lockAmount.trim() && !accountId)}>{busy ? '正在保存…' : lockAmount.trim() ? '确认保存并锁定资金' : '保存定时任务'}</button>
       </div>
     </form>}
     {error && <p className={view ? 'error' : 'hint'} role="alert">{error}</p>}

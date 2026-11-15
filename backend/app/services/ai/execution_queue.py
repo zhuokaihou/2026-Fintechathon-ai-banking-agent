@@ -16,6 +16,8 @@ from ...models.wealth import WealthConversationORM, WealthPlanORM
 from ...models.card import CardOperationORM
 from ...models.nova_conversation import NovaConversationORM
 from ..bank import nova_conversations as conversations, nova_reference_context as references
+from .grounding import literal
+from .tool_policy import ToolScope, is_read, planning_projection
 
 TERMINAL = {'completed', 'stopped'}
 FAILED = {'FAILED', 'CANCELLED', 'PARTIALLY_COMPLETED', 'UNKNOWN', 'REJECTED', 'EXPIRED'}
@@ -84,6 +86,28 @@ def ordered(plan, message):
     return output
 
 
+def step_scope(step: dict) -> ToolScope:
+    from .nova import TOOL_REGISTRY, _tool_arguments
+    from .nova_runtime import _phase_tools
+    from .capability_catalog import describe_capabilities
+
+    tools = _phase_tools(TOOL_REGISTRY)
+    reads = frozenset(entry['tool'] for business in describe_capabilities(tools)['businesses']
+                      for entry in business['queries'])
+    if not step.get('tools'):
+        # Old queues can finish reconciliation and read; a pending mutation
+        # must be requested again to obtain a scope.
+        return ToolScope(reads, reads, read_only=True)
+    plans: dict[str, list] = {}
+    for call in step['tools']:
+        name = call['name']
+        if name not in tools:
+            raise ValueError('队列包含未开放的办理工具，请重新说明这项操作。')
+        args = _tool_arguments(TOOL_REGISTRY[name], json.dumps(call['arguments'], allow_nan=False))
+        plans.setdefault(name, []).append(args)
+    return ToolScope(frozenset(plans), reads, plans=plans)
+
+
 async def store(context, row, data):
     # A business service may commit its own transaction. Lease ownership is
     # rechecked by CAS, so that commit cannot release another worker's claim.
@@ -123,8 +147,11 @@ async def start(context, plan, *, model=None):
             return response(row, [], '当前对话已有未结束的办理队列，请先完成当前操作，或停止后续办理。')
     try:
         steps = ordered(plan, context.original_message)
-    except ValueError as error:
-        return {'reply':str(error), 'mode':'model', 'tool_calls':[], 'execution_blocked':True}
+        for step in steps:
+            step_scope(step)
+    except (ValueError, TypeError, KeyError, RecursionError):
+        return {'reply':'未能核验队列中的目标及工具范围，请分句说明每项操作。',
+                'mode':'model', 'tool_calls':[], 'execution_blocked':True}
     queue_id = uuid4().hex
     for step in steps:
         step.update(status='pending', refs=[], request_id='QUEUE-'+hashlib.sha256(
@@ -145,11 +172,16 @@ async def start(context, plan, *, model=None):
 
 def response(row, results, text=None):
     data=unpack(row)
-    order='\n'.join(f"{i+1}. {conversations.redact(s['objective'])}（{LABELS[s['status']]}）" for i,s in enumerate(data['steps']))
+    order='\n'.join(f"{i+1}. {literal(s['objective'], 200)}（{LABELS[s['status']]}）" for i,s in enumerate(data['steps']))
     details='\n\n'.join(r['reply'] for r in results if r.get('reply'))
+    grounds = [result['grounding'] for result in results if 'grounding' in result]
+    grounding = {'version': 'grounding-v1', 'status': 'partial' if any(
+        value['status'] != 'grounded' for value in grounds) else 'grounded' if grounds else 'abstained',
+        'reason_codes': sorted({code for value in grounds for code in value['reason_codes']}),
+        'sources': [source for value in grounds for source in value['sources']]}
     return {'reply':f"办理顺序：\n{order}\n\n{text or data.get('message','')}"+(f'\n\n{details}' if details else ''),
             'mode':'model', 'tool_calls':[t for r in results for t in r.get('tool_calls',[])],
-            'execution_queue':public(row), '_execution_grounded':True,
+            'execution_queue':public(row), '_execution_grounded':True, 'grounding': grounding,
             'wealth_cards':next((r['wealth_cards'] for r in reversed(results) if 'wealth_cards' in r),[]),
             **next(({k:r[k] for k in ('session_version','tasks','focus_task_id') if k in r}
                     for r in reversed(results) if 'tasks' in r),{})}
@@ -174,16 +206,26 @@ def bind(step, result):
             if key:refs.append({'type':'bill','id':key})
     step['refs']=list({(r['type'],r['id']):r for r in refs}.values())
     failed=any(t.get('result',{}).get('error') for t in result.get('tool_calls',[]))
-    if failed or result.get('execution_blocked') or result.get('grounding',{}).get('status')=='blocked':
+    if failed or result.get('execution_blocked') or result.get('grounding', {}).get('status') in {
+            'blocked', 'abstained', 'partial'}:
         return 'blocked'
     if refs:
         return 'waiting'
     # Absence of a card is never proof that a mutation completed.
-    if step['completion']!='result' or not result.get('tool_calls'):
+    if step['completion'] != 'result':
         return 'blocked'
-    if any(t['name'] in {'manage_transfer_task','preview_card_operation'} for t in result['tool_calls']):
+    from .nova import TOOL_REGISTRY, _tool_arguments
+    reads = step_scope(step).read_names | {'describe_bank_capabilities'}
+    calls = [item for item in result.get('tool_calls', []) if not item.get('internal')
+             and item['name'] not in {'inspect_active_tasks', 'inject_agent_tools', 'llm_finish_tool'}]
+    if not calls:
         return 'blocked'
-    return 'completed'
+    try:
+        only_reads = all(is_read(item['name'], _tool_arguments(
+            TOOL_REGISTRY[item['name']], item.get('arguments', '{}')).model_dump(), reads) for item in calls)
+    except (ValueError, KeyError, TypeError):
+        return 'blocked'
+    return 'completed' if only_reads else 'blocked'
 
 
 async def wealth_state(context, key, completion):
@@ -302,8 +344,9 @@ async def advance(context, *, model=None):
                 row=await store(context,row,data)
                 from . import nova
                 from ...schemas.nova import PageContext
-                refs=await references.load(context.db,context.user_id,context.session_id)
-                previous=[t for s in data['steps'] for t in s.get('trace',[])]
+                dependencies = [previous for previous in data['steps']
+                                if previous['goal_id'] in step['depends_on'] and previous['status'] == 'completed']
+                refs = [entry for previous in dependencies for entry in previous.get('references', [])]
                 from ...models.nova_task import NovaSessionORM
                 session=await context.db.get(NovaSessionORM,context.session_id,populate_existing=True)
                 selection=next((r['id'] for s in data['steps'] if s['goal_id'] in step['depends_on']
@@ -314,14 +357,17 @@ async def advance(context, *, model=None):
                         for ref in previous_step['refs']:
                             if ref['type']!='wealth':continue
                             card=await context.db.get(WealthConversationORM,ref['id'],populate_existing=True)
-                            if card and card.user_id==context.user_id and card.data.get('command',{}).get('kind')=='positions':
+                            if (card and card.user_id == context.user_id
+                                    and card.data.get('nova_session_id') == context.session_id
+                                    and card.data.get('command', {}).get('kind') == 'positions'):
                                 selection=ref['id'];break
                         if selection:break
                 ctx=replace(context, execution_step=True, original_message=step['source_text'],
                     request_id=step['request_id'],page=PageContext.model_validate(data['page']),
                     session_version=session.version if session else 0,
                     focus_task_id=None,wealth_task_id=selection,wealth_stage=None,
-                    reference_results=refs,current_tool_results=previous)
+                    reference_results=refs, current_tool_results=None,
+                    conversation_history=None, tool_scope=step_scope(step))
                 result=await nova.chat(conversations.redact(step['source_text']),[],model=model,context=ctx)
                 results.append(result)
                 step['reply']=result.get('reply','')
@@ -331,8 +377,12 @@ async def advance(context, *, model=None):
                     if reused and reused.get('command',{}).get('kind') in {'positions','redeem'}:
                         step['refs']=[{'type':'wealth','id':ctx.wealth_task_id}]
                         step['status']='waiting'
-                step['trace']=result.get('tool_calls',[])
-                await references.save(context.db,context.user_id,context.session_id,step['trace'])
+                trace = result.get('tool_calls', [])
+                step['references'] = [
+                    {'name': item['name'], 'result': {'data': planning_projection(item['result'])}}
+                    for item in trace if item['name'] in references.PROVIDERS and not item['result'].get('error')
+                ]
+                await references.save(context.db, context.user_id, context.session_id, trace)
                 if step['status']=='waiting':step['status']=await observe(context,step)
                 if step['status']!='completed':break
                 if time.monotonic()>deadline:break

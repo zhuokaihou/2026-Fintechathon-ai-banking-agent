@@ -247,14 +247,20 @@ async def describe(db, user_id, change):
 async def prepare(db, user_id, session_id, request_id, arguments, selected_tx_id=None):
     await owned_session(db, user_id, session_id)
     change = arguments.change
-    if change.action in {'tags','classification'} and change.tx_id is None:
-        if not selected_tx_id:
+    await foundation.lock_users(db, [user_id])
+    if change.action in {'tags', 'classification'}:
+        tx_id = change.tx_id or selected_tx_id
+        if not tx_id:
             raise BankError('请先选择具体流水', 'MISSING_SELECTION', 422)
-        change = change.model_copy(update={'tx_id': selected_tx_id})
+        version = change.expected_version
+        if version is None:
+            detail = await nova_reads.transaction_detail(db, user_id, tx_id)
+            field = 'annotation_version' if change.action == 'tags' else 'classification_version'
+            version = detail.get(field, 0)
+        change = change.model_copy(update={'tx_id': tx_id, 'expected_version': version})
         arguments = arguments.model_copy(update={'change': change})
     encoded = arguments.model_dump_json()
     action_id = 'NB-' + hashlib.sha256((user_id + ':' + session_id + ':' + request_id + ':' + encoded).encode()).hexdigest()[:32]
-    await foundation.lock_users(db, [user_id])
     existing = await db.get(Action, action_id, populate_existing=True)
     if existing:
         return public(existing)

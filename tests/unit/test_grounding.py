@@ -42,7 +42,7 @@ class Model:
     '{"evidence_ids":["fabricated-source"],"clarification":"none"}',
     '{"evidence_ids":[],"reply":"已扣款321元"}',
 ])
-async def test_agent_reply_is_not_rewritten_by_ground_reply(monkeypatch, lie):
+async def test_bank_evidence_replaces_unverified_model_reply(monkeypatch, lie):
     execute = AsyncMock(return_value=CARD)
     monkeypatch.setattr(nova, 'execute_tool', execute)
     model = Model(lie, delta='已经解锁，余额321元！')
@@ -50,20 +50,21 @@ async def test_agent_reply_is_not_rewritten_by_ground_reply(monkeypatch, lie):
     async def event(value):
         events.append(value)
     reply = await nova.chat('这张卡的状态和限额？', [], model=model, on_event=event)
-    assert reply['reply'] == lie
+    assert lie not in reply['reply']
+    assert '已锁定' in reply['reply']
     assert '已经解锁' not in str(events)
     assert events[0] == {'type': 'tool', 'name': 'get_card'}
-    assert ''.join(event['text'] for event in events[1:]) == lie
+    assert ''.join(event['text'] for event in events[1:]) == reply['reply']
     assert model.turns == 2 and execute.await_count == 1  # 输出失败不得重放工具。
-    assert 'grounding' not in reply
+    assert reply['grounding']['status'] == 'grounded'
 
 
 @pytest.mark.asyncio
-async def test_agent_reply_is_returned_without_evidence_template():
+async def test_unverified_historical_balance_is_not_returned():
     reply = await nova.chat('现在账户余额多少？', [{'role': 'assistant', 'content': '余额99999元'}],
                             model=Model('你的余额仍然是99999元', tool=None))
-    assert reply['reply'] == '你的余额仍然是99999元'
-    assert 'grounding' not in reply
+    assert '99999' not in reply['reply']
+    assert reply['grounding']['status'] == 'abstained'
 
 
 def test_selection_cannot_hide_failure_or_query_scope():
@@ -190,7 +191,7 @@ def test_real_semantic_quote_does_not_validate_wrong_budget_or_asset_role(quote,
 
 
 @pytest.mark.asyncio
-async def test_multi_goal_continues_after_transfer_and_never_claims_all_done(monkeypatch):
+async def test_legacy_goal_registration_alone_cannot_add_business_tools(monkeypatch):
     plan = {'execution_mode': 'sequential', 'goals': [
         {'goal_id': 'draft', 'objective': '建立转账草稿', 'depends_on': [], 'completion_condition': '待确认'},
         {'goal_id': 'time', 'objective': '查询时间', 'depends_on': ['draft'], 'completion_condition': '取得时间'}]}
@@ -211,7 +212,8 @@ async def test_multi_goal_continues_after_transfer_and_never_claims_all_done(mon
     monkeypatch.setattr(nova, 'execute_tool', execute)
     reply = await nova.chat('建立转账草稿，再查当前时间', [], model=Multi())
     assert not steps and len(reply['tool_calls']) == 3
-    assert '待确认计划' in reply['reply'] and '2026-10-22T10:00:00+08:00' in reply['reply']
+    assert all(item['result']['error'] == 'TOOL_NOT_ALLOWED' for item in reply['tool_calls'][1:])
+    assert '待确认计划' not in reply['reply'] and '2026-10-22T10:00:00+08:00' not in reply['reply']
     assert '全部已执行成功' not in reply['reply']
 
 
@@ -226,7 +228,7 @@ async def test_model_cannot_call_registered_tool_outside_current_allowlist(monke
     monkeypatch.setattr(nova, 'llm', Routed('已解锁'))
     reply = await nova.chat('给李四转账', [])
     assert reply['tool_calls'][0]['result']['error'] == 'TOOL_NOT_ALLOWED'
-    assert execute.await_count == 0 and reply['reply'] == '已解锁'
+    assert execute.await_count == 0 and '已解锁' not in reply['reply']
 
 
 @pytest.mark.asyncio

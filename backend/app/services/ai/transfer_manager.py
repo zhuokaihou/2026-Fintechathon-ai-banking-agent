@@ -270,7 +270,8 @@ async def change_task_form(db: AsyncSession, bank: BankApi, *, user_id: str, ses
 
 @audited("transfer")
 async def cancel_chat_task(db: AsyncSession, bank: BankApi, *, user_id: str, session_id: str,
-                           chat_task_id: str, session_version: int, request_id: str) -> dict:
+                           chat_task_id: str, session_version: int, request_id: str,
+                           draft_only: bool = False) -> dict:
     receipt_id = _digest([user_id, request_id])
     digest = _digest(["cancel", session_id, chat_task_id, session_version])
     receipt = await db.get(NovaMessageReceiptORM, receipt_id)
@@ -289,6 +290,8 @@ async def cancel_chat_task(db: AsyncSession, bank: BankApi, *, user_id: str, ses
         raise ManagerError("任务不存在", "TASK_NOT_FOUND", 404)
     if target.get("transfer_task_id"):
         current = await task_snapshot(db, target["transfer_task_id"], user_id)
+        if draft_only and current["phase"] != "WAITING_CONFIRMATION":
+            raise ManagerError("请在原转账任务卡中确认取消。", "USER_CONFIRMATION_REQUIRED", 409)
         if "cancel" not in current["allowed_actions"]:
             raise ManagerError("当前任务无法取消", "TASK_NOT_CANCELLABLE", 409)
         result = await cancel_task(db, bank, task_id=current["task_id"], user_id=user_id,
@@ -795,6 +798,8 @@ async def process_message(db: AsyncSession, bank: BankApi, nlu: NLUEngine, *, us
                           recipient_phone=slots.get("phone"), scheduled_at=_plan_time(slots), commit=False)
             if target.get("transfer_task_id"):
                 current = await task_snapshot(db, target["transfer_task_id"], user_id)
+                if structured_tasks is not None and current["phase"] != "WAITING_CONFIRMATION":
+                    raise ManagerError("请在原转账任务卡中修改并重新核对。", "USER_CONFIRMATION_REQUIRED", 409)
                 snapshot = await modify_task(db, bank, task_id=target["transfer_task_id"],
                                              state_version=current["state_version"], **params)
             else:

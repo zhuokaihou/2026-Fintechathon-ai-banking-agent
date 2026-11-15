@@ -7,6 +7,7 @@ import re
 import inspect
 import logging
 from datetime import datetime, timezone
+from decimal import Decimal
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import Literal
@@ -43,7 +44,9 @@ from ..shop_reads import ShopReadError
 from ...integrations.wealth_authorization import WealthPolicyError
 from ...security.injection_detector import detect_injection
 from ...security.agent_guard import safe_history, strict_json, MAX_ARGUMENT_BYTES
-from .parameter_grounding import validate_tool_parameters
+from .parameter_grounding import require_value, validate_tool_parameters
+from .grounding import ground_reply
+from .tool_policy import ToolScope, deny_tool, matches_plan, planning_projection
 from .semantic_bindings import bind_tool_reference
 from .skill_registry import load_skill
 from .capability_catalog import describe_capabilities, visible_business_tools
@@ -61,10 +64,8 @@ async def _stream_reply(on_event: EventCallback | None, result: dict) -> None:
     if on_event is None or result.get('mode') != 'model':
         return
     reply = result.get('reply') or ''
-    for offset in range(0, len(reply), 18):
-        await on_event({'type': 'delta', 'text': reply[offset:offset + 18]})
-        if offset + 18 < len(reply):
-            await asyncio.sleep(0.012)
+    for offset in range(0, len(reply), 48):
+        await on_event({'type': 'delta', 'text': reply[offset:offset + 48]})
 
 
 class TimeArguments(BaseModel):
@@ -93,6 +94,10 @@ class ManageTransferTaskArguments(BaseModel):
     recipient_card: str | None = Field(default=None, pattern=r"^\d{16}$")
     recipient_card_ref: int | None = Field(default=None, ge=1, le=20)
     amount_fen: int | None = Field(default=None, ge=1)
+    cash_share_percent: str | None = Field(default=None, pattern=r"^\d{1,3}(?:\.\d{1,2})?$",
+        description="按付款账户可用金额的一定比例转账时填写百分数。一半填50。服务端查询并计算金额。")
+    cash_share_quote: str | None = Field(default=None, min_length=1, max_length=100,
+        description="用户指定比例的逐字原文")
     payer_account_id: str | None = Field(default=None, min_length=1, max_length=32)
     note: str | None = Field(default=None, max_length=256)
     clear_note: bool = False
@@ -114,6 +119,10 @@ class ManageTransferTaskArguments(BaseModel):
             raise ValueError("新建转账卡不能指定现有任务 ID")
         if self.action in {"update", "cancel"} and self.chat_task_id is None:
             raise ValueError("修改或取消时必须指定现有转账卡 ID")
+        if self.cash_share_percent is not None and (self.amount_fen is not None or self.cash_share_quote is None):
+            raise ValueError("按比例计算的金额须引用本轮原文，且与固定金额互斥")
+        if self.cash_share_percent is None and self.cash_share_quote is not None:
+            raise ValueError("比例原文须对应一个比例")
         if self.clear_note and self.note is not None:
             raise ValueError("不能同时填写和清除备注")
         if self.recipient_phone is not None and not re.fullmatch(PHONE, self.recipient_phone):
@@ -129,6 +138,12 @@ class ManageTransferTaskArguments(BaseModel):
         return self
 
 
+class GoalTool(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    name: str = Field(min_length=1, max_length=64)
+    arguments: dict = Field(default_factory=dict)
+
+
 class GoalStep(BaseModel):
     """多目标请求中的一个可验证目标。"""
 
@@ -140,6 +155,8 @@ class GoalStep(BaseModel):
     source_text: str | None = Field(default=None, min_length=1, max_length=2000,
         description='本目标在用户本轮原文中的连续片段，逐字引用，不补写金额、对象或授权')
     completion: Literal['result', 'selection', 'settled'] = 'result'
+    tools: list[GoalTool] = Field(default_factory=list, max_length=8,
+        description='读取任何业务数据前固定本目标所需的工具、动作和参数，包括只读前置步骤。未确定的依赖对象ID可省略。')
 
 
 class GoalPlanArguments(BaseModel):
@@ -275,19 +292,40 @@ async def manage_transfer_task(
         if arguments.action == "cancel":
             cancelled = await cancel_chat_task(context.db, bank, user_id=context.user_id,
                 session_id=context.session_id, chat_task_id=arguments.chat_task_id,
-                session_version=context.session_version, request_id=context.request_id)
+                session_version=context.session_version, request_id=context.request_id, draft_only=True)
             return {"reply": "这笔转账任务已取消。", "mode": "model", "tool_calls": [], **cancelled}
         if not any((arguments.recipient, arguments.recipient_phone, arguments.recipient_phone_ref,
                     arguments.recipient_card, arguments.recipient_card_ref,
-                    arguments.amount_fen, arguments.payer_account_id,
+                    arguments.amount_fen, arguments.cash_share_percent, arguments.payer_account_id,
                     arguments.note, arguments.clear_note, arguments.execution_mode,
                     arguments.scheduled_at)):
             return {"reply": "没有提供要修改的信息，请补充具体字段。",
                     "mode": "model", "tool_calls": [], **view}
-    if arguments.payer_account_id is not None:
+    amount = arguments.amount_fen
+    payer_id = arguments.payer_account_id
+    rejected = []
+    if payer_id is not None or arguments.cash_share_percent is not None:
         funding = await bank.transfer_funding_accounts(subject_user_id=context.user_id)
-        if arguments.payer_account_id not in {item["account_id"] for item in funding["accounts"]}:
+        accounts = {item["account_id"]: item for item in funding["accounts"]}
+        if payer_id is not None and payer_id not in accounts:
             return {"error": "PAYER_ACCOUNT_INVALID", "message": "付款账户不属于本人当前可转账账户"}
+        if arguments.cash_share_percent is not None:
+            percent = Decimal(arguments.cash_share_percent)
+            try:
+                if not 0 < percent <= 100:
+                    raise ValueError('INVALID_PERCENT')
+                require_value(arguments.cash_share_percent, context.original_message, unit='percent',
+                              quote=arguments.cash_share_quote)
+            except ValueError:
+                rejected.append('可用资金比例')
+            else:
+                if payer_id is None and len(accounts) == 1:
+                    payer_id = next(iter(accounts))
+                available = accounts.get(payer_id, {}).get('available_fen')
+                if type(available) is int and available > 0:
+                    amount = int(Decimal(available) * percent / 100) or None
+                if amount is None:
+                    rejected.append('按比例计算的转账金额，请选择付款账户并核对可用余额')
     if arguments.scheduled_at is not None and arguments.scheduled_at.astimezone(timezone.utc) <= utc_now():
         return {"error": "SCHEDULE_TIME_IN_PAST", "message": "定时执行时间必须晚于当前时间"}
     # A model may use a trusted contact query to resolve a reference. Names or
@@ -295,11 +333,15 @@ async def manage_transfer_task(
     message = context.original_message
     phone_candidates = [match.group() for match in re.finditer(r"(?<!\d)" + PHONE + r"(?!\d)", message)]
     card_candidates = [match.group() for match in re.finditer(r"(?<!\d)\d{16}(?!\d)", message)]
-    references = json.dumps([*(context.current_tool_results or []),
-                             *(context.reference_results or [])], ensure_ascii=False)
-    rejected = []
+    contact_names = {
+        row[field]
+        for item in context.current_tool_results or []
+        if item.get('name') in {'list_contacts', 'search_contacts'} and not item['result'].get('error')
+        for row in item['result'].get('data', {}).get('items', [])
+        for field in ('name', 'nickname') if isinstance(row.get(field), str)
+    }
     recipient = arguments.recipient
-    if recipient and recipient not in message and recipient not in references:
+    if recipient and recipient not in message and recipient not in contact_names:
         rejected.append("收款人姓名")
         recipient = None
     known = await known_recipients(context.db, context.user_id, recipient) if recipient else []
@@ -330,8 +372,8 @@ async def manage_transfer_task(
         task_action=arguments.action, chat_task_id=arguments.chat_task_id,
     )
     fields = {"intent": decision.intent, "recipient": recipient, "phone": phone,
-              "card": card, "amount_fen": arguments.amount_fen,
-              "payer": arguments.payer_account_id,
+              "card": card, "amount_fen": amount,
+              "payer": payer_id,
               "note": note, "clear_note": arguments.clear_note,
               "execution_mode": (arguments.execution_mode or
                                  ("scheduled" if arguments.scheduled_at is not None else
@@ -503,7 +545,7 @@ COMPLETED是模拟银行交易完成，不代表配送；REFUNDED表示整单已
 不模拟订阅扣费或刷卡消费；这些操作引导对应管理页面。
 人民币转账（立即或定时）必须调用 manage_transfer_task，明确 action、现有卡片 ID 和本次已知字段；新建草稿时字段可留空。定时执行时间使用带时区的具体时间，用户没给具体时间就留空让其在卡片中选择。文字“确认”“执行”仍不授权扣款。
 定时转账经用户在任务卡确认并完成必要验证后，聊天任务即告完成；银行按预约时间执行。回复应说“已预约”，不要说“已到账”。
-若一句话同时包含查询和转账等多个目标，应分别调用所需工具，不要只完成其中一个。涉及历史转账人、金额或付款账户的指代时先查询本人事实，再把已核实字段填写到转账工具参数；不得把列表展示名当作可信收款账户。按余额比例转账时先查询对应账户的可用余额，再按用户给定比例计算整数分金额，转账工具只接收具体金额。一个收款对象对应一次转账工具调用，不要补造没有依据的字段。
+若一句话同时包含查询和转账等多个目标，应分别调用所需工具，不要只完成其中一个。涉及历史转账人、金额或付款账户的指代时先查询本人事实，再把已核实字段填写到转账工具参数；不得把列表展示名当作可信收款账户。按余额比例转账时传用户给定比例和原文，由转账工具查询当前付款账户并计算金额。一个收款对象对应一次转账工具调用，不要补造没有依据的字段。
 修改或补充已有转账任务时使用可信任务上下文：用户未明确对象且有 focus_task_id 时直接选择焦点任务；用户明确收款人时选择该收款人唯一对应的 chat_task_id；有多个同名任务才追问。不要因为会话中有多笔任务而忽略焦点任务。
 除受控转账草稿、收款草稿、现有收款申请任务卡、卡片操作预览、账单修改预览、取消订阅任务卡、创建本人日程、自定义定时任务和店铺下单外只支持查询，不执行授权或其他修改；其他业务引导至对应工作台。"""
 SYSTEM_PROMPT += "\n收款业务 Skill：\n" + load_skill("collection")
@@ -515,31 +557,47 @@ SYSTEM_PROMPT += "\n定时任务业务 Skill：\n" + load_skill("scheduled")
 SYSTEM_PROMPT += "\n账单洞察业务 Skill：\n" + load_skill("bills")
 
 
+def _tool_arguments(tool: dict, raw: str):
+    if not isinstance(raw, str) or len(raw.encode()) > MAX_ARGUMENT_BYTES or not isinstance(strict_json(raw), dict):
+        raise ValueError('INVALID_ARGUMENTS')
+    return tool['arguments'].model_validate_json(raw)
+
+
 @audited("assistant")
 async def execute_tool(call: dict, context: ToolContext | None = None) -> dict:
-    name = call["function"]["name"]
-    tool = TOOL_REGISTRY.get(name)
+    function = call.get('function') or {}
+    name = function.get('name')
+    tool = TOOL_REGISTRY.get(name) if isinstance(name, str) else None
     if tool is None:
         return {"error": "UNKNOWN_TOOL"}
     try:
-        raw = call['function']['arguments']
-        if not isinstance(raw, str) or len(raw.encode()) > MAX_ARGUMENT_BYTES or not isinstance(strict_json(raw), dict):
-            raise ValueError('INVALID_ARGUMENTS')
-        arguments = tool["arguments"].model_validate_json(raw)
+        arguments = _tool_arguments(tool, function['arguments'])
     except (ValueError, TypeError, KeyError, RecursionError):
         return {"error": "INVALID_ARGUMENTS", "message": "参数不符合工具 Schema；请检查字段、类型和取值"}
+    if context and context.tool_scope:
+        scope = context.tool_scope
+        if (not scope.permits(name, arguments.model_dump()) or
+                scope.plans is not None and not matches_plan(
+                    name, arguments, scope.plans.get(name, []), [
+                        *(context.reference_results or []), *(context.current_tool_results or [])])):
+            return deny_tool()
+    if name == 'assess_wealth_risk' and arguments.action in {'submit', 'confirm'}:
+        return {'error': 'USER_CONFIRMATION_REQUIRED'}
     if tool.get("requires_identity") and (context is None or not context.user_id):
         return {"error": "AUTH_CONTEXT_REQUIRED"}
     try:
         if context:
             original=arguments.model_dump(mode='json')
+            # A numbered follow-up still refers to the list the user saw.
             values=bind_tool_reference(name,original,context.original_message or '',
-                [*(context.current_tool_results or []),*(context.reference_results or [])],page=context.page)
+                [*(context.current_tool_results or []), *(context.reference_results or [])], page=context.page)
             changes={k:v for k,v in values.items() if original.get(k)!=v}
             if changes:
                 # Preserve field presence: omitted filters inherit page context;
                 # explicit null clears it. Revalidating defaults would erase it.
                 arguments=tool['arguments'].model_validate({**arguments.model_dump(exclude_unset=True),**changes})
+        if context and context.tool_scope and not context.tool_scope.permits(name, arguments.model_dump()):
+            return deny_tool()
         validate_tool_parameters(name, arguments.model_dump(mode='json'), context.original_message if context else None,
                                  context.current_tool_results if context else None)
     except ValueError as error:
@@ -573,8 +631,12 @@ async def execute_tool(call: dict, context: ToolContext | None = None) -> dict:
     except UnderstandingError as error:
         return {"error": "TRANSFER_UNDERSTANDING_FAILED", "message": str(error)}
     except (ManagerError, CollectionError, CardTaskError, TaskError, BankApiError, BankError) as error:
+        if context is not None:
+            await context.db.rollback()
         return {"error": error.code, "message": error.message}
     except Exception:
+        if context is not None:
+            await context.db.rollback()
         return {"error": "TOOL_EXECUTION_FAILED"}
 
 
@@ -637,8 +699,8 @@ async def chat(message: str, history: list[dict], *, model=None, context: ToolCo
             await _stream_reply(on_event, result)
             return result
         result = await runtime_chat(message, history, model=model, context=context, on_event=on_event)
-        if not result.pop('_reply_streamed', False):
-            await _stream_reply(on_event, result)
+        result.pop('_execution_grounded', None)
+        await _stream_reply(on_event, result)
         return result
     from .execution_queue import focus
     context = await focus(context)
@@ -654,7 +716,8 @@ async def chat(message: str, history: list[dict], *, model=None, context: ToolCo
             await task_flow.observe(context,result)
     else:
         result = await _chat(message, history, model=model, context=context, on_event=on_event)
-    result.pop('_execution_grounded', None)
+    if not result.pop('_execution_grounded', None) and (result.get('mode') == 'model' or result.get('tool_calls')):
+        result = ground_reply(result, message, context.request_id if context else None)
     await _stream_reply(on_event, result)
     return result
 
@@ -663,6 +726,7 @@ async def _chat(message: str, history: list[dict], *, model=None, context: ToolC
                on_event: EventCallback | None = None) -> dict:
     """模型循环只推送工具进度，未经验证的正文不离开请求内存。"""
     trace = []
+    approved_calls: dict[str, list] | None = None
     mode = get_mode()
     model_configured = False
     if mode == "model" and model is None:
@@ -860,6 +924,8 @@ async def _chat(message: str, history: list[dict], *, model=None, context: ToolC
                         name for name in TOOL_REGISTRY
                         if first_model_turn or name != "declare_goal_plan"
                     }
+                if context and context.tool_scope:
+                    allowed_names &= context.tool_scope.tools
                 available_tools = [
                     tool["schema"] for name, tool in TOOL_REGISTRY.items()
                     if name in allowed_names
@@ -878,7 +944,6 @@ async def _chat(message: str, history: list[dict], *, model=None, context: ToolC
                     request["on_delta"] = on_delta
                 response = await client.generate_with_tools(**request)
                 assistant = response.data
-                messages.append(assistant)
                 if not assistant.get("tool_calls"):
                     result = {"reply": assistant["content"], "mode": "model", "tool_calls": trace}
                     if goal_plan is not None:
@@ -915,6 +980,7 @@ async def _chat(message: str, history: list[dict], *, model=None, context: ToolC
                         "error": "GOAL_PLAN_ORDER_INVALID",
                         "message": "Goal Plan 必须是多目标请求的第一次且唯一一次工具调用",
                     }
+                    messages.append({**assistant, 'content': None})
                     for call in assistant["tool_calls"]:
                         tool_call_count += 1
                         trace.append({"name": call["function"]["name"], "result": result})
@@ -925,7 +991,12 @@ async def _chat(message: str, history: list[dict], *, model=None, context: ToolC
                                          "content": json.dumps(result, ensure_ascii=False)})
                     first_model_turn = False
                     continue
+                # Echo the protocol envelope without a model-authored narrative.
+                messages.append({**assistant, 'content': None})
                 transfer_result = None
+                initial_plan = approved_calls is None
+                if initial_plan:
+                    approved_calls = {}
                 for call in assistant["tool_calls"]:
                     tool_call_count += 1
                     execution_call = call
@@ -949,21 +1020,27 @@ async def _chat(message: str, history: list[dict], *, model=None, context: ToolC
                     if on_event is not None and call["function"]["name"] in visible_business_tools(
                             describe_capabilities(set(TOOL_REGISTRY))):
                         await on_event({"type": "tool", "name": call["function"]["name"]})
-                    tool_context = context
-                    if context is not None:
-                        tool_context = replace(
-                            context,
-                            current_tool_results=[*(context.current_tool_results or []),*trace],
-                            goal_plan=goal_plan,
-                        )
                     name = execution_call['function']['name']
-                    if name not in allowed_names:
+                    tool_context = None if context is None else replace(
+                        context, current_tool_results=[*(context.current_tool_results or []), *trace],
+                        goal_plan=goal_plan)
+                    if name not in allowed_names or (not initial_plan and name not in approved_calls):
                         result = {'error': 'TOOL_NOT_ALLOWED' if name in TOOL_REGISTRY else 'UNKNOWN_TOOL'}
                         emit(action="agent.tool_policy", phase="decision", outcome="blocked", domain="assistant",
                              source_module="ai.nova", error_code=result["error"],
                              facts={"error_code": result["error"], "rule_id": "nova-tool-policy-v1"})
                     else:
-                        result = await execute_tool(execution_call, tool_context)
+                        try:
+                            arguments = _tool_arguments(TOOL_REGISTRY[name], raw_arguments)
+                        except (ValueError, TypeError, KeyError, RecursionError):
+                            result = {'error': 'INVALID_ARGUMENTS'}
+                        else:
+                            if initial_plan:
+                                approved_calls.setdefault(name, []).append(arguments)
+                            if not matches_plan(name, arguments, approved_calls.get(name, []), trace):
+                                result = deny_tool()
+                            else:
+                                result = await execute_tool(execution_call, tool_context)
                     logger.info(
                         "NOVA 工具调用：request_id=%s tool=%s outcome=%s",
                         context.request_id if context else None,
@@ -976,7 +1053,7 @@ async def _chat(message: str, history: list[dict], *, model=None, context: ToolC
                     trace.append({"name": call["function"]["name"], "result": result,
                                   "arguments": normalized_arguments})
                     from .debug_trace import record as record_debug
-                    record_debug('tool_call', trace[-1])
+                    record_debug('tool_call', {'name': name, 'error': result.get('error')})
                     if context and context.execution_step and call['function']['name']=='preview_card_operation' and not result.get('error'):
                         return {'reply':'','mode':'model','tool_calls':trace}
                     if consecutive_tool_failures >= 3:
@@ -988,7 +1065,7 @@ async def _chat(message: str, history: list[dict], *, model=None, context: ToolC
                         return {"reply": "目前支持：" + "、".join(item['name'] for item in businesses) + "。",
                                 "mode": "model", "tool_calls": trace}
                     messages.append({"role": "tool", "tool_call_id": call["id"],
-                                     "content": json.dumps(result, ensure_ascii=False)})
+                                     "content": json.dumps(planning_projection(result), ensure_ascii=False)})
                     if call["function"]["name"] == "declare_goal_plan" and not result.get("error"):
                         goal_plan = result["plan"]
                     if call["function"]["name"] == "manage_transfer_task" and not result.get("error"):

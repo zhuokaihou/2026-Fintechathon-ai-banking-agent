@@ -1,10 +1,10 @@
-"""NOVA 自定义定时任务：信息完整时直接创建（可锁定活期资金），否则在聊天中打开预填表单。
+"""NOVA 自定义定时任务。带锁资的任务在聊天中打开待确认表单。
 
 开始执行、完成和取消由本人在任务卡中点击；NOVA 不代为开始或结束任务。
 """
+import hashlib
 import json
 from datetime import date, datetime, time
-from decimal import Decimal
 from typing import Literal
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -118,13 +118,12 @@ async def manage_scheduled_task(arguments, context):
         if run_at <= utc_now():
             notices.append('执行时间已经过去，请重新选择。')
     missing = [key for key in ('description', 'run_date', 'run_time') if key not in prefill]
-    lock_ready = arguments.lock_amount is None or 'lock_account_id' in prefill
-    if not missing and not notices and lock_ready:
+    if arguments.lock_amount is not None:
+        notices.append('请核对金额与付款账户。确认保存后才会锁定资金。')
+    if not missing and not notices:
         try:
             view = await tasks.create_custom_task(
-                context.db, user_id=context.user_id, description=prefill['description'], scheduled_at=run_at,
-                lock_amount_fen=int(Decimal(prefill['lock_amount']) * 100) if 'lock_amount' in prefill else None,
-                lock_account_id=prefill.get('lock_account_id'))
+                context.db, user_id=context.user_id, description=prefill['description'], scheduled_at=run_at)
         except tasks.ScheduledTaskError as error:
             # 资金不足等业务拒绝：任务未保存，打开表单让本人调整金额或账户。
             notices.append(error.message + '。')
@@ -138,7 +137,7 @@ async def manage_scheduled_task(arguments, context):
     return envelope('scheduled_tasks.form', dict(
         created=False, form_opened=True, prefill=prefill, notice=notice,
         missing_fields=[FIELD_LABELS[key] for key in missing],
-        next_step='尚未创建。请在聊天中的定时任务表单补全后保存。'))
+        next_step='尚未创建。请在聊天中的定时任务表单核对后保存。'))
 
 
 async def chat_scheduled_tasks(db, user_id: str, state: dict) -> list[dict]:
@@ -169,10 +168,41 @@ async def update_chat_scheduled_task(db, *, user_id: str, session_id: str, entry
     else:
         if await tasks.owned_view(db, user_id, task_id or '') is None:
             raise CardTaskError('定时任务不存在', 'SCHEDULED_TASK_NOT_FOUND', 404)
+        if entry.get('task_id') and entry['task_id'] != task_id:
+            raise CardTaskError('此定时任务卡已保存。', 'SCHEDULED_CARD_ALREADY_SAVED', 409)
         entry.update(task_id=task_id, notice=None)
     state['scheduled_tasks'] = entries
     row.state = state
     await db.commit()
+    return await chat_scheduled_tasks(db, user_id, state)
+
+
+async def confirm_chat_scheduled_task(db, *, user_id: str, session_id: str, entry_id: str,
+                                      description: str, scheduled_at: datetime,
+                                      lock_amount_fen: int | None, lock_account_id: str | None) -> list[dict]:
+    from .card_subscription_tools import CardTaskError, _owned_session
+    row = await _owned_session(db, user_id, session_id)
+    state = json.loads(json.dumps(row.state or {})) if row else {}
+    entry = next((item for item in state.get('scheduled_tasks', [])
+                  if item['entry_id'] == entry_id and not item.get('closed')), None)
+    if entry is None:
+        raise CardTaskError('定时任务卡不存在', 'SCHEDULED_CARD_NOT_FOUND', 404)
+    payload = (description, utc_iso(scheduled_at), lock_amount_fen, lock_account_id)
+    digest = hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode()).hexdigest()
+    if entry.get('task_id'):
+        if entry.get('confirmation_digest') != digest:
+            raise CardTaskError('此定时任务卡已保存，请核对已保存的任务。', 'SCHEDULED_CARD_ALREADY_SAVED', 409)
+        return await chat_scheduled_tasks(db, user_id, state)
+
+    task_key = json.dumps((user_id, session_id, entry_id))
+    task_id = 'SCT' + hashlib.sha256(task_key.encode()).hexdigest()[:32]
+    entry.update(task_id=task_id, notice=None, confirmation_digest=digest)
+    row.state = state
+    # The task, hold and card link share the bank service's commit. A retry
+    # acquires the same session lock and returns the original linked task.
+    await tasks.create_custom_task(db, user_id=user_id, description=description, scheduled_at=scheduled_at,
+                                   lock_amount_fen=lock_amount_fen, lock_account_id=lock_account_id,
+                                   task_id=task_id)
     return await chat_scheduled_tasks(db, user_id, state)
 
 
@@ -182,7 +212,7 @@ def scheduled_task_tools():
          '只读查询本人定时任务（自定义任务和定时转账）：内容、执行时间、状态及锁定资金。默认只列未完成的。'),
         ('manage_scheduled_task', ScheduledTaskArguments, manage_scheduled_task,
          '新建自定义定时任务，或显示已有任务卡。create：按语义填写任务内容、执行日期和时间（按当前时间换算），用户要求锁定资金时填写锁定金额和账户。'
-         '信息齐全且时间在未来时直接创建；锁定金额会立刻从活期锁定，可自由支配余额不足则不创建并打开表单。缺项时打开预填表单。'
+         '信息齐全且时间在未来的无锁资任务可直接创建；请求锁资或缺项时打开预填表单，资金在本人确认保存后锁定。'
          '定时转账不用本工具，用 manage_transfer_request 的定时模式。开始执行、完成、取消须由本人在任务卡点击；要处理已有任务时用 show 打开它的卡片。'),
     ]
     return {name: dict(schema={'type': 'function', 'function': dict(name=name, description=description,

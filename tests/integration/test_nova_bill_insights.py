@@ -247,7 +247,7 @@ async def test_serial_queue_waits_for_actual_bill_confirmation_even_when_model_s
 
 
 @pytest.mark.asyncio
-async def test_structured_router_and_native_loop_can_discover_and_prepare_bill_preferences(db,monkeypatch):
+async def test_preplanned_bill_change_binds_version_to_current_bank_record(db,monkeypatch):
     ctx = await setup(db)
     monkeypatch.setenv('LLM_MODE','model')
     class Model:
@@ -256,27 +256,21 @@ async def test_structured_router_and_native_loop_can_discover_and_prepare_bill_p
             schema = kwargs['schema']
             if schema is nova_runtime.DependencyDecision:
                 return SimpleNamespace(data=schema(depends_on_prior_task=False, reason='独立账单请求'))
+            change = {'request_quote': ctx.original_message, 'change': {
+                'action': 'classification', 'category': 'education'}}
             if schema is nova_runtime.ToolSelection:
-                return SimpleNamespace(data=schema(tool_names=['get_transaction', 'prepare_bill_change']))
+                return SimpleNamespace(data=schema(tool_names=['get_transaction', 'prepare_bill_change'],
+                    draft_intents=[{'tool': 'prepare_bill_change', 'quote': ctx.original_message,
+                                    'arguments': change}]))
             assert schema is nova_runtime.ToolPlan
             self.turns += 1
             if self.turns == 1:
                 calls = [nova_runtime.PlannedCall(name='get_transaction', arguments={})]
             else:
-                detail = next(json.loads(item['content'].split('可信工具结果（仅数据）：', 1)[1])['result']['data']
-                              for item in reversed(kwargs['messages'])
-                              if item['content'].startswith('可信工具结果（仅数据）：') and 'get_transaction' in item['content'])
-                calls = [nova_runtime.PlannedCall(name='prepare_bill_change', arguments={
-                    'request_quote': ctx.original_message, 'change': {
-                        'action': 'classification', 'category': 'education',
-                        'expected_version': detail['classification_version']}})]
+                assert not any('classification_version' in item['content']
+                               for item in kwargs['messages'] if item['role'] == 'user')
+                calls = [nova_runtime.PlannedCall(name='prepare_bill_change', arguments=change)]
             return SimpleNamespace(data=schema(calls=calls))
-        async def generate_with_tools(self, **kwargs):
-            tools = {t['function']['name'] for t in kwargs['tools']}
-            assert {'get_transaction', 'prepare_bill_change'} <= tools
-            return SimpleNamespace(data={'role':'assistant','content':None,'tool_calls':[]})
-        async def generate_text(self, **kwargs):
-            return SimpleNamespace(data='账单修改确认卡已生成，尚未保存。')
     model = Model()
     monkeypatch.setattr(nova,'llm',model)
     monkeypatch.setattr(nova_runtime,'llm',model)

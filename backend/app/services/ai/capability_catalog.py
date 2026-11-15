@@ -46,6 +46,7 @@ _CAPABILITIES = (
         "domain": "transfer", "name": "转账",
         "queries": [
             {"tool": "list_transactions", "description": "查询已完成转出流水和历史转账记录"},
+            {"tool": "verify_outgoing_transfer", "description": "按收款人、精确金额和可选日期核实本人转出记录与银行状态"},
         ],
         "operations": [
             {"tool": "manage_transfer_task", "description": "向别人付款：新建、补充、修改或撤销单张立即或定时人民币转账草稿"},

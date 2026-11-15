@@ -823,6 +823,12 @@
   },
   {
     "method": "POST",
+    "path": "/api/v1/nova/task-sessions/{session_id}/scheduled-tasks/{entry_id}/confirm",
+    "domain": "assistant",
+    "action": "confirm_scheduled_card"
+  },
+  {
+    "method": "POST",
     "path": "/api/v1/nova/task-sessions/{session_id}/scheduled-tasks/{entry_id}/dismiss",
     "domain": "assistant",
     "action": "dismiss_scheduled_card"

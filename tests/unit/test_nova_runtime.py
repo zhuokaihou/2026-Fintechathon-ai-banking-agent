@@ -97,8 +97,9 @@ async def test_current_transfer_facts_precede_planning_and_survive_final_reply(
                 facts = supplied['current_transfer_tasks']
                 assert len(facts) == 1
                 assert facts[0]['status'] == status
-                assert facts[0]['outcome'] == outcome
-                assert facts[0]['operation']['operation_id'] == 'operation-current'
+                assert 'operation' not in facts[0]
+                assert 'description' not in facts[0]
+                assert not supplied['recent_turns']
             return await super().generate_structured(**kwargs)
 
         async def generate_text(self, **kwargs):
@@ -113,10 +114,11 @@ async def test_current_transfer_facts_precede_planning_and_survive_final_reply(
     monkeypatch.setattr(nova, 'execute_tool', read_only)
     model = ObservingModel(True, ['get_financial_overview'], [
         nova_runtime.PlannedCall(name='get_financial_overview', arguments={})])
-    await nova_runtime.chat('现在的实际余额是多少？', [
+    result = await nova_runtime.chat('现在的实际余额是多少？', [
         {'role': 'assistant', 'content': '之前的转账仍待本人确认，尚未扣款。'}],
         context=context, model=model)
     assert calls == ['get_financial_overview']
+    assert f'{balance_fen / 100:.2f} CNY' in result['reply']
 
 
 def test_wealth_tools_expose_structured_main_model_arguments():
@@ -257,12 +259,11 @@ async def test_calendar_query_skill_replans_after_search_and_list(context, monke
             if schema is nova_runtime.DependencyDecision:
                 return SimpleNamespace(data=schema(depends_on_prior_task=False, reason='calendar query'))
             if schema is nova_runtime.ToolSelection:
-                name = ('search_calendar_events', 'list_calendar_events', 'get_calendar_event')[self.round]
-                self.round += 1
-                return SimpleNamespace(data=schema(tool_names=[name]))
+                return SimpleNamespace(data=schema(tool_names=['search_calendar_events']))
             self.planning_messages.append(kwargs['messages'])
-            name = ('search_calendar_events', 'list_calendar_events', 'get_calendar_event')[self.round - 1]
-            arguments = {'keyword': '会议'} if name == 'search_calendar_events' else {}
+            name = ('search_calendar_events', 'list_calendar_events', 'get_calendar_event')[self.round]
+            self.round += 1
+            arguments = {'keyword': '会议'} if name == 'search_calendar_events' else {'event_id': 'CE1'} if name == 'get_calendar_event' else {}
             return SimpleNamespace(data=schema(calls=[nova_runtime.PlannedCall(name=name, arguments=arguments)]))
 
         async def generate_text(self, **kwargs):
@@ -284,7 +285,8 @@ async def test_calendar_query_skill_replans_after_search_and_list(context, monke
     assert observed == ['search_calendar_events', 'list_calendar_events', 'get_calendar_event']
     assert any('日历信息查询规则' in item['content'] for item in model.planning_messages[0])
     assert any('"total": 0' in item['content'] for item in model.planning_messages[1])
-    assert any('项目会' in item['content'] for item in model.planning_messages[2])
+    assert any('CE1' in item['content'] for item in model.planning_messages[2])
+    assert all('项目会' not in item['content'] for item in model.planning_messages[2])
 
 
 @pytest.mark.asyncio
@@ -296,6 +298,11 @@ async def test_calendar_add_continues_after_time_read_and_opens_card(context):
 
         async def generate_structured(self, **kwargs):
             schema = kwargs['schema']
+            if schema is nova_runtime.ToolSelection:
+                return SimpleNamespace(data=schema(tool_names=self.names, draft_intents=[{
+                    'tool': 'manipulate_calender_event', 'quote': '明天上午添加一个事件',
+                    'arguments': {'action': 'add', 'start_date': '2026-10-28'},
+                }]))
             if schema is nova_runtime.ToolPlan:
                 self.round += 1
                 call = (nova_runtime.PlannedCall(name='get_current_time', arguments={}) if self.round == 1 else
@@ -304,7 +311,8 @@ async def test_calendar_add_continues_after_time_read_and_opens_card(context):
                 return SimpleNamespace(data=schema(calls=[call]))
             return await super().generate_structured(**kwargs)
 
-    result = await nova_runtime.chat('明天上午添加一个事件', [], model=CalendarAddModel(), context=context)
+    result = await nova_runtime.chat('明天上午添加一个事件', [], model=CalendarAddModel(),
+                                     context=replace(context, original_message='明天上午添加一个事件'))
     assert [item['name'] for item in result['tool_calls'] if item['name'] in
             {'get_current_time', 'manipulate_calender_event'}] == ['get_current_time', 'manipulate_calender_event']
     row = await context.db.get(NovaSessionORM, context.session_id)
@@ -359,7 +367,7 @@ async def test_fallback_reply_is_sent_in_ordered_deltas():
 
 
 @pytest.mark.asyncio
-async def test_chat_returns_model_final_answer_and_forwards_its_deltas(context):
+async def test_chat_emits_only_rendered_evidence(context):
     events = []
 
     async def on_event(event):
@@ -368,10 +376,10 @@ async def test_chat_returns_model_final_answer_and_forwards_its_deltas(context):
     model = FakeModel(False, ['get_current_time'], [
         nova_runtime.PlannedCall(name='get_current_time', arguments={})])
     result = await nova.chat('现在几点？', [], model=model, context=context, on_event=on_event)
-    assert result['reply'] == '模型根据工具结果给出的自然语言回复。'
-    assert [event['text'] for event in events if event['type'] == 'delta'] == [
-        '模型根据工具', '结果给出的自然语言回复。']
-    assert 'grounding' not in result
+    assert 'Asia/Shanghai' in result['reply']
+    assert '模型根据工具' not in str(events)
+    assert ''.join(event['text'] for event in events if event['type'] == 'delta') == result['reply']
+    assert result['grounding']['status'] == 'grounded'
 
 
 @pytest.mark.asyncio
@@ -496,7 +504,7 @@ async def test_collection_create_opens_draft_after_contact_reads_exhaust_plannin
     monkeypatch.setattr(nova_runtime, "get_session", bank)
     monkeypatch.setattr(nova, "execute_tool", execute)
     result = await nova_runtime.chat("向联系人发起收款", [], model=ReadOnlyPlanner(False, [], []), context=context)
-    assert calls == ["list_contacts"] * 3 + ["manage_collection_request"]
+    assert calls == ["list_contacts", "manage_collection_request"]
     assert result["collection_cards"] == [{"collection_id": "collection-1"}]
     assert result["tool_calls"][-1]["result"]["outcome"] == "waiting_user"
 
@@ -625,6 +633,11 @@ async def test_card_read_is_followed_by_operation_call(context, monkeypatch):
             self.plans = 0
 
         async def generate_structured(self, **kwargs):
+            if kwargs["schema"] is nova_runtime.ToolSelection:
+                return SimpleNamespace(data=nova_runtime.ToolSelection(tool_names=self.names, draft_intents=[{
+                    'tool': 'preview_card_operation', 'quote': '锁定尾号8842的卡',
+                    'arguments': {'action': 'card_lock'},
+                }]))
             if kwargs["schema"] is nova_runtime.ToolPlan:
                 self.plans += 1
                 call = (nova_runtime.PlannedCall(name="list_cards", arguments={}) if self.plans == 1
@@ -635,7 +648,8 @@ async def test_card_read_is_followed_by_operation_call(context, monkeypatch):
 
     monkeypatch.setattr(nova_runtime, "get_session", bank)
     monkeypatch.setattr(nova, "execute_tool", execute)
-    await nova_runtime.chat("锁定尾号8842的卡", [], model=ReadThenOperate(), context=context)
+    await nova_runtime.chat("锁定尾号8842的卡", [], model=ReadThenOperate(),
+                            context=replace(context, original_message="锁定尾号8842的卡"))
     assert seen == ["list_cards", "preview_card_operation"]
 
 
@@ -713,3 +727,31 @@ async def test_debug_mode_records_runtime_decisions_and_results(context, monkeyp
     assert {"runtime_context", "dependency_decision", "tool_selection", "tool_injection",
             "tool_plan", "tool_call", "runtime_finish"} <= set(stages)
     assert debug_trace.list_recent("u1", context.session_id)[0]["request_id"] == "debug-runtime-1"
+
+
+@pytest.mark.asyncio
+async def test_post_read_scope_rejects_new_write_and_explicit_filter_clear(context, monkeypatch):
+    calls = []
+    provider_inputs = []
+    mutation = {'name': 'manage_transfer_task', 'arguments': {'action': 'create'}}
+    read = {'name': 'list_calendar_events', 'arguments': {'start_date': '2026-09-01'}}
+    unexpected = {'name': 'list_calendar_events', 'arguments': {'start_date': None}}
+
+    class Planner(FakeModel):
+        async def generate_structured(self, **kwargs):
+            if kwargs['schema'] is nova_runtime.ToolPlan:
+                provider_inputs.append(json.dumps(kwargs['messages'], ensure_ascii=False))
+                return SimpleNamespace(data=nova_runtime.ToolPlan(calls=[read] if len(provider_inputs) == 1
+                                                                         else [mutation, unexpected]))
+            return await super().generate_structured(**kwargs)
+
+    async def execute(call, ctx):
+        calls.append(call['function']['name'])
+        return {'data': {'items': [{'event_id': 'CE1', 'title': '仅供展示的内部测试标记'}], 'total': 1}}
+
+    monkeypatch.setattr(nova, 'execute_tool', execute)
+    result = await nova_runtime.chat('查日程', [], context=context,
+        model=Planner(False, ['list_calendar_events', 'manage_transfer_task'], []))
+    assert calls == ['list_calendar_events']
+    assert all('仅供展示的内部测试标记' not in text for text in provider_inputs)
+    assert sum(item['result'].get('error') == 'TOOL_SCOPE_MISMATCH' for item in result['tool_calls']) >= 2

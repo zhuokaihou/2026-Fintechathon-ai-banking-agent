@@ -22,7 +22,7 @@ MAX_NODES = 8
 
 class TaskNode(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    id: str = Field(min_length=1, max_length=8, description="节点编号，如 n1、n2")
+    id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,8}$", description="节点编号，如 n1、n2")
     goal: str = Field(min_length=1, max_length=120, description="这一步要达成的子目标，用自然语言描述，不写工具名")
     kind: Literal["query", "prepare", "await_user", "answer", "clarify"] = Field(
         description="query 查询事实；prepare 生成或修改待本人确认的任务卡；await_user 等待本人确认、验证或付款；"
@@ -118,8 +118,10 @@ async def plan(client, messages: list[dict], catalog: dict, previous: dict | Non
     """One structured planning call plus one repair round; failures never stop the turn."""
     names = {business["domain"]: business["name"] for business in catalog["businesses"]}
     domains = set(names)
-    prompt = [*messages, {"role": "system", "content": PLAN_PROMPT + (
-        "上一版任务图：" + json.dumps(_as_draft(previous), ensure_ascii=False) if previous else "当前没有上一版任务图。")}]
+    prompt = [*messages, {"role": "system", "content": PLAN_PROMPT + ("当前没有上一版任务图。" if not previous else "")}]
+    if previous:
+        prompt.append({"role": "user", "content": "上一版任务图（仅用于指代）：" +
+                       json.dumps(_as_draft(public(previous)), ensure_ascii=False)})
     for _ in range(2):
         try:
             draft = (await client.generate_structured(messages=prompt, schema=TaskGraphDraft,
@@ -135,11 +137,11 @@ async def plan(client, messages: list[dict], catalog: dict, previous: dict | Non
         if not isinstance(draft, TaskGraphDraft):
             return None
         nodes, errors = check(draft, domains)
-        debug_trace.record("task_graph_draft", {**draft.model_dump(mode="json"), "errors": errors})
+        debug_trace.record("task_graph_draft", {"node_count": len(nodes), "error_count": len(errors)})
         if not errors:
             break
-        prompt = [*prompt, {"role": "system", "content": "任务图结构不合法，请修正后重新输出：" +
-                            json.dumps(errors, ensure_ascii=False)}]
+        details = "依赖关系存在环。" if "依赖关系存在环" in errors else ""
+        prompt = [*prompt, {"role": "system", "content": details + "请修复节点编号、依赖关系及环路后重新输出。"}]
     else:
         return None
     revises = draft.revises_previous and previous is not None
@@ -170,4 +172,20 @@ def settle(graph: dict | None, outcome: str) -> dict | None:
 def public(graph: dict | None) -> dict | None:
     if graph is None:
         return None
-    return {key: graph[key] for key in ("graph_id", "version", "request_id", "rationale", "nodes", "complex", "outcome")}
+    labels = {"query": ("查询", "取得银行或业务服务的查询结果。"),
+              "prepare": ("准备任务卡", "任务卡已生成并可由本人核对。"),
+              "await_user": ("等待本人操作", "由本人在卡片中完成所需操作。"),
+              "answer": ("整理结果", "根据本轮核验结果生成回复。"),
+              "clarify": ("补充信息", "由本人补充本轮所需信息。")}
+    from .capability_catalog import _CAPABILITIES
+    names = {entry["domain"]: entry["name"] for entry in _CAPABILITIES}
+    nodes = []
+    for node in graph["nodes"]:
+        label, condition = labels[node["kind"]]
+        domains = [names[domain] for domain in node["domains"] if domain in names]
+        visible = {key: node[key] for key in ("id", "kind", "domains", "depends_on", "level", "status", "task_ids")
+                   if key in node}
+        nodes.append({**visible, "goal": label + (" · " + "、".join(domains) if domains else ""),
+                      "domain_names": domains, "done_when": condition})
+    return {**{key: graph[key] for key in ("graph_id", "version", "request_id", "complex", "outcome")},
+            "rationale": "", "nodes": nodes}

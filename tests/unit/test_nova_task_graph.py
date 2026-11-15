@@ -141,13 +141,13 @@ async def test_runtime_streams_persists_and_restores_graph_without_changing_exec
     latest = await nova_task_graphs.latest(context.db, "u1", "graph-session")
     assert (latest["graph_id"], latest["version"], latest["complex"]) == (graph["graph_id"], 2, False)
     shown = followup.graph_prompts[0]
-    assert "设定下周执行的定时任务并锁定资金" in shown and '"level"' not in shown and '"status"' not in shown
+    assert "准备任务卡 · 定时任务" in shown and '"level"' not in shown and '"status"' not in shown
 
     fresh = GraphModel([draft(node("n1", "查看订阅"))])
     third = await nova_runtime.chat("看看订阅", [], model=fresh,
                                     context=replace(context, request_id="r3", original_message="看看订阅"))
     # The model sees the latest graph and decides that an unrelated request starts a new one.
-    assert "给出下月预算建议" in fresh.graph_prompts[0]
+    assert "整理结果" in fresh.graph_prompts[0]
     latest = await nova_task_graphs.latest(context.db, "u1", "graph-session")
     assert "task_graph" not in third and latest["graph_id"] != graph["graph_id"] and latest["version"] == 1
     restored = await nova_task_graphs.graphs(context.db, "u1", "graph-session")
@@ -168,7 +168,7 @@ async def test_invalid_graph_gets_one_repair_round_and_planning_failure_never_st
 
     model = GraphModel([cyclic, cyclic])
     result = await nova_runtime.chat("规划", [], model=model, context=replace(context, request_id="r2"))
-    assert "task_graph" not in result and result["reply"] == "已按计划处理。"
+    assert "task_graph" not in result and result["grounding"]["status"] == "abstained"
 
     model = GraphModel([LLMError("MODEL_SCHEMA_INVALID"), BUDGET_PLAN])
     result = await nova_runtime.chat("规划", [], model=model, context=replace(context, request_id="r4"))
@@ -176,7 +176,7 @@ async def test_invalid_graph_gets_one_repair_round_and_planning_failure_never_st
 
     model = GraphModel([LLMError("MODEL_UNAVAILABLE")])
     result = await nova_runtime.chat("规划", [], model=model, context=replace(context, request_id="r3"))
-    assert "task_graph" not in result and result["reply"] == "已按计划处理。"
+    assert "task_graph" not in result and result["grounding"]["status"] == "abstained"
 
 
 @pytest.mark.asyncio
@@ -274,7 +274,7 @@ async def test_graph_follows_a_card_cancelled_after_the_turn(context, monkeypatc
     monkeypatch.setattr(task_graph_status, "card_states", card_states)
     monkeypatch.setattr(nova, "execute_tool", execute)
     model = GraphModel([TRANSFER_AND_CALENDAR],
-                       calls=[nova_runtime.PlannedCall(name="manage_transfer_task", arguments={})])
+                       calls=[nova_runtime.PlannedCall(name="manage_transfer_task", arguments={"action": "create"})])
     result = await nova_runtime.chat("看账单，给张三转账，周五聚餐记日程", [], model=model, context=context)
     assert statuses(result["task_graph"])["n3"] == "waiting_user"
 
@@ -299,9 +299,9 @@ async def test_card_state_failure_drops_the_graph_but_not_the_turn(context, monk
 
     monkeypatch.setattr(task_graph_status, "card_states", broken)
     result = await nova_runtime.chat("规划", [], model=GraphModel([BUDGET_PLAN]), context=context)
-    assert "task_graph" not in result and result["reply"] == "已按计划处理。"
+    assert "task_graph" not in result and result["grounding"]["status"] == "abstained"
 
     calls.append(1)
     result = await nova_runtime.chat("规划", [], model=GraphModel([BUDGET_PLAN]),
                                      context=replace(context, request_id="r2"))
-    assert "task_graph" not in result and result["reply"] == "已按计划处理。"
+    assert "task_graph" not in result and result["grounding"]["status"] == "abstained"

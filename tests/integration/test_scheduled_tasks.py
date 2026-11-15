@@ -173,7 +173,6 @@ async def test_custom_task_locks_cash_spent_only_by_its_conversation_and_returns
 @pytest.mark.asyncio
 async def test_nova_creates_scheduled_task_directly_or_opens_prefilled_form(db):
     import json
-    from dataclasses import replace
     from backend.app.models import AccountORM
     from backend.app.schemas.nova import PageContext
     from backend.app.services.ai import nova
@@ -191,9 +190,34 @@ async def test_nova_creates_scheduled_task_directly_or_opens_prefilled_form(db):
         ctx = ToolContext("U1", db, PageContext(), session_id=session_id, request_id=request_id, original_message="x")
         return nova.execute_tool({"function": {"name": "manage_scheduled_task", "arguments": json.dumps(args)}}, ctx)
 
-    created = await call({"description": "查询本月支出并帮我制定预算", "run_date": day, "run_time": "09:00",
-                          "lock_amount": "300"}, "R1")
-    assert created["data"]["created"] and created["data"]["task"]["lock_amount_fen"] == 30000
+    from backend.app.routers.nova import router as nova_router
+
+    draft = await call({"description": "查询本月支出并帮我制定预算", "run_date": day, "run_time": "09:00",
+                        "lock_amount": "300"}, "R1")
+    assert draft["data"]["form_opened"] and not draft["data"]["created"]
+    assert await held_cash(db, "A1") == 0
+    entry = (await get_session(db, "U1", session_id))["scheduled_tasks"][0]
+    app = FastAPI()
+    app.include_router(nova_router)
+    app.dependency_overrides[get_db] = lambda: db
+    actor = {"user_id": "U1"}
+    app.dependency_overrides[get_current_user] = lambda: actor
+    endpoint = f"/api/v1/nova/task-sessions/{session_id}/scheduled-tasks/{entry['entry_id']}/confirm"
+    confirmation = {
+        "description": "查询本月支出并帮我制定预算",
+        "scheduled_at": f"{day}T09:00:00+08:00", "lock_amount": "300", "lock_account_id": "A1",
+    }
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        actor["user_id"] = "U2"
+        assert (await client.post(endpoint, json=confirmation)).status_code == 404
+        actor["user_id"] = "U1"
+        assert (await client.post(endpoint, json={**confirmation, "lock_amount": "9999"})).status_code == 409
+        assert await held_cash(db, "A1") == 0
+        first = await client.post(endpoint, json=confirmation)
+        assert first.status_code == 200, first.text
+        replay = await client.post(endpoint, json=confirmation)
+        assert replay.json() == first.json()
+        assert (await client.post(endpoint, json={**confirmation, "lock_amount": "310"})).status_code == 409
     assert await held_cash(db, "A1") == 30000
 
     missing = await call({"description": "提醒我交房租"}, "R2")
@@ -201,7 +225,7 @@ async def test_nova_creates_scheduled_task_directly_or_opens_prefilled_form(db):
     past = await call({"description": "跑步", "run_date": "2020-01-01", "run_time": "07:00"}, "R3")
     assert "已经过去" in past["data"]["notice"]
     short = await call({"description": "买理财", "run_date": day, "run_time": "10:00", "lock_amount": "900"}, "R4")
-    assert short["data"]["form_opened"] and "余额不足" in short["data"]["notice"]
+    assert short["data"]["form_opened"] and "确认保存后" in short["data"]["notice"]
     assert await held_cash(db, "A1") == 30000
 
     listed = await nova.execute_tool({"function": {"name": "list_scheduled_tasks", "arguments": "{}"}},

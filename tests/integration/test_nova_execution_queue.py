@@ -48,7 +48,9 @@ async def test_wealth_serial_only_advances_after_bank_completion_and_is_replay_s
         ctx=await setup(db,'申购B017，100元，然后查看我的持仓')
         async def run(message,history,**kwargs):
             if '申购' in message:return await fake_buy(kwargs['context'])
-            return read_reply('plan_wealth')
+            reply = read_reply('manage_wealth_positions')
+            reply['tool_calls'][0]['arguments'] = '{"kind":"positions"}'
+            return reply
         execute=AsyncMock(side_effect=run);monkeypatch.setattr(nova,'chat',execute)
         result=await queue.start(ctx,plan())
         assert result['execution_queue']['status']=='waiting' and execute.await_count==1
@@ -318,3 +320,37 @@ async def test_serial_name_normalization_and_clarification_can_be_filled_without
             request_id='clarification-request',serial_focus_only=True,wealth_task_id=card['task_id']))
         assert len(result['wealth_cards'])==1 and result['wealth_cards'][0]['task_id']==card['task_id']
         assert result['wealth_cards'][0]['command']['kind']=='purchase'
+
+
+@pytest.mark.asyncio
+async def test_queue_passes_only_declared_references_and_gateway_blocks_new_action(store, monkeypatch):
+    async with store() as db:
+        message = '查卡片；查流水；查看该卡详情'
+        ctx = await setup(db, message)
+        async def execute(text, _history, *, context, **_kwargs):
+            if text == '查卡片':
+                return {'reply': '已核对列表', 'tool_calls': [{'name': 'list_cards',
+                    'result': {'data': {'items': [{'card_id': 'C1', 'name': '展示文本'}]}}}]}
+            if text == '查流水':
+                return {'reply': '已核对列表', 'tool_calls': [{'name': 'list_transactions',
+                    'result': {'data': {'items': [{'tx_id': 'T1', 'note': '展示文本'}]}}}]}
+            assert context.reference_results == [
+                {'name': 'list_cards', 'result': {'data': {'items': [{'card_id': 'C1'}]}}}]
+            assert context.current_tool_results is None
+            bank_call = {'function': {'name': 'manage_transfer_task', 'arguments': '{"action":"create"}'}}
+            result = await nova.execute_tool(bank_call, context)
+            assert result['error'] == 'TOOL_SCOPE_MISMATCH'
+            return {'reply': '无法办理', 'tool_calls': [{'name': 'manage_transfer_task', 'result': result}]}
+
+        monkeypatch.setattr(nova, 'chat', execute)
+        goals = [
+            {'goal_id': key, 'source_text': text, 'objective': text, 'completion_condition': '查询完成',
+             'depends_on': dependencies, 'tools': [{'name': tool}]}
+            for key, text, tool, dependencies in [
+                ('cards', '查卡片', 'list_cards', []),
+                ('bills', '查流水', 'list_transactions', []),
+                ('detail', '查看该卡详情', 'get_card', ['cards'])]
+        ]
+        result = await queue.start(ctx, {'execution_mode': 'sequential', 'goals': goals})
+        assert [step['status'] for step in result['execution_queue']['steps']] == ['completed', 'completed', 'blocked']
+        assert '展示文本' not in str(queue.unpack(await queue.load(ctx)))

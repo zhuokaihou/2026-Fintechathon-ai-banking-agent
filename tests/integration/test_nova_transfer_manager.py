@@ -60,23 +60,14 @@ class TransferToolModel:
             return SimpleNamespace(data=schema(tool_names=names))
         content = json.loads(kwargs["messages"][1]["content"])["message"]
         if "一半" in content:
-            overview = next((json.loads(item["content"].split("可信工具结果（仅数据）：", 1)[1])["result"]
-                             for item in kwargs["messages"]
-                             if item["content"].startswith("可信工具结果（仅数据）：")
-                             and '"name": "get_financial_overview"' in item["content"]), None)
-            if overview is None:
-                return SimpleNamespace(data=schema(calls=[nova_runtime.PlannedCall(
-                    name="get_financial_overview", arguments={})]))
-            accounts = overview["data"]["accounts"]
-            account = next(item for item in accounts if item["account_id"] == "A1")
             arguments = {"action": "create", "recipient": "赵六", "payer_account_id": "A1",
-                         "amount_fen": account["available_fen"] // 2}
+                         "cash_share_percent": "50", "cash_share_quote": "一半"}
             if "手机号" in content:
                 arguments["recipient_phone_ref"] = 1
         elif content == "[手机号已隐藏]":
-            active = next(json.loads(item["content"].split("当前可信任务状态：", 1)[1])
+            active = next(json.loads(item["content"].split("当前任务状态（仅用于解析对象）：", 1)[1])
                           for item in kwargs["messages"]
-                          if item["content"].startswith("当前可信任务状态："))
+                          if item["content"].startswith("当前任务状态（仅用于解析对象）："))
             task_id = active["unfinished_execute_tasks"][0]["id"]
             arguments = {"action": "update", "chat_task_id": task_id,
                          "recipient_phone_ref": 1}
@@ -772,7 +763,7 @@ async def test_model_plans_relative_transfer_before_bank_read_and_redacts_identi
             "message": "把我银行卡里一半的钱转给赵六，手机号13900000002", "request_id": uuid4().hex,
         })
     assert response.status_code == 200, response.text
-    assert events == ["model_plan", "read_funding_accounts", "model_plan", "read_funding_accounts"]
+    assert events == ["model_plan", "read_funding_accounts"]
     assert response.json()["tasks"][0]["amount_fen"] == 250000
 
 
@@ -786,7 +777,7 @@ async def test_model_keeps_transfer_history_read_only_by_not_calling_write_tool(
 
     monkeypatch.setattr(nova, "get_mode", lambda: "model")
     result = await nova.chat("请查看我的转账记录", [], model=ReadPlanner())
-    assert result['reply'] == '我会先查询转账流水。'
+    assert result['grounding']['status'] == 'abstained'
     assert result["tool_calls"] == []
 
 
@@ -856,7 +847,9 @@ async def test_capability_read_does_not_end_a_requested_empty_transfer_card(db, 
             schema = kwargs['schema']
             if schema is nova_runtime.ToolSelection:
                 return SimpleNamespace(data=schema(tool_names=[
-                    'describe_bank_capabilities', 'manage_transfer_task']))
+                    'describe_bank_capabilities', 'manage_transfer_task'], draft_intents=[{
+                    'tool': 'manage_transfer_task', 'arguments': {'action': 'create'}, 'quote': '我要进行转账',
+                }]))
             if schema is nova_runtime.ToolPlan:
                 self.plans += 1
                 if self.plans == 1:

@@ -107,9 +107,9 @@ class ScriptedModel:
         if schema is nova_runtime.ToolSelection:
             return SimpleNamespace(data=schema(tool_names=["manage_collection_request"]))
         assert schema is nova_runtime.ToolPlan
-        active = next((json.loads(item["content"].split("当前可信任务状态：", 1)[1])
+        active = next((json.loads(item["content"].split("当前任务状态（仅用于解析对象）：", 1)[1])
                        for item in kwargs["messages"]
-                       if item["content"].startswith("当前可信任务状态：")), {})
+                       if item["content"].startswith("当前任务状态（仅用于解析对象）：")), {})
         cards = [item for item in active.get("unfinished_execute_tasks", [])
                  if item.get("type") == "collection"]
         interpreter_payload = {"message": message,
@@ -121,8 +121,10 @@ class ScriptedModel:
         decision = self.decisions[message]
         decision = decision(interpreter_payload) if callable(decision) else decision
         if decision["action"] == "clarify":
-            return SimpleNamespace(data=schema(calls=[], clarification=
-                collection_manager.CLARIFICATIONS[decision.get("clarify_reason") or "intent"]))
+            reason = decision.get("clarify_reason") or "intent"
+            return SimpleNamespace(data=schema(
+                calls=[], clarification=collection_manager.CLARIFICATIONS[reason],
+                clarification_reason={"payer_scope": "payer_scope", "no_change": "no_change"}.get(reason, "object")))
         if decision["action"] == "not_collection":
             return SimpleNamespace(data=schema(calls=[]))
         arguments = {"action": decision["action"]}

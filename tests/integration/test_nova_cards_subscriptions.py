@@ -417,7 +417,8 @@ async def test_card_tool_reuses_one_unfinished_task_per_card(client, db):
 def test_agent_has_card_skill_but_no_authorization_tools():
     assert '卡片业务 Skill' in nova.SYSTEM_PROMPT and 'card_apply_virtual' in nova.SYSTEM_PROMPT
     assert 'list_card_transactions' in nova.TOOL_REGISTRY
-    assert not [name for name in nova.TOOL_REGISTRY if any(word in name for word in ('confirm', 'verify', 'authorize'))]
+    assert not [name for name in nova.TOOL_REGISTRY if name != 'verify_outgoing_transfer'
+                and any(word in name for word in ('confirm', 'verify', 'authorize'))]
 
 
 def test_card_tool_schema_explains_fields_without_value_quotes():

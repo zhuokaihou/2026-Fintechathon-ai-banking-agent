@@ -200,9 +200,11 @@ export const dismissNovaShopTask = (sessionId: string, entryId: string) =>
   apiClient.post<{ shop_tasks: NovaChatShopTask[] }>(`/nova/task-sessions/${sessionId}/shop-tasks/${entryId}/dismiss`)
     .then(r => r.data.shop_tasks);
 
-export const linkNovaScheduledTask = (sessionId: string, entryId: string, taskId: string) =>
-  apiClient.post<{ scheduled_tasks: NovaChatScheduledTask[] }>(`/nova/task-sessions/${sessionId}/scheduled-tasks/${entryId}/task`,
-    { task_id: taskId }).then(r => r.data.scheduled_tasks);
+export const confirmNovaScheduledTask = (sessionId: string, entryId: string, payload: {
+  description: string; scheduled_at: string; lock_amount?: string; lock_account_id?: string;
+}) => apiClient.post<{ scheduled_tasks: NovaChatScheduledTask[] }>(
+  `/nova/task-sessions/${sessionId}/scheduled-tasks/${entryId}/confirm`, payload,
+).then(r => r.data.scheduled_tasks);
 export const dismissNovaScheduledTask = (sessionId: string, entryId: string) =>
   apiClient.post<{ scheduled_tasks: NovaChatScheduledTask[] }>(`/nova/task-sessions/${sessionId}/scheduled-tasks/${entryId}/dismiss`)
     .then(r => r.data.scheduled_tasks);

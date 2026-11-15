@@ -25,9 +25,11 @@ from ..services.ai.transfer_manager import (
 )
 from ..services.ai.collection_manager import CollectionError, refresh_collection, submit_collection
 from ..services.ai.calendar_tools import update_chat_calendar_task
+from .scheduled_tasks import CreateCustomTask
+from ..services.scheduled_tasks import ScheduledTaskError
 from ..services.ai.calendar_mutation import confirm_calendar_task, ManipulateCalendarArguments
 from ..services.ai.shop_tools import update_chat_shop_task
-from ..services.ai.scheduled_task_tools import update_chat_scheduled_task
+from ..services.ai.scheduled_task_tools import confirm_chat_scheduled_task, update_chat_scheduled_task
 from ..services.ai.card_subscription_tools import (
     CardTaskError, dismiss_chat_card_task, link_chat_card_operation, update_chat_subscription_task,
 )
@@ -209,7 +211,22 @@ async def _finish(request: ChatRequest, user_id: str, db: AsyncSession, reply: d
         db, user_id, request.session_id, request.request_id, reply)}
     await bank_conversations.append_turn(db, user_id, request.session_id,
                                          request.request_id, request.message, reply["reply"])
-    return {**reply, "session_id": request.session_id}
+    return _public_reply({**reply, "session_id": request.session_id})
+
+
+def _public_reply(reply: dict) -> dict:
+    internal = {'inspect_active_tasks', 'inject_agent_tools', 'llm_finish_tool', 'declare_goal_plan'}
+    return {**reply, 'tool_calls': [
+        {'name': item['name'], 'result': item['result']}
+        for item in reply.get('tool_calls', [])
+        if item.get('name') not in internal and not item.get('internal')
+    ]}
+
+
+def _record_reply(reply: dict) -> None:
+    grounding = reply.get('grounding') or {}
+    debug_trace.record('final_response', {'tool_count': len(reply.get('tool_calls', [])),
+                       'status': grounding.get('status'), 'reason_codes': grounding.get('reason_codes', [])})
 
 
 def _transfer_error(error: Exception) -> HTTPException:
@@ -495,6 +512,25 @@ async def link_scheduled_card(session_id: str, entry_id: str, request: Scheduled
         raise _transfer_error(error) from error
 
 
+@router.post("/task-sessions/{session_id}/scheduled-tasks/{entry_id}/confirm")
+async def confirm_scheduled_card(session_id: str, entry_id: str, body: CreateCustomTask,
+                                 current_user: dict = Depends(get_current_user),
+                                 db: AsyncSession = Depends(get_db)) -> dict:
+    user_id = current_user["user_id"]
+    try:
+        await bank_conversations.get(db, user_id, session_id)
+        return {"scheduled_tasks": await confirm_chat_scheduled_task(
+            db, user_id=user_id, session_id=session_id, entry_id=entry_id,
+            description=body.description, scheduled_at=body.scheduled_at,
+            lock_amount_fen=int(body.lock_amount * 100) if body.lock_amount is not None else None,
+            lock_account_id=body.lock_account_id)}
+    except (ScheduledTaskError, CardTaskError, bank_conversations.ConversationError) as error:
+        await db.rollback()
+        if isinstance(error, ScheduledTaskError):
+            raise HTTPException(error.status_code, detail={"code": error.code, "message": error.message}) from error
+        raise _transfer_error(error) from error
+
+
 @router.post("/task-sessions/{session_id}/scheduled-tasks/{entry_id}/dismiss")
 async def dismiss_scheduled_card(session_id: str, entry_id: str,
                                  current_user: dict = Depends(get_current_user),
@@ -550,7 +586,7 @@ async def chat(request: ChatRequest, current_user: dict = Depends(get_current_us
     try:
         request, history, full_history = await _prepare(request, current_user["user_id"], db)
         with debug_trace.capture(current_user['user_id'], request.request_id, request.debug, request.session_id):
-            debug_trace.record('user_request', {'message': request.message, 'page_context': request.page_context.model_dump(), 'history': history})
+            debug_trace.record('user_request', {'history_count': len(history)})
             reply = await nova.chat(bank_conversations.redact(request.message), history,
                                 context=ToolContext(
                                     current_user["user_id"], db, request.page_context,
@@ -567,7 +603,7 @@ async def chat(request: ChatRequest, current_user: dict = Depends(get_current_us
                                     conversation_history=full_history,
                                 ))
             reply = await _finish(request, current_user["user_id"], db, reply)
-            debug_trace.record('final_response', reply)
+            _record_reply(reply)
             return reply
     except LLMError as error:
         raise HTTPException(status_code=503, detail=_error_detail(error)) from None
@@ -610,13 +646,18 @@ async def chat_stream(request: ChatRequest, current_user: dict = Depends(get_cur
         conversation_history=full_history,
     )
 
+    async def progress(event: dict) -> None:
+        if event['type'] != 'delta':
+            await queue.put(event)
+
     async def run() -> None:
         try:
             with debug_trace.capture(current_user['user_id'], request.request_id, request.debug, request.session_id):
-                debug_trace.record('user_request', {'message': request.message, 'page_context': request.page_context.model_dump(), 'history': history})
-                result = await nova.chat(bank_conversations.redact(request.message), history, context=context, on_event=queue.put)
+                debug_trace.record('user_request', {'history_count': len(history)})
+                result = await nova.chat(bank_conversations.redact(request.message), history, context=context, on_event=progress)
                 result = await _finish(request, current_user["user_id"], db, result)
-                debug_trace.record('final_response', result)
+                _record_reply(result)
+            await nova._stream_reply(queue.put, result)
             await queue.put({"type": "done", **jsonable_encoder(result)})
         except LLMError as error:
             await queue.put({"type": "error", **_error_detail(error)})
@@ -646,7 +687,7 @@ async def chat_stream(request: ChatRequest, current_user: dict = Depends(get_cur
 async def task_graphs(session_id: str, current_user: dict = Depends(get_current_user),
                       db: AsyncSession = Depends(get_db)) -> list[dict]:
     from ..services.bank import nova_task_graphs
-    from ..services.ai import task_graph_status
+    from ..services.ai import task_graph, task_graph_status
     try:
         graphs = await nova_task_graphs.graphs(db, current_user['user_id'], session_id)
         if not graphs:
@@ -654,7 +695,7 @@ async def task_graphs(session_id: str, current_user: dict = Depends(get_current_
         # Status follows the cards' live state, including cancellations made on the cards.
         states = await task_graph_status.card_states(ToolContext(current_user['user_id'], db, PageContext(),
                                                                  session_id=session_id))
-        return [task_graph_status.derive(graph, states) for graph in graphs]
+        return [task_graph_status.derive(task_graph.public(graph), states) for graph in graphs]
     except bank_conversations.ConversationError as error:
         raise HTTPException(error.status_code, detail={'code': 'CONVERSATION_NOT_FOUND', 'message': error.message}) from error
 
@@ -728,7 +769,7 @@ async def execution_advance(session_id:str,request:ExecutionAction,current_user:
         if not row or row.version!=request.version:raise bank_conversations.ConversationError('队列已更新，请刷新进度。',409)
         with debug_trace.capture(current_user['user_id'], request.debug_request_id or uuid4().hex,
                                  request.debug, session_id):
-            debug_trace.record('queue_advance', {'session_id': session_id, 'version': request.version, 'queue': queue.public(row)})
+            debug_trace.record('queue_advance', {'version': request.version})
             reply=await queue.advance(context)
             reply.pop('_execution_grounded',None)
             from ..services.ai.wealth_agent import cards
@@ -739,8 +780,8 @@ async def execution_advance(session_id:str,request:ExecutionAction,current_user:
             if root_request:
                 reply['bill_result_cards'] = await nova_bill_results.save(db,current_user['user_id'],session_id,root_request,reply)
                 await db.commit()
-            debug_trace.record('final_response',reply)
-            return reply
+            _record_reply(reply)
+            return _public_reply(reply)
     except bank_conversations.ConversationError as error:raise _transfer_error(error) from error
 
 

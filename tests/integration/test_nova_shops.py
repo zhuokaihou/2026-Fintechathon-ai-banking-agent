@@ -189,7 +189,7 @@ async def test_offline_context_and_native_authenticated_tool_loop(store, monkeyp
             assert result.status_code == 200 and '等待付款' in result.json()['reply']
             assert seen == [nova_runtime.DependencyDecision, nova_runtime.ToolSelection,
                             nova_runtime.ToolPlan]
-            assert 'grounding' not in result.json()
+            assert result.json()['grounding']['status'] == 'grounded'
             for bad in ({'shop': 'other'}, {'shop': 'cake', 'user_id': 'U2'}, {'shop': 'cake', 'selected': {'type': 'order', 'id': 'x', 'quantity': 2}}):
                 assert (await client.post('/api/v1/nova/chat', json={'message': '查询', 'page_context': {'page': 'thirdParty', 'shop': bad}})).status_code == 422
             assert (await client.post('/api/v1/nova/chat', json={'message': '查询', 'page_context': {'page': 'home', 'shop': shop}})).status_code == 422

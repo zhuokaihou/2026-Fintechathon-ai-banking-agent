@@ -81,7 +81,7 @@ async def test_generate_text_streams_model_deltas_without_tool_schema(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_loop_streams_progress_then_returns_model_answer(monkeypatch):
+async def test_loop_streams_progress_then_emits_verified_answer(monkeypatch):
     configure(monkeypatch)
     calls = []
     def handler(request):
@@ -101,9 +101,10 @@ async def test_loop_streams_progress_then_returns_model_answer(monkeypatch):
         result = await nova.chat('纽约现在几点？', [], model=client, on_event=on_event)
     finally:
         await client.aclose()
-    assert result['reply'] == '纽约时间查询完成' and len(result['tool_calls']) == 1
-    assert events == [{'type': 'tool', 'name': 'get_current_time'},
-                      {'type': 'delta', 'text': result['reply']}]
+    assert r'America/New\_York' in result['reply'] and len(result['tool_calls']) == 1
+    assert events[0] == {'type': 'tool', 'name': 'get_current_time'}
+    assert ''.join(event['text'] for event in events[1:]) == result['reply']
+    assert '纽约时间查询完成' not in result['reply']
     assert '我先查一下' not in str(events)
 
 
@@ -118,9 +119,10 @@ async def test_non_streaming_model_still_emits_final_answer(monkeypatch):
     async def on_event(event):
         events.append(event)
     result = await nova.chat('你好', [], model=Plain(), on_event=on_event)
-    assert result['reply'] == '一次性回答'
-    assert events == [{'type': 'delta', 'text': result['reply']}]
-    assert 'grounding' not in result
+    assert '你好，我是 NOVA' in result['reply']
+    assert all(event['type'] == 'delta' for event in events)
+    assert ''.join(event['text'] for event in events) == result['reply']
+    assert result['grounding']['status'] == 'abstained'
 
 
 @pytest.mark.asyncio
@@ -192,7 +194,7 @@ async def test_stream_endpoint_auth_validation_and_events(monkeypatch):
         events = parse_events(response.text)
         assert events[-1].pop('session_id').startswith('NOVA-')
         assert events == [
-            {'type': 'tool', 'name': 'list_cards'}, {'type': 'delta', 'text': '你有'}, {'type': 'delta', 'text': '两张卡'},
+            {'type': 'tool', 'name': 'list_cards'}, {'type': 'delta', 'text': '你有两张卡'},
             {'type': 'done', 'reply': '你有两张卡', 'mode': 'model', 'tool_calls': [], 'bill_result_cards': []}]
 
 
@@ -211,6 +213,6 @@ async def test_stream_endpoint_reports_errors_as_events(monkeypatch, error, code
         client.headers['Authorization'] = 'Bearer ' + create_access_token({'sub': 'U001'})
         response = await client.post('/api/v1/nova/chat/stream', json={'message': '今年账单'})
     events = parse_events(response.text)
-    assert events[0] == {'type': 'delta', 'text': '半截'}
+    assert all(item['type'] != 'delta' for item in events)
     assert events[-1]['type'] == 'error' and events[-1]['code'] == code and expected in events[-1]['message']
     assert 'boom' not in response.text
