@@ -200,7 +200,7 @@ async def _owned_session(db, user_id: str, session_id: str, *, create: bool = Fa
         raise CardTaskError('会话不存在', 'SESSION_NOT_FOUND', 404)
     if row is None and create:
         row = NovaSessionORM(session_id=session_id, user_id=user_id, version=0,
-                             state={'tasks': [], 'focus_task_id': None})
+                             state={'tasks': []})
         db.add(row)
     return row
 
@@ -367,10 +367,6 @@ async def cancel_pending_chat_card_task(context, arguments) -> dict:
         pending = [entry for entry in pending if entry['entry_id'] == arguments.task_entry_id]
     if arguments.card_id:
         pending = [entry for entry in pending if entry.get('card_id') == arguments.card_id]
-    if not arguments.task_entry_id and not arguments.card_id and context.focus_task_id:
-        focused = [entry for entry in pending if entry['entry_id'] == context.focus_task_id]
-        if focused:
-            pending = focused
     if not pending:
         return dict(error='CARD_TASK_NOT_FOUND', message='当前会话没有匹配的未完成卡片操作任务。')
     if len(pending) != 1:
@@ -600,10 +596,6 @@ async def manage_subscription_task(arguments, context):
         pending = [item for item in pending if
                    (item[1]['merchant_name'] if item[1] else item[0].get('merchant_name_hint') or '').casefold()
                    == arguments.merchant_name.casefold()]
-    if not any((arguments.task_entry_id, arguments.subscription_id, arguments.merchant_name)) and context.focus_task_id:
-        focused = [item for item in pending if item[0]['entry_id'] == context.focus_task_id]
-        if focused:
-            pending = focused
     if not pending:
         return dict(error='SUBSCRIPTION_TASK_NOT_FOUND', message='当前会话没有匹配的未完成取消订阅任务。')
     if len(pending) != 1:

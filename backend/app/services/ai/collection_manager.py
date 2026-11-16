@@ -255,7 +255,7 @@ async def create_collection_draft(context, *, decision: ManageCollectionRequestA
     _, missing, _ = _match(card["requested_names"], contacts)
     if row is None:
         row = NovaSessionORM(session_id=context.session_id, user_id=context.user_id,
-                             version=0, state={"tasks": [], "focus_task_id": None})
+                             version=0, state={"tasks": []})
         context.db.add(row)
         await context.db.flush()
     else:

@@ -62,13 +62,47 @@ class FakeModel:
 
 
 @pytest.mark.asyncio
+async def test_inspect_active_tasks_reuses_session_view(context, monkeypatch):
+    async def session_view(*_args):
+        return {
+            'transfer_tasks': [
+                {'chat_task_id': 'transfer-1', 'status': 'COLLECTING', 'recipient': '张三'},
+                {'chat_task_id': 'transfer-done', 'status': 'SUCCEEDED'},
+            ],
+            'collection_cards': [{'collection_id': 'collection-1', 'status': 'DRAFT',
+                                  'requested_names': ['张三'], 'selected_payer_user_ids': ['u2']}],
+            'card_operations': [{'entry_id': 'card-1', 'action': 'card_lock',
+                                 'operation': {'status': 'PENDING', 'card_id': 'C1'}}],
+            'subscription_tasks': [{'entry_id': 'subscription-1',
+                                    'subscription': {'status': 'ACTIVE', 'merchant_name': '音乐会员'}}],
+            'calendar_tasks': [{'entry_id': 'calendar-1', 'kind': 'mutation',
+                                'status': 'PENDING', 'action': 'create'}],
+            'shop_tasks': [{'entry_id': 'shop-1', 'shop': 'merchant',
+                            'order': {'status': 'AWAITING_PAYMENT', 'order_id': 'O1',
+                                      'product_name': '商品'}}],
+            'payment_request_tasks': [{'entry_id': 'payment-1', 'action': 'create',
+                                       'requests': [{'payment_request_id': 'P1', 'status': 'PENDING'}]}],
+        }
+
+    monkeypatch.setattr(nova_runtime, 'get_session', session_view)
+    active = await nova_runtime.inspect_active_tasks(context)
+    tasks = {task['id']: task for task in active['unfinished_execute_tasks']}
+    assert set(tasks) == {'transfer-1', 'collection-1', 'card-1', 'subscription-1',
+                          'calendar-1', 'shop-1', 'payment-1'}
+    assert tasks['transfer-1']['type'] == 'execute'
+    assert tasks['collection-1']['description']['payer_count'] == 1
+    assert tasks['card-1']['description']['card_id'] == 'C1'
+    assert tasks['shop-1']['description']['order_id'] == 'O1'
+    assert 'current_transfer_tasks' not in active
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('status,outcome,phase,balance_fen', [
     ('SUCCEEDED', 'SUCCEEDED', 'FINISHED', 7300),
     ('WAITING_CONFIRMATION', 'NONE', 'WAITING_CONFIRMATION', 8200),
 ])
-async def test_current_transfer_facts_precede_planning_and_survive_final_reply(
+async def test_transfer_bank_facts_are_not_injected_into_model_context(
         context, monkeypatch, status, outcome, phase, balance_fen):
-    """Old assistant text cannot be the only transfer context before planning."""
     bank_task = {'chat_task_id': 'card-current', 'status': status,
                  'recipient': '合成收款人', 'amount_fen': 900, 'form': {},
                  'missing_fields': [], 'task': {
@@ -79,7 +113,7 @@ async def test_current_transfer_facts_precede_planning_and_survive_final_reply(
                                    'amount_fen': 900}}}
 
     async def bank(*_args):
-        return {'tasks': [bank_task]}
+        return {'transfer_tasks': [bank_task]}
 
     calls = []
 
@@ -94,17 +128,13 @@ async def test_current_transfer_facts_precede_planning_and_survive_final_reply(
         async def generate_structured(self, **kwargs):
             if kwargs['schema'] is nova_runtime.DependencyDecision:
                 supplied = json.loads(kwargs['messages'][1]['content'])['system_status']
-                facts = supplied['current_transfer_tasks']
-                assert len(facts) == 1
-                assert facts[0]['status'] == status
-                assert facts[0]['outcome'] == outcome
-                assert facts[0]['operation']['operation_id'] == 'operation-current'
+                assert 'current_transfer_tasks' not in supplied
             return await super().generate_structured(**kwargs)
 
         async def generate_text(self, **kwargs):
             finish = json.loads(kwargs['messages'][-1]['content'].split('任务收尾状态：', 1)[1])
-            assert finish['current_transfer_tasks'][0]['outcome'] == outcome
-            assert finish['current_transfer_tasks'][0]['phase'] == phase
+            assert 'current_transfer_tasks' not in finish
+            assert finish['execute_tasks'][0]['completed'] is (status == 'SUCCEEDED')
             assert any(str(balance_fen) in m['content'] and 'get_financial_overview' in m['content']
                        for m in kwargs['messages'])
             return await super().generate_text(**kwargs)
@@ -172,7 +202,7 @@ async def test_wealth_tool_is_selected_and_registered_as_pending_card(context, m
 
     observed = []
     async def continue_wealth_card(_arguments, tool_context):
-        observed.append(tool_context.wealth_task_id)
+        observed.append(tool_context.active_entry_id)
         return {'reply': '已续接原理财任务卡。'}
 
     monkeypatch.setitem(nova.TOOL_REGISTRY, 'plan_wealth', {
@@ -234,8 +264,8 @@ async def test_settled_planning_card_does_not_block_new_planning(context):
     await context.db.commit()
     assert (await nova_runtime.inspect_active_tasks(context))['unfinished_execute_tasks'] == []
     assert await task_flow.active(context) is None
-    cleared = await task_flow.focus(replace(context, wealth_task_id='NW-old-planning', wealth_stage='trade'))
-    assert cleared.wealth_task_id is None and cleared.wealth_stage is None
+    cleared = await task_flow.focus(context)
+    assert cleared.active_entry_id is None
     context.db.add(WealthConversationORM(session_id='NW-new-planning', user_id='u1', version=1,
                                         data={'nova_session_id':'test-session','command':{'kind':'planning'},
                                               'closed':False}))
@@ -382,10 +412,10 @@ async def test_two_transfer_calls_use_distinct_receipts_and_latest_session_versi
         observed.append((tool_context.request_id, tool_context.session_version))
         next_version = tool_context.session_version + 1
         return {"session_id": tool_context.session_id, "session_version": next_version,
-                "tasks": [], "focus_task_id": f"card-{next_version}", "reply": "草稿已创建"}
+                "transfer_tasks": [], "reply": "草稿已创建"}
 
     async def bank(*_args):
-        return {"tasks": []}
+        return {"transfer_tasks": []}
 
     monkeypatch.setattr(nova, "execute_tool", execute)
     monkeypatch.setattr(nova_runtime, "get_session", bank)
@@ -404,7 +434,7 @@ async def test_read_turn_keeps_target_and_records_one_read_task(context, monkeyp
               "amount_fen": None, "form": {}, "missing_fields": ["amount"]}]
 
     async def bank(*args):
-        return {"tasks": cards}
+        return {"transfer_tasks": cards}
 
     monkeypatch.setattr(nova_runtime, "get_session", bank)
     await nova_runtime.llm_finish_tool(context, [])
@@ -429,7 +459,7 @@ async def test_multiple_cards_reconcile_and_terminal_target_clears(context, monk
              for name in ("card-1", "card-2")]
 
     async def bank(*args):
-        return {"tasks": cards}
+        return {"transfer_tasks": cards}
 
     monkeypatch.setattr(nova_runtime, "get_session", bank)
     first = await nova_runtime.llm_finish_tool(context, [])
@@ -664,7 +694,7 @@ async def test_dependent_turn_inspects_pending_cards_and_records_wait(context, m
               "amount_fen": None, "form": {}, "missing_fields": ["amount"]}]
 
     async def bank(*args):
-        return {"tasks": cards}
+        return {"transfer_tasks": cards}
 
     monkeypatch.setattr(nova_runtime, "get_session", bank)
     await nova_runtime.llm_finish_tool(context, [])

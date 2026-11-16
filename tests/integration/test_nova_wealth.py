@@ -153,7 +153,7 @@ async def test_chat_risk_answer_updates_pending_planning_card(store,monkeypatch)
             answer_evidence={'payment':agent.RiskAnswerEvidence(
                 question_quote='财务支付能力',option_quote='稳定结余')})
         updated=await agent.manage_risk(answer,replace(context(db,'answer-pending'),
-            wealth_task_id=card['task_id'],original_message='财务支付能力选稳定结余'))
+            original_message='财务支付能力选稳定结余'))
         assert len(updated['wealth_cards'])==1
         assert updated['wealth_cards'][0]['command']['kind']=='planning'
         assert updated['wealth_cards'][0]['view_context']['risk_answers']=={'payment':2}
@@ -186,7 +186,6 @@ async def test_main_model_can_select_visible_planning_product_and_fill_budget(st
         advanced=await agent.manage(agent.WealthPlanningArguments(kind='planning',task_id='NW-direct-plan',
             candidate_indices=[1],selection_operation='add',advance='continue',
             advance_quote='继续核对'),replace(context(db,'pick-and-continue'),
-            wealth_task_id='NW-direct-plan',wealth_stage='cash_management',
             original_message='选第一个产品并继续核对'))
         card=next(c for c in advanced['wealth_cards'] if c['task_id']=='NW-direct-plan')
         assert card['command']['products'][0]['product_id']=='B017'
@@ -211,7 +210,6 @@ async def test_main_model_can_prefill_redeem_from_visible_holding(store,monkeypa
         result=await agent.manage(agent.WealthPositionsArguments(kind='redeem',task_id='NW-direct-holdings',
             candidate_indices=[1],redemption_input='market_value',redemption_value='100',
             redemption_quote='赎回100元'),replace(context(db,'redeem'),
-            wealth_task_id='NW-direct-holdings',wealth_stage='redemption_input',
             original_message='赎回第一个持仓，赎回100元'))
         card=next(c for c in result['wealth_cards'] if c['task_id']=='NW-direct-holdings')
         assert card['command']['kind']=='redeem'

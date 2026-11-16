@@ -200,7 +200,7 @@ async def test_offline_context_and_native_authenticated_tool_loop(store, monkeyp
 @pytest.mark.asyncio
 async def test_purchase_orders_when_complete_otherwise_prefilled_form_and_never_pays(store):
     from backend.app.middleware.auth import get_current_user
-    from backend.app.services.ai.transfer_manager import get_session
+    from backend.app.services.ai.nova_session_view import get_session
     from backend.app.services.bank import nova_conversations
     async with store() as db:
         session_id = (await nova_conversations.create(db, 'U1'))['session_id']
@@ -208,7 +208,7 @@ async def test_purchase_orders_when_complete_otherwise_prefilled_form_and_never_
 
         def at(message, request_id, shop='cake', selected=None):
             return replace(context(db, shop, selected), original_message=message,
-                           session_id=session_id, request_id=request_id, task_switch_approved=True)
+                           session_id=session_id, request_id=request_id)
 
         complete = await nova.execute_tool(call('prepare_shop_purchase', {
             'shop': 'cake', 'product_id': 'STRAWBERRY_CREAM', 'quantity': 2, 'quantity_quote': '两个'}),
@@ -265,7 +265,7 @@ async def test_purchase_orders_when_complete_otherwise_prefilled_form_and_never_
 
 @pytest.mark.asyncio
 async def test_flower_purchase_tool_creates_pending_order_card_without_payment(store):
-    from backend.app.services.ai.transfer_manager import get_session
+    from backend.app.services.ai.nova_session_view import get_session
     from backend.app.services.bank import nova_conversations
 
     async with store() as db:

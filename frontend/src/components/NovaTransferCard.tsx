@@ -10,15 +10,15 @@ import { cardTypeLabel } from '../utils/accountType';
 
 type Props = {
   manual?:boolean;
-  task: NovaTransferTask; session: NovaTaskSession; accounts: bank.Account[]; focused: boolean;
-  disabled: boolean; onUpdated: (session: NovaTaskSession) => void; onFocus: () => void;
-  onSelectCandidate: (candidateId: string) => void; onTransferActivity?: () => void;
+  task: NovaTransferTask; session: NovaTaskSession; accounts: bank.Account[];
+  disabled: boolean; onUpdated: (session: NovaTaskSession) => void;
+  onTransferActivity?: () => void;
 };
 
 const errorText=requestFeedback;
 
-export default function NovaTransferCard({ task, session, accounts, focused, disabled,manual,
-  onUpdated, onFocus, onSelectCandidate, onTransferActivity }: Props) {
+export default function NovaTransferCard({ task, session, accounts, disabled,manual,
+  onUpdated, onTransferActivity }: Props) {
   const [recipient, setRecipient] = useTaskField('recipient',task.form.recipient);
   const [amount, setAmount] = useTaskField('amount',task.form.amount_yuan);
   const [phone, setPhone] = useTaskField('phone',task.form.phone_masked || '');
@@ -80,7 +80,7 @@ export default function NovaTransferCard({ task, session, accounts, focused, dis
     setBusy(true); setError(''); setNotice('');
     try {
       const latest=manual?await getNovaTaskSession(session.session_id):session;
-      if(manual&&JSON.stringify(latest.tasks.find(item=>item.chat_task_id===task.chat_task_id)?.form)!==JSON.stringify(task.form))throw new Error('原表单已变化，请重新读取后核对；本次未覆盖。');
+      if(manual&&JSON.stringify(latest.transfer_tasks.find(item=>item.chat_task_id===task.chat_task_id)?.form)!==JSON.stringify(task.form))throw new Error('原表单已变化，请重新读取后核对；本次未覆盖。');
       const updated = await saveNovaTaskForm(session.session_id, task.chat_task_id, latest.session_version, {
         recipient, amount_yuan: amount, phone: newPhone ? phone.trim() : null, card: newCard ? card.trim() : null,
         clear_phone: clearPhone || (!!task.form.phone_masked && !phone),
@@ -164,7 +164,7 @@ export default function NovaTransferCard({ task, session, accounts, focused, dis
     finally { setBusy(false); }
   }
 
-  return <article className={`card nova-transfer-card${focused?' is-focused':''}`} aria-label={`转账任务：${task.recipient || '待填写收款人'}`} onFocusCapture={onFocus} onPointerDown={onFocus}>
+  return <article className="card nova-transfer-card" aria-label={`转账任务：${task.recipient || '待填写收款人'}`}>
     <div className="nova-transfer-card-head"><div><strong>转账任务</strong>
       <small>{task.recipient || '待填写收款人'} · {task.form.amount_yuan ? formatYuanText(task.form.amount_yuan) : '待填写金额'}
         {succeeded ? ' · 已完成' : scheduled ? ' · 已预约' : task.missing_fields.length ? ' · 待补充' : ' · 待核对'}</small></div>
@@ -209,9 +209,8 @@ export default function NovaTransferCard({ task, session, accounts, focused, dis
       </>}
       {canSave && <button type="submit" disabled={disabled || busy || (!dirty && !!visible)}>生成确认信息</button>}
     </form>
-    {task.candidates.length > 0 && <div className="nova-transfer-candidates"><p>请选择匹配的账户：</p>
-      {task.candidates.map(candidate => <button type="button" key={candidate.candidate_id} className="secondary"
-        disabled={disabled || busy} onClick={() => onSelectCandidate(candidate.candidate_id)}>{candidate.label}</button>)}
+    {task.candidates.length > 0 && <div className="nova-transfer-candidates"><p>请在对话中说明选择哪个账户：</p>
+      {task.candidates.map(candidate => <p key={candidate.candidate_id}>{candidate.label}</p>)}
     </div>}
     {visible?.confirmation_card && <div className="nova-transfer-review">
       <strong>请核对后确认</strong>

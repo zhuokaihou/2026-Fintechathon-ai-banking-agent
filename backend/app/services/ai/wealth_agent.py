@@ -1,7 +1,6 @@
 """NOVA intent bridge. No consent, verification or bank execution capability."""
 from ..audit.spans import audited
 from copy import deepcopy
-from dataclasses import replace
 import hashlib
 import json
 import re
@@ -50,7 +49,7 @@ class WealthIntent(EmptyArguments):
                   'recommend','planning','purchase','redeem','resume','abandon','clarify'] = Field(
         description='本轮业务意图。本人明确要求开始理财规划或确认进入后选planning；宽泛投资愿望先解释并邀请进入，不直接建卡；未提供预算或产品仍可选planning，不因此选clarify。')
     task_id: str | None = Field(default=None, max_length=64,
-        description='修改或继续已有卡片时使用可信未关闭任务 ID；明确新开卡片时留空。')
+        description='根据本轮原话、历史和未关闭任务列表，修改或继续已有卡片时填写准确任务 ID；明确新开卡片时留空。多卡无法确定时选kind=clarify并说明问题，不猜ID。')
     product_queries: list[str] = Field(default_factory=list, max_length=4,
         description='已选候选、已有卡片的具体产品引用或详情/比较/赎回对象。新对话要买或投资某名称但尚未选择候选时用name_query搜索，不在这里把名称当作已选产品。')
     name_query: str | None = Field(default=None, min_length=1, max_length=120,
@@ -83,7 +82,7 @@ class WealthIntent(EmptyArguments):
     advance_quote: str | None = Field(default=None,max_length=200,
         description='请求推进或换批时，逐字引用本轮用户要求继续或换批的连续原文；纯询问或否定不得填写。')
     stage: str | None = Field(default=None,max_length=64,pattern=r'^[a-z_]+$',
-        description='推进已有卡片时选择可信当前步骤，如 match、candidates、cash_management、selected、budget、allocation、details、redemption_input；无焦点时留空。')
+        description='推进已有卡片时根据本轮表述及该卡片已保存状态选择当前步骤，如 match、candidates、cash_management、selected、budget、allocation、details、redemption_input；无法确定时留空。')
     selection_operation: Literal['keep','add','replace','remove'] = 'keep'
     edit_kind: Literal['correction','backtrack'] = 'correction'
     target_stage: Literal['match','cash_management','stable','growth','candidates','selected','budget','amounts','purchase_review','allocation','details','redemption_input','trade'] | None = None
@@ -301,8 +300,6 @@ async def manage(arguments, context):
     current = await cards(db, user, session)
     editable = [card for card in current if not card.get('closed')]
     editable_ids = {card['task_id'] for card in editable}
-    if context.wealth_task_id and context.wealth_task_id not in editable_ids:
-        context = replace(context, wealth_task_id=None, wealth_stage=None)
     argument_key=arguments.model_dump_json(exclude_none=True) if isinstance(arguments,WealthIntent) else ''
     request_key='NWREQ'+hashlib.sha256(f'{user}:{session}:{context.request_id}:{argument_key}'.encode()).hexdigest()[:40]
     request_digest=hashlib.sha256(context.original_message.encode()).hexdigest()
@@ -323,7 +320,6 @@ async def manage(arguments, context):
                 '不要抽取金额、产品或交易参数，不要生成规划、推荐、申赎或声称已办理。'
                 '用户须先在表单由本人回答并确认评估，然后才能在原卡继续相应操作。'},
             {'role':'user','content':json.dumps({'message':redact(context.original_message),
-                'focused_card':{'task_id':context.wealth_task_id,'stage':context.wealth_stage},
                 'pending_tasks':[{'task_id':c['task_id'],'kind':c.get('command',{}).get('kind')}
                                  for c in current if c.get('assessment_pending') and not c.get('closed')]},ensure_ascii=False)}
         ],schema=AssessmentGateIntent,max_tokens=200)
@@ -364,12 +360,11 @@ async def manage(arguments, context):
          'cash_yuan提供cash_quote；amounts_yuan逐项提供amount_quotes；redemption_value提供redemption_quote。'
          'quote必须是本轮连续原文并包含数值和单位，多产品金额quote还须包含该产品名、代码或明确序号。'
          '先根据语义识别字段，不限固定措辞；cash_quote应包含支撑字段含义的原文。'
-         '省略字段时只使用当前焦点可信卡片，不从历史回答推测。只提取本轮修改值，保留值留空由服务端继承。'
+         '修改已有任务时根据用户本轮原话、历史和未关闭任务列表选择准确的task_id；无法唯一确定时输出kind=clarify并在question中询问目标卡片，不猜任务ID或新建卡片。只提取本轮修改值，保留值留空由服务端继承。'
          '中文或数字序号都转成从1起始的candidate_indices；不同候选池不可混用。'
          '不确定则留空，不能从产品代码、历史回答或余额补造用户金额。'},
         {'role':'user','content':json.dumps({
             'message':redact(context.original_message),
-            'focused_card':{'task_id':context.wealth_task_id,'stage':context.wealth_stage},
             'history':(context.conversation_history or [])[-12:],
             'tasks':[{k:c.get(k) for k in ('task_id','version','command','view_context','closed','execution_plan_id')} for c in editable[-20:]],
         },ensure_ascii=False)}], schema=IntentBatch, max_tokens=2000)
@@ -380,18 +375,18 @@ async def manage(arguments, context):
             intent.name_query=None;intent.name_query_quote=None
             name_notices.append('产品名称片段未能从本轮原文核实，请在目标产品推荐中填写名称或代码。')
         if intent.task_id and intent.task_id not in editable_ids:
+            if editable:
+                intent.kind='clarify'
             intent.task_id=None
     # Read-only drill-downs never replace their parent selection/holding task.
     for intent in result.data.intents:
         if intent.kind in {'detail','compare','returns'}:intent.advance='none'
-        if intent.kind in {'detail','compare'} and not intent.task_id and context.wealth_task_id:
-            intent.task_id=context.wealth_task_id
         if intent.kind=='returns':
             intent.product_queries=[];intent.candidate_indices=[];intent.anchor_date=None
     if (context.execution_step or context.serial_focus_only) and len(result.data.intents)!=1:
         return {'error':'SERIAL_STEP_AMBIGUOUS','message':'当前步骤包含多个操作，请明确单个目标。','wealth_cards':current}
     if context.serial_focus_only:
-        focused=next((c for c in current if c['task_id']==context.wealth_task_id),None)
+        focused=next((c for c in current if c['task_id']==context.active_entry_id),None) if context.active_entry_type=='wealth' else None
         for intent in result.data.intents:
             if intent.kind in {'assets','positions','returns','detail','compare','assessment'}:continue
             if not focused or intent.task_id not in (None,focused['task_id']):
@@ -403,25 +398,13 @@ async def manage(arguments, context):
             intent.task_id=focused['task_id']
     try:
         for intent in result.data.intents:
-            focused=next((c for c in current if c['task_id']==context.wealth_task_id),None)
-            if focused and focused['command']['kind'] in {'positions','redeem'} and context.wealth_stage=='redemption_input' and intent.kind in {'planning','recommend','purchase'}:
-                return {'error':'HOLDINGS_TASK_CONTEXT','message':'当前正在办理已选持仓赎回，请填写赎回数量；如果希望切换，请明确说明要结束当前赎回并办理的目标操作。','wealth_cards':current}
-            if intent.kind=='redeem' and focused and focused['command']['kind'] in {'positions','redeem'}:
-                if intent.task_id not in (None,focused['task_id']):raise ValueError('REFERENCE_NOT_GROUNDED')
-                intent.task_id=focused['task_id']
-            if (not intent.task_id and context.wealth_task_id and
-                    (intent.cash_yuan is not None or intent.amounts_yuan or intent.redemption_value is not None or intent.candidate_indices or intent.name_query)):
-                focused=next((c for c in current if c['task_id']==context.wealth_task_id),None)
-                if focused and intent.kind==focused.get('command',{}).get('kind'):
-                    intent.task_id=context.wealth_task_id
+            focused=next((c for c in current if c['task_id']==intent.task_id),None)
             require_value(intent.cash_yuan, context.original_message, quote=intent.cash_quote)
-            focused = next((card for card in current if card['task_id'] == (intent.task_id or context.wealth_task_id)), {})
-            frame=card_frame(focused,focused_stage=context.wealth_stage) if focused else None
+            focused = next((card for card in current if card['task_id'] == intent.task_id), {})
+            frame=card_frame(focused) if focused else None
             intent.cash_field=require_cash_role(intent.cash_field, intent.cash_yuan, context.original_message,
                               frame.focused_field if frame else None,quote=intent.cash_quote)
             visible=(focused.get('view_context') or {}).get('visible_products',[])
-            if context.wealth_stage in {'cash_management','stable','growth'}:
-                visible=[p for p in visible if p.get('bucket')==context.wealth_stage]
             if any(not object_mentioned(context.original_message,ordinal=i) for i in intent.candidate_indices):
                 raise ValueError('REFERENCE_NOT_GROUNDED')
             for index, value in enumerate(intent.amounts_yuan):
@@ -469,6 +452,9 @@ async def manage(arguments, context):
     replies=list(name_notices)
     planning_opened=False
     for index, intent in enumerate(result.data.intents):
+        if intent.kind=='clarify' and not intent.task_id and editable:
+            replies.append('请在对话中说明要继续哪张理财卡片，可以说卡片编号或规划内容。')
+            continue
         if intent.kind=='assets':
             cash=sum(a['available_fen'] for a in facts['cash'] if a['account_type']!='credit')
             summary=facts.get('asset_summary') or {}
@@ -480,15 +466,13 @@ async def manage(arguments, context):
             if assessment and assessment.confirmed_at and aware(assessment.expires_at)>utc_now():
                 replies.append(f"你的本人风险评估为 **R{assessment.result['capacity_level']}，已确认且在有效期内**，无需重新填写。有效期至 {aware(assessment.expires_at).astimezone(__import__('zoneinfo').ZoneInfo('Asia/Shanghai')).date()}。")
                 continue
-        if not intent.task_id and context.wealth_task_id and (intent.advance!='none' or intent.candidate_indices):
-            intent=intent.model_copy(update={'task_id':context.wealth_task_id})
         if intent.edit_kind=='backtrack':
-            selected_task=intent.task_id or context.wealth_task_id
+            selected_task=intent.task_id
             if not selected_task:
                 replies.append('请先选择要回退的卡片。');continue
             row=await require_card(db,user,selected_task)
             if row.data['nova_session_id']!=session:reject('补充对象不属于此对话','NOT_FOUND',404)
-            stage=intent.target_stage or context.wealth_stage
+            stage=intent.target_stage
             if not stage:
                 replies.append('请说明要回到哪一步。');continue
             await propose_backtrack(db,user,row,stage)
@@ -496,12 +480,12 @@ async def manage(arguments, context):
             continue
         pending_advance=None
         if intent.advance!='none':
-            if intent.advance=='confirm' or context.wealth_stage=='trade':
+            if intent.advance=='confirm':
                 replies.append('交易确认需要本人手动勾选并点击卡片确认按钮；RED操作还需要独立MFA。聊天不会代为确认。')
                 continue
-            selected_task=intent.task_id or context.wealth_task_id
+            selected_task=intent.task_id
             if not selected_task:
-                replies.append('请先在要继续的卡片上选择“用对话补充”。')
+                replies.append('请在对话中说明要继续哪张理财卡片。')
                 continue
             row=await require_card(db,user,selected_task)
             if row.data.get('pending_backtrack'):
@@ -513,7 +497,7 @@ async def manage(arguments, context):
                 replies.append('继续或换批的原文依据未能确认；请在当前卡片核对，或再次明确说明要继续的步骤。')
                 continue
             pending_advance={'id':context.request_id,'action':intent.advance,
-                             'stage':context.wealth_stage or intent.stage}
+                             'stage':intent.stage}
             if not (intent.product_queries or intent.candidate_indices or intent.cash_yuan is not None
                     or any(value is not None for value in intent.amounts_yuan)
                     or intent.redemption_value is not None or intent.category is not None or intent.name_query is not None):
@@ -558,10 +542,8 @@ async def manage(arguments, context):
             if intent.candidate_indices:
                 prior = next((c for c in current if c['task_id'] == intent.task_id), None)
                 visible = (prior or {}).get('view_context',{}).get('visible_products',[])
-                if context.wealth_stage in {'cash_management','stable','growth'}:
-                    visible=[p for p in visible if p.get('bucket')==context.wealth_stage]
                 if not visible or any(i < 1 or i > len(visible) for i in intent.candidate_indices):
-                    command.update(kind='clarify',question='候选序号范围不明确，请在对应候选卡勾选产品。')
+                    command.update(kind='clarify',question='候选序号范围不明确，请说明要操作的理财卡片及产品。')
                 else:
                     queries.extend(resolve_object(f'第{i}个',visible,id_field='product_id')['product_id'] for i in intent.candidate_indices)
             for query in queries:
@@ -586,10 +568,10 @@ async def manage(arguments, context):
         if prior and intent.kind in ('recommend','purchase','planning'):
             saved=prior.get('view_context') or {}
             previous=[] if intent.name_query else saved['selected_products'] if 'selected_products' in saved else prior.get('command',{}).get('products',[])
-            # A singular amount on the explicitly focused amounts card has one
+            # A singular amount on an explicitly identified amounts card has one
             # unambiguous recipient. Never spread it across several products.
             if (not refs and not intent.product_queries and not intent.candidate_indices
-                    and context.wealth_stage=='amounts' and len(previous)==1
+                    and intent.stage=='amounts' and len(previous)==1
                     and len(intent.amounts_yuan)==1 and intent.amounts_yuan[0] is not None):
                 refs=list(previous)
             explicit_amounts={p['product_id']:intent.amounts_yuan[i] for i,p in enumerate(refs) if i<len(intent.amounts_yuan) and intent.amounts_yuan[i] is not None}
@@ -628,7 +610,7 @@ async def manage(arguments, context):
             command.update(kind='clarify',question='请指定产品名称／代码，或从候选及持仓中打开详情。')
         if prior and (prior.get('pending_backtrack')):
             replies.append('请先在卡片确认或取消待处理的回退。');continue
-        edit_stage=intent.target_stage or context.wealth_stage
+        edit_stage=intent.target_stage
         if prior:edit_stage=wealth_steps.parameter_stage(prior,command,edit_stage)
         if prior and (prior.get('execution_plan_id') or edit_stage in (prior.get('view_context') or {}).get('completed_stages',[])):
             row=await require_card(db,user,prior['task_id'])
@@ -736,15 +718,13 @@ async def manage_risk(arguments: WealthRiskArguments, context):
                 (card.get('command',{}).get('kind')=='assessment' or
                  arguments.action in {'answer','submit','confirm'} and card.get('assessment_pending')))
     selected_id=arguments.task_id
-    if not selected_id and context.wealth_task_id:
-        focused=next((c for c in current if c['task_id']==context.wealth_task_id
-                      and risk_target(c)),None)
-        selected_id=focused['task_id'] if focused else None
     target=next((c for c in current if c['task_id']==selected_id and risk_target(c)),None)
     if arguments.task_id and target is None:
         reject('所指风险评估卡不存在或已关闭','ASSESSMENT_CARD_NOT_FOUND',404)
     if target is None and arguments.action in {'answer','submit','confirm'}:
-        target=next((c for c in reversed(current) if risk_target(c)),None)
+        candidates=[c for c in current if risk_target(c)]
+        if len(candidates)>1:reject('有多张风险评估卡，请明确要继续哪一张','ASSESSMENT_CARD_AMBIGUOUS')
+        target=candidates[0] if candidates else None
     answers=dict((target or {}).get('view_context',{}).get('risk_answers') or {})
     answers.update(arguments.answers)
     if arguments.action=='submit':

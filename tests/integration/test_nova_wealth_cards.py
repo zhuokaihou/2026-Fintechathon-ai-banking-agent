@@ -32,14 +32,14 @@ async def test_closed_card_does_not_block_new_wealth_request(store,monkeypatch):
             'nova_session_id':'NOVA-test-session','request_id':'old-request','context_id':'test',
             'command':{'kind':'recommend','products':[]},'closed':True}))
         await db.commit()
-        ctx=replace(context(db),wealth_task_id='NW-closed',wealth_stage='match',original_message='我要理财')
+        ctx=replace(context(db),original_message='我要理财')
         result=await agent.manage(agent.EmptyArguments(),ctx)
         cards=result['wealth_cards']
         assert len(cards)==2
         assert any(card['task_id']=='NW-closed' and card['closed'] for card in cards)
         assert any(card['command']['kind']=='planning' and not card['closed'] for card in cards)
         prompt=json.loads(agent.llm.generate_structured.call_args.kwargs['messages'][1]['content'])
-        assert prompt['focused_card']=={'task_id':None,'stage':None}
+        assert 'focused_card' not in prompt
         assert prompt['tasks']==[]
 
 
@@ -54,6 +54,27 @@ async def test_broad_wealth_intent_opens_planning_card(store,monkeypatch):
         system=agent.llm.generate_structured.call_args.kwargs['messages'][0]['content']
         assert '整体理财规划（kind=planning）' in system
         assert '不因这些字段缺失而输出clarify' in system
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('intent',[
+    agent.WealthIntent(kind='clarify'),
+    agent.WealthIntent(kind='planning',task_id='NW-stale'),
+])
+async def test_ambiguous_wealth_card_is_clarified_in_chat_without_new_card(store,monkeypatch,intent):
+    fake_model(monkeypatch,intent)
+    async with store() as db:
+        await conversation(db)
+        for task_id in ('NW-first','NW-second'):
+            db.add(WealthConversationORM(session_id=task_id,user_id='U1',version=1,data={
+                'nova_session_id':'NOVA-test-session','request_id':task_id,'context_id':'test',
+                'command':{'kind':'planning','products':[]},'closed':False}))
+        await db.commit()
+        result=await agent.manage(agent.EmptyArguments(),replace(context(db),
+            original_message='继续刚才那张理财卡'))
+        assert '哪张理财卡片' in result['reply']
+        assert len(result['wealth_cards'])==2
+        assert {card['task_id'] for card in result['wealth_cards']}=={'NW-first','NW-second'}
 
 
 @pytest.mark.asyncio
@@ -146,8 +167,8 @@ async def test_main_model_can_advance_existing_form_with_grounded_free_phrase(st
         await db.commit()
         args=agent.WealthPlanningArguments(kind='planning',task_id='NW-advance',
             advance='continue',advance_quote='接着核对')
-        result=await agent.manage(args,replace(context(db,'new-advance'),
-            wealth_task_id='NW-advance',wealth_stage='selected',original_message='我们接着核对选择'))
+        result=await agent.manage(args.model_copy(update={'stage':'selected'}),replace(context(db,'new-advance'),
+            original_message='我们接着核对选择'))
         assert result['wealth_cards'][0]['instruction']['stage']=='selected'
         assert result['wealth_cards'][0]['instruction']['action']=='continue'
 
@@ -170,19 +191,20 @@ async def test_assets_and_valid_assessment_are_text_without_card(store,monkeypat
 @pytest.mark.asyncio
 @pytest.mark.parametrize('model_action',['confirm','continue','prepare'])
 async def test_natural_next_keeps_draft_but_cannot_confirm(store,monkeypatch,model_action):
-    fake_model(monkeypatch,agent.WealthIntent(kind='purchase',advance='prepare',advance_quote='下一步'))
+    fake_model(monkeypatch,agent.WealthIntent(kind='purchase',task_id='NW-focused',stage='purchase_review',advance='prepare',advance_quote='下一步'))
     async with store() as db:
         await conversation(db)
         db.add(WealthConversationORM(session_id='NW-focused',user_id='U1',version=1,data={
             'nova_session_id':'NOVA-test-session','context_id':'test','command':{'kind':'purchase'},'closed':False}))
         await db.commit()
-        ctx=replace(context(db),wealth_task_id='NW-focused',wealth_stage='purchase_review',original_message='下一步')
+        ctx=replace(context(db),original_message='下一步')
         result=await agent.manage(agent.EmptyArguments(),ctx)
         assert result['wealth_cards'][0]['instruction']['action']=='prepare'
         assert result['wealth_cards'][0]['command']['kind']=='purchase'
-        fake_model(monkeypatch,agent.WealthIntent(kind='purchase',advance=model_action))
-        result=await agent.manage(agent.EmptyArguments(),replace(ctx,request_id='request-no-auto-consent',original_message='确认',wealth_stage='trade'))
-        assert '手动' in result['reply']
+        fake_model(monkeypatch,agent.WealthIntent(kind='purchase',task_id='NW-focused',stage='trade',advance=model_action))
+        result=await agent.manage(agent.EmptyArguments(),replace(ctx,request_id='request-no-auto-consent',original_message='确认'))
+        if model_action=='confirm':assert '手动' in result['reply']
+        else:assert '原文依据未能确认' in result['reply']
         assert result['wealth_cards'][0]['instruction']['id']!= 'request-no-auto-consent'
         assert await db.scalar(select(func.count()).select_from(WealthOrderORM))==0
         assert await db.scalar(select(func.count()).select_from(WealthCashHoldORM))==0
@@ -190,7 +212,7 @@ async def test_natural_next_keeps_draft_but_cannot_confirm(store,monkeypatch,mod
 
 @pytest.mark.asyncio
 async def test_focused_single_amount_keeps_selection_and_updates_saved_value(store,monkeypatch):
-    fake_model(monkeypatch,agent.WealthIntent(kind='recommend',task_id='NW-amount',amounts_yuan=['100']))
+    fake_model(monkeypatch,agent.WealthIntent(kind='recommend',task_id='NW-amount',stage='amounts',amounts_yuan=['100']))
     async with store() as db:
         await conversation(db)
         product={'product_id':'B017','product_version':1,'name':'测试活钱'}
@@ -200,7 +222,7 @@ async def test_focused_single_amount_keeps_selection_and_updates_saved_value(sto
             'view_context':{'selected_products':[product],'amounts_yuan':{'B017':''}}}))
         await db.commit()
         result=await agent.manage(agent.EmptyArguments(),replace(context(db),
-            wealth_task_id='NW-amount',wealth_stage='amounts',original_message='这只产品申购金额填100元，先不提交。'))
+            original_message='这只产品申购金额填100元，先不提交。'))
         card=result['wealth_cards'][0]
         assert card['command']['products']==[product]
         assert card['command']['amounts_yuan']==['100']

@@ -13,6 +13,15 @@ from backend.app.routers.nova import router
 from backend.app.middleware.auth import create_access_token
 
 
+@pytest.mark.parametrize('field', ['wealth_task_id', 'wealth_stage', 'candidate_id',
+                                   'task_switch_token', 'accept_task_switch'])
+def test_chat_rejects_business_selection_context(field):
+    from pydantic import ValidationError
+    from backend.app.routers.nova import ChatRequest
+    with pytest.raises(ValidationError):
+        ChatRequest.model_validate({'message': '继续办理', field: 'NW-old' if field != 'wealth_stage' else 'amounts'})
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('page_data', [
     {'page': 'insights', 'observed_as_of': '2026-10-20T10:00:00+08:00'},
@@ -149,7 +158,7 @@ async def test_structured_route_forces_single_transfer_tool(monkeypatch):
             'action': 'create', 'recipient': '李四', 'amount_fen': 10000}
         return {
             'reply': '已生成待确认计划', 'session_id': 'S1',
-            'session_version': 1, 'focus_task_id': 'T1', 'tasks': [],
+            'session_version': 1, 'transfer_tasks': [],
         }
 
     monkeypatch.setattr(nova, 'get_mode', lambda: 'model')

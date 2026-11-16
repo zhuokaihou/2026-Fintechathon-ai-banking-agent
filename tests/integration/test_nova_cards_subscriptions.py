@@ -249,7 +249,7 @@ async def test_card_transactions_tool_explains_declines(db):
 
 @pytest.mark.asyncio
 async def test_card_form_appears_in_chat_and_only_user_confirms(client, db):
-    from backend.app.services.ai.transfer_manager import get_session
+    from backend.app.services.ai.nova_session_view import get_session
     from backend.app.services.bank import nova_conversations
     session_id = (await nova_conversations.create(db, 'U1'))['session_id']
     ctx = replace(context(db, 'cards', cards=CardContext(selected_card_id='C1')),
@@ -277,7 +277,7 @@ async def test_card_form_appears_in_chat_and_only_user_confirms(client, db):
 
 @pytest.mark.asyncio
 async def test_card_form_defaults_to_transaction_limits_when_action_is_omitted(db):
-    from backend.app.services.ai.transfer_manager import get_session
+    from backend.app.services.ai.nova_session_view import get_session
     from backend.app.services.bank import nova_conversations
     session_id = (await nova_conversations.create(db, 'U1'))['session_id']
     ctx = replace(context(db, 'cards', cards=CardContext(selected_card_id='C1')),
@@ -291,7 +291,7 @@ async def test_card_form_defaults_to_transaction_limits_when_action_is_omitted(d
 
 @pytest.mark.asyncio
 async def test_agent_can_cancel_the_only_unfinished_card_task(db):
-    from backend.app.services.ai.transfer_manager import get_session
+    from backend.app.services.ai.nova_session_view import get_session
     from backend.app.services.bank import nova_conversations
     session_id = (await nova_conversations.create(db, 'U1'))['session_id']
     ctx = replace(context(db), session_id=session_id, request_id='REQ-cancel-card')
@@ -307,7 +307,7 @@ async def test_agent_can_cancel_the_only_unfinished_card_task(db):
 
 @pytest.mark.asyncio
 async def test_cancel_card_task_requires_unique_pending_target(db):
-    from backend.app.services.ai.transfer_manager import get_session
+    from backend.app.services.ai.nova_session_view import get_session
     from backend.app.services.bank import nova_conversations
     session_id = (await nova_conversations.create(db, 'U1'))['session_id']
     ctx = replace(context(db), session_id=session_id, request_id='REQ-cancel-multiple')
@@ -331,7 +331,7 @@ async def test_cancel_card_task_requires_unique_pending_target(db):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('via', ['ui', 'agent'])
 async def test_card_task_can_be_cancelled_after_confirmation_while_mfa_is_pending(client, db, via):
-    from backend.app.services.ai.transfer_manager import get_session
+    from backend.app.services.ai.nova_session_view import get_session
     from backend.app.services.bank import nova_conversations
     session_id = (await nova_conversations.create(db, 'U1'))['session_id']
     ctx = replace(context(db), session_id=session_id, request_id='REQ-cancel-mfa')
@@ -363,7 +363,7 @@ async def test_card_task_can_be_cancelled_after_confirmation_while_mfa_is_pendin
 
 @pytest.mark.asyncio
 async def test_card_tool_reuses_one_unfinished_task_per_card(client, db):
-    from backend.app.services.ai.transfer_manager import get_session
+    from backend.app.services.ai.nova_session_view import get_session
     from backend.app.services.bank import nova_conversations
     session_id = (await nova_conversations.create(db, 'U1'))['session_id']
     ctx = replace(context(db), session_id=session_id, request_id='REQ-edit-1')
@@ -444,7 +444,7 @@ async def test_bank_rejection_reason_reaches_user(db):
 @pytest.mark.asyncio
 async def test_incomplete_or_rejected_values_open_form_in_chat_and_user_completes_it(client, db):
     """Agent opens the same form in chat; only the user generates, edits and confirms the preview."""
-    from backend.app.services.ai.transfer_manager import get_session
+    from backend.app.services.ai.nova_session_view import get_session
     from backend.app.services.bank import nova_conversations
     session_id = (await nova_conversations.create(db, 'U1'))['session_id']
     (await db.get(CardORM, 'C2')).status = 'ACTIVE'
@@ -489,7 +489,7 @@ async def test_incomplete_or_rejected_values_open_form_in_chat_and_user_complete
 
 @pytest.mark.asyncio
 async def test_subscription_cancellation_is_a_chat_task_the_agent_cannot_confirm(client, db):
-    from backend.app.services.ai.transfer_manager import get_session
+    from backend.app.services.ai.nova_session_view import get_session
     from backend.app.services.ai.grounding import evidence_for
     from backend.app.services.bank import nova_conversations
     await seed_subscriptions(db)
@@ -530,7 +530,7 @@ async def test_subscription_cancellation_is_a_chat_task_the_agent_cannot_confirm
 
 @pytest.mark.asyncio
 async def test_manage_subscription_task_opens_by_name_and_cancels_pending_task(db):
-    from backend.app.services.ai.transfer_manager import get_session
+    from backend.app.services.ai.nova_session_view import get_session
     from backend.app.services.ai.nova_runtime import inspect_active_tasks, llm_finish_tool
     from backend.app.services.bank import nova_conversations
     await seed_subscriptions(db)
@@ -563,7 +563,7 @@ async def test_manage_subscription_task_opens_by_name_and_cancels_pending_task(d
 
 @pytest.mark.asyncio
 async def test_manage_subscription_task_handles_duplicate_names_and_target_selection(db):
-    from backend.app.services.ai.transfer_manager import get_session
+    from backend.app.services.ai.nova_session_view import get_session
     from backend.app.services.bank import nova_conversations
     await seed_subscriptions(db)
     (await db.get(SubscriptionORM, 'S4')).merchant_name = '音乐会员'

@@ -198,7 +198,7 @@ async def test_collection_prefills_saved_alias_and_unknown_contact(db, monkeypat
         assert [item["name"] for item in result["tool_calls"]].count("manage_collection_request") == 1
         assert all(item["name"] != "inspect_collection_request" for item in result["tool_calls"])
         assert "返回资料不完整" not in result["reply"]
-        assert result["tasks"] == []
+        assert result["transfer_tasks"] == []
         card = result["collection_cards"][0]
         assert card["status"] == "DRAFT"
         assert card["selected_payer_user_ids"] == ["U2"]
@@ -522,7 +522,6 @@ async def test_multiple_collection_drafts_remain_independently_editable(db, monk
         }]}
         await db.commit()
         second=await say(client,"向王五收200元",first)
-        assert not second.get("task_switch")
         session=await db.get(NovaSessionORM,first['session_id'],populate_existing=True)
         assert len(session.state['collection_cards'])==2
         assert session.state['calendar_tasks'][0]['closed'] is False

@@ -179,7 +179,7 @@ async def test_completed_task_draft_flush_does_not_block_next_chat(db, monkeypat
 
 @pytest.mark.asyncio
 async def test_multiple_transfer_cards_remain_individually_actionable(db, monkeypatch):
-    from backend.app.services.ai import transfer_manager
+    from backend.app.services.ai import nova_session_view as session_view
 
     ctx = await seed(db)
     session = await db.get(NovaSessionORM, ctx.session_id)
@@ -187,7 +187,7 @@ async def test_multiple_transfer_cards_remain_individually_actionable(db, monkey
     await db.commit()
 
     async def transfer_view(_db, _user_id, _session_id):
-        return {'tasks': [
+        return {'transfer_tasks': [
             {'chat_task_id': 'first', 'origin_request_id': 'first-request',
              'recipient': '王五', 'status': 'WAITING_CONFIRMATION',
              'task': {'allowed_actions': ['confirm'], 'phase': 'WAITING_CONFIRMATION'}},
@@ -195,7 +195,7 @@ async def test_multiple_transfer_cards_remain_individually_actionable(db, monkey
              'recipient': '赵六', 'status': 'COLLECTING', 'task': None},
         ]}
 
-    monkeypatch.setattr(transfer_manager, 'get_session', transfer_view)
+    monkeypatch.setattr(session_view, 'get_session', transfer_view)
     cards = await presentation.inventory(ctx)
     assert [item['key'] for item in cards] == ['transfer:first', 'transfer:second']
     assert all(not item.get('blocked') for item in cards)
@@ -203,7 +203,7 @@ async def test_multiple_transfer_cards_remain_individually_actionable(db, monkey
 
 @pytest.mark.asyncio
 async def test_confirmed_scheduled_transfer_does_not_block_shop_card(db, monkeypatch):
-    from backend.app.services.ai import transfer_manager
+    from backend.app.services.ai import nova_session_view as session_view
 
     ctx=await seed(db)
     session=await db.get(NovaSessionORM,ctx.session_id)
@@ -212,13 +212,13 @@ async def test_confirmed_scheduled_transfer_does_not_block_shop_card(db, monkeyp
     await db.commit()
 
     async def transfer_view(_db, _user_id, _session_id):
-        return {'tasks':[{'chat_task_id':'scheduled-transfer','origin_request_id':'transfer-request',
+        return {'transfer_tasks':[{'chat_task_id':'scheduled-transfer','origin_request_id':'transfer-request',
             'status':'WAITING_EXECUTION','task':{'phase':'WAITING_EXECUTION',
                 'scheduled_at':'2026-10-28T09:30:00+08:00'}}],
             'shop_tasks':[{'entry_id':'cake-draft','origin_request_id':'cake-request',
                 'shop':'cake','order':None}]}
 
-    monkeypatch.setattr(transfer_manager,'get_session',transfer_view)
+    monkeypatch.setattr(session_view,'get_session',transfer_view)
     cards=await presentation.inventory(ctx)
     assert cards[0]['finished'] is True and cards[0]['summary']=='已预约'
     assert cards[1]['finished'] is False and not cards[1].get('blocked')
@@ -235,7 +235,7 @@ def test_scheduled_transfer_form_fields_are_valid_draft_data():
 
 @pytest.mark.asyncio
 async def test_manual_transfer_handoff_returns_owner_recipient_for_page_form(db, monkeypatch):
-    from backend.app.services.ai import transfer_manager
+    from backend.app.services.ai import nova_session_view as session_view
 
     ctx = await seed(db)
     session = await db.get(NovaSessionORM, ctx.session_id)
@@ -245,10 +245,10 @@ async def test_manual_transfer_handoff_returns_owner_recipient_for_page_form(db,
     await db.commit()
 
     async def transfer_view(_db, _user_id, _session_id):
-        return {'tasks': [{'chat_task_id': 'draft-transfer', 'origin_request_id': 'transfer-request',
+        return {'transfer_tasks': [{'chat_task_id': 'draft-transfer', 'origin_request_id': 'transfer-request',
             'recipient': '李四', 'status': 'COLLECTING', 'task': None}]}
 
-    monkeypatch.setattr(transfer_manager, 'get_session', transfer_view)
+    monkeypatch.setattr(session_view, 'get_session', transfer_view)
     # The card only ever shows the masked number; the page form needs the full one.
     result = await presentation.release(ctx, 'transfer:draft-transfer', 'manual', 'handoff-transfer',
                                         {'recipient': '李四', 'amount': '100', 'phone': '••••0002'})

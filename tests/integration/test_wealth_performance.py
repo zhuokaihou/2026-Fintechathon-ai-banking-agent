@@ -90,10 +90,10 @@ async def test_agent_compare_is_read_child_and_keeps_parent_selection(store,monk
         original={'nova_session_id':'NOVA-test-session','context_id':'test','command':{'kind':'recommend','products':selected},
             'closed':False,'view_context':{'selected_products':selected,'completed_stages':['match','candidates','selected'],'amounts_yuan':{'P1':'100'}}}
         db.add(WealthConversationORM(session_id='NW-parent',user_id='U1',version=1,data=original));await db.commit()
-        monkeypatch.setattr(agent.llm,'generate_structured',AsyncMock(return_value=SimpleNamespace(data=agent.IntentBatch(intents=[agent.WealthIntent(kind='compare')]))))
+        monkeypatch.setattr(agent.llm,'generate_structured',AsyncMock(return_value=SimpleNamespace(data=agent.IntentBatch(intents=[agent.WealthIntent(kind='compare',task_id='NW-parent')]))))
         monkeypatch.setattr(agent,'HttpWealthBankApi',lambda:SimpleNamespace(assets=AsyncMock(return_value={'context_id':'test'}),
             call=AsyncMock(return_value=[{'product_id':p['product_id'],'version':p['product_version'],'name':p['name']} for p in selected])))
-        ctx=replace(context(db),wealth_task_id='NW-parent',wealth_stage='amounts',original_message='比较已选产品')
+        ctx=replace(context(db),original_message='比较已选产品')
         result=await agent.manage(agent.EmptyArguments(),ctx)
         parent=await db.get(WealthConversationORM,'NW-parent')
         assert parent.version==1 and parent.data==original

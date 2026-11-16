@@ -209,7 +209,7 @@ async def test_detail_uses_local_day_and_default_future_scope_does_not_hide_save
 async def test_calendar_mutation_requires_user_confirmation_and_supports_bulk_filter(store):
     from dataclasses import replace
     from backend.app.middleware.auth import get_current_user
-    from backend.app.services.ai.transfer_manager import get_session
+    from backend.app.services.ai.nova_session_view import get_session
     from backend.app.services.bank import nova_conversations
 
     async with store() as db:

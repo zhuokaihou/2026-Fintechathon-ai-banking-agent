@@ -25,7 +25,7 @@ async def test_natural_backtrack_proposes_then_cancel_or_manual_accept(store,mon
     async with store() as db:
         await conversation(db)
         db.add(WealthConversationORM(session_id='NW-step',user_id='U1',version=1,data=data()));await db.commit()
-        ctx=replace(context(db),wealth_task_id='NW-step',wealth_stage='amounts',original_message='回到产品选择')
+        ctx=replace(context(db),original_message='回到产品选择')
         card=(await agent.manage(agent.EmptyArguments(),ctx))['wealth_cards'][0]
         assert card['command']['amounts_yuan']==['100']
         cancelled=(await agent.save_state(db,'U1',ctx.session_id,'NW-step',card['version'],
@@ -45,12 +45,12 @@ async def test_natural_backtrack_proposes_then_cancel_or_manual_accept(store,mon
 
 @pytest.mark.asyncio
 async def test_finished_amount_edit_needs_confirmation_but_current_correction_does_not(store,monkeypatch):
-    intent=agent.WealthIntent(kind='recommend',task_id='NW-step',amounts_yuan=['200'])
+    intent=agent.WealthIntent(kind='recommend',task_id='NW-step',target_stage='amounts',stage='amounts',amounts_yuan=['200'])
     fake_model(monkeypatch,intent)
     async with store() as db:
         await conversation(db)
         row=WealthConversationORM(session_id='NW-step',user_id='U1',version=1,data=data());db.add(row);await db.commit()
-        ctx=replace(context(db),wealth_task_id='NW-step',wealth_stage='amounts',original_message='改成200元')
+        ctx=replace(context(db),original_message='改成200元')
         card=(await agent.manage(agent.EmptyArguments(),ctx))['wealth_cards'][0]
         assert card['pending_backtrack']['stage']=='amounts'
         assert card['command']['amounts_yuan']==['100']

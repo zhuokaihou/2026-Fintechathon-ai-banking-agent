@@ -178,7 +178,7 @@ async def test_nova_creates_scheduled_task_directly_or_opens_prefilled_form(db):
     from backend.app.schemas.nova import PageContext
     from backend.app.services.ai import nova
     from backend.app.services.ai.nova_tools import ToolContext
-    from backend.app.services.ai.transfer_manager import get_session
+    from backend.app.services.ai.nova_session_view import get_session
     from backend.app.services.bank import nova_conversations
     from backend.app.services.bank.available_funds import held_cash
     (await db.get(AccountORM, "A1")).balance_fen = 100000

@@ -53,7 +53,7 @@ flowchart TD
 
 - `chat_sessions`：`session_id`、`user_id`、`version`、当前焦点任务、创建/更新时间。一个登录用户可有多个窗口会话。
 - `chat_messages`：消息 ID、角色、时间、原始内容引用及处理结果；保存请求回执以支持网络重试。敏感字段按现有数据保护要求处理，不在日志中输出完整卡号/手机号。
-- `chat_tasks`：`chat_task_id`、`session_id`、`user_id`、`type=transfer`、`status`、`slots`、`missing_fields`、`candidate_set`、`skill_version`、可空的现有 `transfer_task_id`、`state_version`、`plan_version`。草稿与银行侧正式任务分开；缺信息时不调用银行创建正式任务。
+- `chat_tasks`：`chat_task_id`、`session_id`、`user_id`、`type=transfer`、`status`、`slots`、`missing_fields`、`candidate_set`、可空的现有 `transfer_task_id`、`state_version`、`plan_version`。草稿与银行侧正式任务分开；缺信息时不调用银行创建正式任务。
 
 聊天任务状态建议为 `COLLECTING`（收集资料）、`NEEDS_SELECTION`（候选消歧）、`READY_FOR_REVIEW`（已生成计划）、`AWAITING_CONFIRMATION`、`AWAITING_VERIFICATION`、`IN_PROGRESS`、`SUCCEEDED`、`FAILED`、`CANCELLED`；后六种由现有转账状态机快照映射，不自行推断。每笔转账拥有独立 ID、金额、收款人和确认卡。
 
@@ -113,7 +113,7 @@ Skill 的顺序：**识别转账意图 → 提取本轮明确字段 → 合并�
 2. **受控计划写入**：`create_transfer_plan`、`modify_transfer_plan`、`cancel_transfer_draft`。前两者仅在槽位完整、候选确定后调用现有 `create_transfer_task`/`modify_task`；提交请求带稳定 `request_id`、`operation_id`、版本与参数摘要。取消草稿只影响未提交银行的聊天草稿；正式任务取消走现有状态机接口。
 3. **可信本人操作**：现有任务卡确认、验证、受理和取消接口。确认卡内容来自状态机快照；前端通过明确点击和必要的 TOTP/短信流程提交。Agent 不能调用验证签发或代替用户确认。
 
-建议扩展 `/api/v1/nova/chat` 与 `/chat/stream` 的响应，包含 `session_id`、`session_version`、`task_updates[]` 和 `focus_task_id`；增加本人会话任务列表/恢复接口。流式回答可先发送文字，但创建/修改后的任务卡以最终 `done` 与服务端任务查询为准。现有 `/api/v1/tasks/*` 继续作为银行任务的权威接口；NOVA 的任务索引只引用它，不复制资金状态。前端 NOVA 面板显示多张独立任务卡，并支持选择焦点任务、补充字段及刷新状态。
+建议扩展 `/api/v1/nova/chat` 与 `/chat/stream` 的响应，包含 `session_id`、`session_version` 和 `task_updates[]`；增加本人会话任务列表/恢复接口。流式回答可先发送文字，但创建/修改后的任务卡以最终 `done` 与服务端任务查询为准。现有 `/api/v1/tasks/*` 继续作为银行任务的权威接口；NOVA 的任务索引只引用它，不复制资金状态。前端 NOVA 面板显示多张独立任务卡；用户通过对话指明要补充的任务，模型无法唯一定位时追问。
 
 ## 6. 一轮处理流程
 

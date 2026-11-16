@@ -16,6 +16,12 @@ CARD_KINDS = {"prepare", "await_user"}
 
 def _record_state(record: dict) -> str:
     kind, status, completed = record["type"], record["status"], record["completed"]
+    if kind == "execute":
+        if status == "CANCELLED":
+            return CANCELLED
+        if status == "FAILED":
+            return FAILED
+        return DONE if completed else WAITING
     if kind == "collection":
         return CANCELLED if status == "CANCELLED" else WAITING if status == "DRAFT" else DONE
     if kind == "card":
@@ -38,19 +44,17 @@ def _record_state(record: dict) -> str:
 async def card_states(context: ToolContext) -> dict[str, dict]:
     """Every task card of the conversation, in creation order within its type."""
     from . import nova_runtime as runtime
-    from .transfer_manager import ManagerError, get_session
+    from .transfer_manager import ManagerError
+    from .nova_session_view import get_session
     states: dict[str, dict] = {}
     try:
-        transfers = (await get_session(context.db, context.user_id, context.session_id))["tasks"]
+        transfers = (await get_session(context.db, context.user_id, context.session_id))["transfer_tasks"]
     except ManagerError as error:
         if error.code != "SESSION_NOT_FOUND":
             raise
         transfers = []
-    for task in transfers:
-        status = task["status"]
-        state = (CANCELLED if status == "CANCELLED" else FAILED if status == "FAILED"
-                 else DONE if status == "SUCCEEDED" or runtime._transfer_chat_completed(task) else WAITING)
-        states[task["chat_task_id"]] = {"type": "execute", "state": state}
+    for record in runtime._transfer_records(transfers):
+        states[record["id"]] = {"type": record["type"], "state": _record_state(record)}
     for records in (runtime._collection_records, runtime._card_records, runtime._subscription_records,
                     runtime._calendar_records, runtime._shop_records, runtime._payment_request_records,
                     runtime._wealth_records):

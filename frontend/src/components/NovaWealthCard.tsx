@@ -36,7 +36,7 @@ function RecoveredPlan({id,onPrepared,onActivity}:{id:string;onPrepared:(id:stri
  </section>;
 }
 
-export default function NovaWealthCard({card,userId,disabled,onUpdated,onActivity,focusedStage,onFocus}:{focusedStage?:string;onFocus:(stage:string,label:string)=>void;card:Card;userId:string;disabled:boolean;onUpdated:(cards:Card[])=>void;onActivity:()=>void}){
+export default function NovaWealthCard({card,userId,disabled,onUpdated,onActivity}:{card:Card;userId:string;disabled:boolean;onUpdated:(cards:Card[])=>void;onActivity:()=>void}){
  const {confirm}=useNovaPresentation();
  const finishTask=useTaskCompletion();
  const readOnly=['assets','positions','returns','detail','compare'].includes(card.command.kind)&&!card.execution_plan_id;
@@ -48,7 +48,7 @@ export default function NovaWealthCard({card,userId,disabled,onUpdated,onActivit
  const root=useRef<HTMLElement|null>(null);
  const viewDraft=useRef(card.view_context??{visible_products:[],selected_products:[]});
  const [workflowOverride,setWorkflowOverride]=useState<'planning'|'target'|null>(card.view_context?.workflow_request_id===card.request_id?card.view_context.workflow??null:null);
- const saveDraft=useCallback((patch:Record<string,unknown>)=>{viewDraft.current={...viewDraft.current,...patch};if(patch.workflow==='planning'||patch.workflow==='target')setWorkflowOverride(patch.workflow);if(Array.isArray(patch.completed_stages)){completedRef.current=patch.completed_stages as string[];setCompleted(completedRef.current);}if(patch.selection_kind==='positions'&&Array.isArray(patch.selected_products)&&patch.selected_products.length)onFocus('redemption_input','已选持仓赎回');void saveNovaWealthView(current.current,viewDraft.current).catch(()=>{});},[]);
+ const saveDraft=useCallback((patch:Record<string,unknown>)=>{viewDraft.current={...viewDraft.current,...patch};if(patch.workflow==='planning'||patch.workflow==='target')setWorkflowOverride(patch.workflow);if(Array.isArray(patch.completed_stages)){completedRef.current=patch.completed_stages as string[];setCompleted(completedRef.current);}void saveNovaWealthView(current.current,viewDraft.current).catch(()=>{});},[]);
  const [registered,setRegistered]=useState<string[]>([]);
  const registrations=useRef(new Map<string,number>());
  const [completed,setCompleted]=useState<string[]>(card.view_context?.completed_stages??[]);
@@ -105,7 +105,7 @@ export default function NovaWealthCard({card,userId,disabled,onUpdated,onActivit
   category:restoredSearch?.search_mode==='category'?restoredSearch.search_category:card.command.category,
   cash_yuan:card.view_context?.cash_yuan??card.command.cash_yuan,
   amounts_yuan};
- return <WealthStepContext.Provider value={{taskId:card.task_id,focusedStage,instruction:card.instruction?.id===restoredInstruction.current?undefined:card.instruction,focus:onFocus,draft:saveDraft,completed,active,register,complete,invalidate,backtrack,reopenedStage:card.reopen_stage}}><section ref={root} id={`nova-wealth-${card.task_id}`} className="nova-wealth-card wealth-page" aria-label={taskTitle}>
+ return <WealthStepContext.Provider value={{taskId:card.task_id,instruction:card.instruction?.id===restoredInstruction.current?undefined:card.instruction,draft:saveDraft,completed,active,register,complete,invalidate,backtrack,reopenedStage:card.reopen_stage}}><section ref={root} id={`nova-wealth-${card.task_id}`} className="nova-wealth-card wealth-page" aria-label={taskTitle}>
   <div className="nova-wealth-task-head"><div><h3>{taskTitle}</h3><small>{card.paused?'已暂停':card.closed?'草稿已放弃':readOnly?'比赛模拟 · 查询结果':'比赛模拟 · 待本人核对'}</small></div><button className="secondary" onClick={()=>setExpanded(v=>!v)}>{expanded?'折叠':'展开'}</button>{!card.closed&&!card.execution_plan_id&&<button className="nova-card-remove" aria-label="移除理财草稿" disabled={disabled} onClick={async()=>{if(await confirm('移除理财草稿？','移除这个未提交的理财草稿，不会删除已有成交。','确认移除'))void updateNovaWealthCard(current.current,{closed:true}).then(onUpdated).catch(e=>setError(wealthRequestFailure(e)));}}>×</button>}</div>
   {!card.closed&&card.execution_plan_id&&<button className="secondary" disabled={disabled} onClick={()=>void updateNovaWealthCard(current.current,{reset_draft:true}).then(onUpdated).catch(e=>setError(wealthRequestFailure(e)))}>修改未提交方案（旧确认失效）</button>}
   <details className="nova-wealth-more"><summary>更多操作</summary>{!card.closed&&<button className="secondary" disabled={disabled} onClick={()=>void updateNovaWealthCard(current.current,{paused:!card.paused}).then(onUpdated).catch(e=>setError(wealthRequestFailure(e)))}>{card.paused?'恢复并重新核对':'暂停后续步骤'}</button>}</details>

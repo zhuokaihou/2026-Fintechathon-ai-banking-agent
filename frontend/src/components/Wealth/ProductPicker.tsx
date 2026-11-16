@@ -59,7 +59,7 @@ export default function ProductPicker({ groups, scopeKey, selection, onSelection
         })}</div>}
       </section></AgentStepCard>;
     })}
-    <AgentStepCard stage="selected" canContinue={state.items.length>0||allowEmptySelection} nextFocus={showBuckets?['budget','本次规划资金']:['amounts','填写申购金额']} title="本次已选产品"><section className="picker-selection" aria-label="已选产品"><div className="consumer-card-head"><h3>已选产品 · 换批后保留</h3><button className="secondary" disabled={state.items.length < 2} onClick={() => setComparing(true)}>比较已选产品</button></div>
+    <AgentStepCard stage="selected" canContinue={state.items.length>0||allowEmptySelection} title="本次已选产品"><section className="picker-selection" aria-label="已选产品"><div className="consumer-card-head"><h3>已选产品 · 换批后保留</h3><button className="secondary" disabled={state.items.length < 2} onClick={() => setComparing(true)}>比较已选产品</button></div>
       {!state.items.length ? <p>勾选产品后会显示在这里；无需先打开详情或比较。</p> : <ul>{state.items.map(({ candidate, share }) => <li key={candidate.family_id}><span><strong>{candidate.name}{share.share_class ? ` · ${share.share_class}类` : ''}</strong><small>{showBuckets?`${bucketNames[candidate.bucket]} · `:''}{share.product_id} · v{share.product_version}</small></span><button className="secondary" onClick={()=>setDetailId({id:share.product_id,version:share.product_version})}>查看已选产品详情</button><button className="secondary" disabled={busy||selectionLocked} onClick={() => onSelectionChange(toggleProduct(state, candidate))}>移除{candidate.name}</button></li>)}</ul>}
     </section></AgentStepCard>
     {onContinue&&<AgentStepCard stage="budget" title="本次规划资金">{beforeContinue}

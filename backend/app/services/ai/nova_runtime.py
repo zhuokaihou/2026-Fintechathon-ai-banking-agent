@@ -13,7 +13,8 @@ from ...models.card import CardOperationORM
 from .capability_catalog import describe_capabilities, visible_business_tools
 from .llm import LLMError, get_mode, llm
 from .nova_tools import ToolContext
-from .transfer_manager import ManagerError, get_session
+from .transfer_manager import ManagerError
+from .nova_session_view import get_session
 from .skill_registry import load_skill
 from . import debug_trace, task_graph, task_graph_status, planning_knowledge
 
@@ -103,59 +104,73 @@ def _task_description(task: dict) -> dict:
     }
 
 
-async def _collection_records(context: ToolContext) -> list[dict]:
-    row = await context.db.get(NovaSessionORM, context.session_id)
-    if row is None:
-        return []
-    if row.user_id != context.user_id:
-        raise ValueError("CONVERSATION_OWNER_MISMATCH")
+async def _collection_records(context: ToolContext, cards: list[dict] | None = None) -> list[dict]:
+    if cards is None:
+        row = await context.db.get(NovaSessionORM, context.session_id)
+        if row is None:
+            return []
+        if row.user_id != context.user_id:
+            raise ValueError("CONVERSATION_OWNER_MISMATCH")
+        cards = (row.state or {}).get("collection_cards", [])
     return [{"id": card["collection_id"], "type": "collection", "status": card["status"],
              "completed": card["status"] != "DRAFT",
              "description": {"payer_names": card.get("requested_names", []),
                              "payer_count": len(card.get("selected_payer_user_ids", [])),
                              "amount_fen": card.get("amount_fen"),
                              "split_equally": card.get("split_equally", False)}}
-            for card in (row.state or {}).get("collection_cards", [])]
+            for card in cards]
 
 
-async def _card_records(context: ToolContext) -> list[dict]:
-    row = await context.db.get(NovaSessionORM, context.session_id)
-    if row is None:
-        return []
-    if row.user_id != context.user_id:
-        raise ValueError("CONVERSATION_OWNER_MISMATCH")
+async def _card_records(context: ToolContext, cards: list[dict] | None = None) -> list[dict]:
+    if cards is None:
+        row = await context.db.get(NovaSessionORM, context.session_id)
+        if row is None:
+            return []
+        if row.user_id != context.user_id:
+            raise ValueError("CONVERSATION_OWNER_MISMATCH")
+        cards = (row.state or {}).get("card_operations", [])
     records = []
-    for entry in (row.state or {}).get("card_operations", []):
-        operation = None
-        if entry.get("operation_id"):
+    for entry in cards:
+        operation = entry.get("operation")
+        if operation is None and entry.get("operation_id"):
             operation = await context.db.get(CardOperationORM, entry["operation_id"])
             if operation is None or operation.user_id != context.user_id:
                 continue
-        status = operation.status if operation else "FORM"
+        if operation is None:
+            status, action, card_id = "FORM", None, None
+        elif isinstance(operation, dict):
+            status = operation.get("status")
+            action = operation.get("action")
+            card_id = operation.get("card_id")
+        else:
+            status, action, card_id = operation.status, operation.action, operation.card_id
         records.append({"id": entry.get("entry_id") or entry["operation_id"],
                         "type": "card", "status": status,
                         "completed": bool(entry.get("closed")) or status in {"COMPLETED", "CANCELLED", "EXPIRED", "FAILED"},
-                        "description": {"action": entry.get("action") or (operation.action if operation else None),
-                                        "card_id": entry.get("card_id") or (operation.card_id if operation else None),
+                        "description": {"action": entry.get("action") or action,
+                                        "card_id": entry.get("card_id") or card_id,
                                         "prefill": entry.get("prefill") or {},
                                         "notice": entry.get("notice")}})
     return records
 
 
-async def _subscription_records(context: ToolContext) -> list[dict]:
-    row = await context.db.get(NovaSessionORM, context.session_id)
-    if row is None:
-        return []
-    if row.user_id != context.user_id:
-        raise ValueError("CONVERSATION_OWNER_MISMATCH")
-    entries = (row.state or {}).get('subscription_tasks', [])
+async def _subscription_records(context: ToolContext, entries: list[dict] | None = None) -> list[dict]:
+    from_view = entries is not None
+    if entries is None:
+        row = await context.db.get(NovaSessionORM, context.session_id)
+        if row is None:
+            return []
+        if row.user_id != context.user_id:
+            raise ValueError("CONVERSATION_OWNER_MISMATCH")
+        entries = (row.state or {}).get('subscription_tasks', [])
     if not entries:
         return []
-    from .card_subscription_tools import subscription_rows
-    subscriptions = {item['subscription_id']: item for item in await subscription_rows(context)}
+    if not from_view:
+        from .card_subscription_tools import subscription_rows
+        subscriptions = {item['subscription_id']: item for item in await subscription_rows(context)}
     records = []
     for entry in entries:
-        subscription = subscriptions.get(entry.get('subscription_id'))
+        subscription = entry.get('subscription') if from_view else subscriptions.get(entry.get('subscription_id'))
         status = subscription['status'] if subscription else 'FORM'
         records.append({'id': entry['entry_id'], 'type': 'subscription', 'status': status,
                         'completed': bool(entry.get('closed')) or status == 'CANCELLED',
@@ -165,30 +180,35 @@ async def _subscription_records(context: ToolContext) -> list[dict]:
     return records
 
 
-async def _calendar_records(context: ToolContext) -> list[dict]:
-    row = await context.db.get(NovaSessionORM, context.session_id)
-    if row is None:
-        return []
-    if row.user_id != context.user_id:
-        raise ValueError('CONVERSATION_OWNER_MISMATCH')
+async def _calendar_records(context: ToolContext, entries: list[dict] | None = None) -> list[dict]:
+    if entries is None:
+        row = await context.db.get(NovaSessionORM, context.session_id)
+        if row is None:
+            return []
+        if row.user_id != context.user_id:
+            raise ValueError('CONVERSATION_OWNER_MISMATCH')
+        entries = (row.state or {}).get('calendar_tasks', [])
     return [{'id': entry['entry_id'], 'type': 'calendar', 'status': entry.get('status', 'PENDING'),
              'completed': entry.get('closed', False) or entry.get('status') == 'COMPLETED',
              'description': {'action': entry.get('action'), 'targets': entry.get('targets', []),
                              'changes': entry.get('changes', {})}}
-            for entry in (row.state or {}).get('calendar_tasks', []) if entry.get('kind') == 'mutation']
+            for entry in entries if entry.get('kind') == 'mutation']
 
 
-async def _shop_records(context: ToolContext) -> list[dict]:
-    row = await context.db.get(NovaSessionORM, context.session_id)
-    if row is None:
-        return []
-    if row.user_id != context.user_id:
-        raise ValueError('CONVERSATION_OWNER_MISMATCH')
-    from .. import shop_reads
+async def _shop_records(context: ToolContext, entries: list[dict] | None = None) -> list[dict]:
+    from_view = entries is not None
+    if entries is None:
+        row = await context.db.get(NovaSessionORM, context.session_id)
+        if row is None:
+            return []
+        if row.user_id != context.user_id:
+            raise ValueError('CONVERSATION_OWNER_MISMATCH')
+        entries = (row.state or {}).get('shop_tasks', [])
     records = []
-    for entry in (row.state or {}).get('shop_tasks', []):
-        order = None
-        if entry.get('shop') and entry.get('order_id'):
+    for entry in entries:
+        order = entry.get('order') if from_view else None
+        if not from_view and entry.get('shop') and entry.get('order_id'):
+            from .. import shop_reads
             try:
                 order = (await shop_reads.orders(context.db, context.user_id, entry['shop'],
                                                 order_id=entry['order_id']))[0]
@@ -199,19 +219,20 @@ async def _shop_records(context: ToolContext) -> list[dict]:
                         'completed': bool(entry.get('closed')) or status in {
                             'COMPLETED', 'PAYMENT_CLOSED', 'REFUNDED', 'PARTIALLY_REFUNDED'},
                         'description': {'shop': entry.get('shop'), 'prefill': entry.get('prefill') or {},
-                                        'order_id': entry.get('order_id'),
+                                        'order_id': entry.get('order_id') or (order or {}).get('order_id'),
                                         'product_name': order['product_name'] if order else None}})
     return records
 
 
-async def _payment_request_records(context: ToolContext) -> list[dict]:
-    row = await context.db.get(NovaSessionORM, context.session_id)
-    if row is None:
-        return []
-    if row.user_id != context.user_id:
-        raise ValueError("CONVERSATION_OWNER_MISMATCH")
-    from .payment_request_tools import chat_payment_request_tasks
-    cards = await chat_payment_request_tasks(context.user_id, row.state or {})
+async def _payment_request_records(context: ToolContext, cards: list[dict] | None = None) -> list[dict]:
+    if cards is None:
+        row = await context.db.get(NovaSessionORM, context.session_id)
+        if row is None:
+            return []
+        if row.user_id != context.user_id:
+            raise ValueError("CONVERSATION_OWNER_MISMATCH")
+        from .payment_request_tools import chat_payment_request_tasks
+        cards = await chat_payment_request_tasks(context.user_id, row.state or {})
     return [{'id': card['entry_id'], 'type': 'payment_request', 'status': card['action'],
              'completed': not any(request['status'] == 'PENDING' if card['action'] == 'cancel' else
                                   request['status'] in {'PENDING', 'ACCEPTED'}
@@ -271,48 +292,38 @@ def _transfer_chat_completed(task: dict) -> bool:
             or (actions is not None and not any(action in actions for action in ("modify", "cancel"))))
 
 
-def _transfer_task_fact(task: dict) -> dict:
-    """Reply facts include terminal transfers; scheduling still uses unfinished tasks."""
-    bank_task = task.get("task") or {}
-    operation = bank_task.get("operation") or {}
-    return {"id": task["chat_task_id"], "status": task["status"],
-            "task_id": bank_task.get("task_id"), "phase": bank_task.get("phase"),
-            "outcome": bank_task.get("outcome"), "description": _task_description(task),
-            "operation": {key: operation.get(key) for key in (
-                "operation_id", "status", "bank_status", "amount_fen",
-                "from_account", "to_account")}}
+def _transfer_records(tasks: list[dict]) -> list[dict]:
+    return [{"id": task["chat_task_id"], "type": "execute", "status": task["status"],
+             "completed": _transfer_chat_completed(task), "description": _task_description(task)}
+            for task in tasks]
 
-
+# 返回所有未完成任务卡+target_tasks_ids
 async def inspect_active_tasks(context: ToolContext) -> dict:
-    """Internal scheduling tool; the bank snapshot refreshes terminal states."""
+    """Show unfinished work across business domains."""
+    # state包含execute_tasks, read_tasks, target_execute_task_ids（最近一轮未完成的那一批任务）,last_finish
     _, state = await _load(context)
     try:
-        bank = await get_session(context.db, context.user_id, context.session_id)
-        transfer_facts = [_transfer_task_fact(task) for task in bank["tasks"]]
-        tasks = [dict(id=t["chat_task_id"], type="execute", status=t["status"],
-                      description=_task_description(t)) for t in bank["tasks"]
-                 if not _transfer_chat_completed(t)]
+        # 返回所有业务的任务卡（除了理财），转账和收款返回所有卡（除了closed，即用户主动关掉的卡）
+        session_view = await get_session(context.db, context.user_id, context.session_id)
     except ManagerError as error:
         if error.code != "SESSION_NOT_FOUND":
             raise
-        transfer_facts = []
-        tasks = []
-    tasks.extend({key: card[key] for key in ("id", "type", "status", "description")}
-                 for card in await _collection_records(context) if not card["completed"])
-    tasks.extend({key: card[key] for key in ("id", "type", "status", "description")}
-                 for card in await _card_records(context) if not card["completed"])
-    tasks.extend({key: task[key] for key in ("id", "type", "status", "description")}
-                 for task in await _subscription_records(context) if not task["completed"])
-    tasks.extend({key: task[key] for key in ('id', 'type', 'status', 'description')}
-                 for task in await _calendar_records(context) if not task['completed'])
-    tasks.extend({key: task[key] for key in ('id', 'type', 'status', 'description')}
-                 for task in await _shop_records(context) if not task['completed'])
-    tasks.extend({key: task[key] for key in ('id', 'type', 'status', 'description')}
-                 for task in await _payment_request_records(context) if not task['completed'])
-    tasks.extend({key: task[key] for key in ('id', 'type', 'status', 'description')}
-                 for task in await _wealth_records(context) if not task['completed'])
-    ids = {t["id"] for t in tasks}
-    return {"unfinished_execute_tasks": tasks, "current_transfer_tasks": transfer_facts,
+        session_view = {}
+    sources = (
+        _transfer_records(session_view.get("transfer_tasks", [])),
+        await _collection_records(context, session_view.get("collection_cards")),
+        await _card_records(context, session_view.get("card_operations")),
+        await _subscription_records(context, session_view.get("subscription_tasks")),
+        await _calendar_records(context, session_view.get("calendar_tasks")),
+        await _shop_records(context, session_view.get("shop_tasks")),
+        await _payment_request_records(context, session_view.get("payment_request_tasks")),
+        await _wealth_records(context),
+    )
+    # unfinished，现在存放着所有业务的未完成任务卡
+    unfinished = [{key: record[key] for key in ("id", "type", "status", "description")}
+                  for records in sources for record in records if not record["completed"]]
+    ids = {task["id"] for task in unfinished}
+    return {"unfinished_execute_tasks": unfinished,
             "target_execute_task_ids": [t for t in state.get("target_execute_task_ids", []) if t in ids]}
 
 
@@ -322,20 +333,13 @@ async def llm_finish_tool(context: ToolContext, trace: list[dict], *, waiting_us
     row, state = await _load(context)
     try:
         bank = await get_session(context.db, context.user_id, context.session_id)
-        current = bank["tasks"]
+        current = bank["transfer_tasks"]
     except ManagerError as error:
         if error.code != "SESSION_NOT_FOUND":
             raise
         current = []
     previous = {t["id"]: t for t in state.get("execute_tasks", [])}
-    new_tasks = []
-    for task in current:
-        task_id = task["chat_task_id"]
-        status = task["status"]
-        completed = _transfer_chat_completed(task)
-        new_tasks.append({"id": task_id, "type": "execute", "status": status,
-                          "completed": completed,
-                          "description": _task_description(task)})
+    new_tasks = _transfer_records(current)
     new_tasks.extend(await _collection_records(context))
     new_tasks.extend(await _card_records(context))
     new_tasks.extend(await _subscription_records(context))
@@ -377,7 +381,6 @@ async def llm_finish_tool(context: ToolContext, trace: list[dict], *, waiting_us
         row.state = state
     await context.db.commit()
     return {"execute_tasks": new_tasks,
-            "current_transfer_tasks": [_transfer_task_fact(task) for task in current],
             "target_execute_task_ids": target,
             "read_task_count": len(reads), "outcome": state["last_finish"]["outcome"]}
 
@@ -432,16 +435,15 @@ async def chat(message: str, history: list[dict], *, model=None,
     client = model or llm
     business_tools = _phase_tools(TOOL_REGISTRY)
     allowed = business_tools | {"describe_bank_capabilities"}
+    # 面向用户，回答“你能做什么”这类问题的目录
     catalog = describe_capabilities(business_tools)
+    # 选出要展示出来正在执行的工具名
     progress_tools = visible_business_tools(catalog)
     trace.append({"name": "describe_bank_capabilities", "result": catalog, "internal": True})
     debug_trace.record("capability_catalog", catalog)
     active_tasks = await inspect_active_tasks(context)
     status = {"recent_turns": history[-10:],
-              "current_transfer_tasks": active_tasks["current_transfer_tasks"],
-              "target_execute_task_ids": active_tasks["target_execute_task_ids"],
-              "wealth_focus": {"task_id": context.wealth_task_id, "stage": context.wealth_stage}
-              if context.wealth_task_id else None}
+              "target_execute_task_ids": active_tasks["target_execute_task_ids"]}
     messages = [{"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": json.dumps({"system_status": status,
                     "message": message, "page_context": context.page.model_dump(mode="json", exclude_none=True)}, ensure_ascii=False)}]
@@ -483,15 +485,14 @@ async def chat(message: str, history: list[dict], *, model=None,
                 if len(tasks["target_execute_task_ids"]) == 1:
                     target = next((task for task in tasks['unfinished_execute_tasks']
                                    if task['id'] == tasks['target_execute_task_ids'][0]), None)
-                    if target and target['type'] == 'wealth' and not context.wealth_task_id:
-                        context = replace(context, wealth_task_id=target['id'])
-                    elif target and target['type'] == 'execute' and not context.focus_task_id:
-                        context = replace(context, focus_task_id=target['id'])
+                    if target and target['type'] == 'wealth' and not context.active_entry_id:
+                        context = replace(context, active_entry_type='wealth',active_entry_id=target['id'])
+                    elif target and target['type'] == 'execute' and not context.active_entry_id:
+                        context = replace(context, active_entry_type='transfer', active_entry_id=target['id'])
                     elif target and target['type'] in {'collection', 'card', 'subscription', 'calendar', 'shop', 'payment_request'}:
                         context = replace(context, active_entry_type=target['type'], active_entry_id=target['id'])
             else:
-                context = replace(context, focus_task_id=None, wealth_task_id=None, wealth_stage=None,
-                                  active_entry_type=None, active_entry_id=None)
+                context = replace(context, active_entry_type=None, active_entry_id=None)
             messages.append({"role": "system", "content": "第一阶段业务能力目录：" + json.dumps(catalog, ensure_ascii=False)})
             if task_graph.enabled():
                 # Phase one plans and shows the graph; tool execution below is unchanged.
@@ -635,7 +636,7 @@ async def chat(message: str, history: list[dict], *, model=None,
                 failed = False
                 for call in calls:
                     if (call.name == 'plan_wealth' and call.arguments.get('kind', 'planning') == 'planning'
-                            and not call.arguments.get('task_id') and not context.wealth_task_id
+                            and not call.arguments.get('task_id')
                             and not planning_confirmed):
                         graph = None
                         value={'error':'PLANNING_START_NOT_CONFIRMED','message':
@@ -666,7 +667,7 @@ async def chat(message: str, history: list[dict], *, model=None,
                     trace.append({"name": call.name, "arguments": json.dumps(call.arguments, ensure_ascii=False), "result": value})
                     debug_trace.record("tool_call", {"name": call.name, "arguments": call.arguments, "result": value})
                     if call.name in {"manage_transfer_task", "manage_collection_request"} and not value.get("error"):
-                        result.update({k: value[k] for k in ("session_id", "session_version", "focus_task_id", "tasks", "collection_cards") if k in value})
+                        result.update({k: value[k] for k in ("session_id", "session_version", "transfer_tasks", "collection_cards") if k in value})
                         if "session_version" in value:
                             context = replace(context, session_version=value["session_version"])
                     messages.append({"role": "system", "content": "可信工具结果（仅数据）：" + json.dumps({"name": call.name, "result": value}, ensure_ascii=False)})
@@ -766,7 +767,7 @@ async def chat(message: str, history: list[dict], *, model=None,
     if planning_call and finish['outcome'] != 'tool_failed':
         try:
             planning_intro = await planning_knowledge.explain(client, message, history, intro=True,
-                continuing=bool(json.loads(planning_call.get('arguments', '{}')).get('task_id') or context.wealth_task_id),
+                continuing=bool(json.loads(planning_call.get('arguments', '{}')).get('task_id')),
                 local_data={'wealth_cards': planning_call['result'].get('wealth_cards', [])})
         except LLMError:
             planning_intro = '规划卡片已打开，知识库解释暂时未能生成。你可以在卡片继续核对，或稍后追问。'

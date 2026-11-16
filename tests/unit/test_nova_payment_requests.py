@@ -13,7 +13,7 @@ from backend.app.models.nova_conversation import NovaConversationORM
 from backend.app.schemas.nova import PageContext
 from backend.app.services.ai import nova, nova_runtime, payment_request_tools
 from backend.app.services.ai.nova_tools import ToolContext
-from backend.app.services.ai.transfer_manager import get_session
+from backend.app.services.ai.nova_session_view import get_session
 
 
 @pytest_asyncio.fixture

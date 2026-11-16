@@ -21,7 +21,7 @@ async def seed(db,selected=True):
 
 
 def fake(monkeypatch,products,held=True):
-    monkeypatch.setattr(agent.llm,'generate_structured',AsyncMock(return_value=SimpleNamespace(data=agent.IntentBatch(intents=[agent.WealthIntent(kind='redeem')]))))
+    monkeypatch.setattr(agent.llm,'generate_structured',AsyncMock(return_value=SimpleNamespace(data=agent.IntentBatch(intents=[agent.WealthIntent(kind='redeem',task_id='NW-holdings')]))))
     monkeypatch.setattr(agent,'HttpWealthBankApi',lambda:SimpleNamespace(assets=AsyncMock(return_value={
         'context_id':'test','lots':[{'product_id':p['product_id'],'version_id':f"{p['product_id']}:1"} for p in products] if held else []}),
         call=AsyncMock(return_value=[{'product_id':p['product_id'],'version':1,'name':p['name']} for p in products])))
@@ -36,7 +36,7 @@ async def test_redemption_is_subtask_of_focused_holdings_not_a_new_task(store,mo
             'nova_session_id':other['session_id'],'context_id':'test','command':{'kind':'planning','products':[]},'closed':False}))
         await db.commit()
         result=await agent.manage(agent.EmptyArguments(),replace(context(db,'redeem-selected-one'),
-            original_message='赎回已选持仓',wealth_task_id='NW-holdings',wealth_stage='redemption_input'))
+            original_message='赎回已选持仓'))
         assert not result.get('error'),result
         assert len(result['wealth_cards'])==1
         card=result['wealth_cards'][0]
@@ -49,15 +49,14 @@ async def test_redemption_is_subtask_of_focused_holdings_not_a_new_task(store,mo
 
 
 @pytest.mark.asyncio
-async def test_model_cannot_turn_focused_redemption_into_an_unrelated_plan(store,monkeypatch):
+async def test_new_model_plan_does_not_modify_existing_holdings_without_task_id(store,monkeypatch):
     async with store() as db:
         products=await seed(db);fake(monkeypatch,products)
         monkeypatch.setattr(agent.llm,'generate_structured',AsyncMock(return_value=SimpleNamespace(data=agent.IntentBatch(intents=[agent.WealthIntent(kind='planning')]))))
-        result=await agent.manage(agent.EmptyArguments(),replace(context(db),original_message='赎回已选持仓',
-            wealth_task_id='NW-holdings',wealth_stage='redemption_input'))
-        assert result['error']=='HOLDINGS_TASK_CONTEXT'
+        result=await agent.manage(agent.EmptyArguments(),replace(context(db),original_message='赎回已选持仓'))
+        assert not result.get('error'),result
         assert (await db.get(WealthConversationORM,'NW-holdings')).data['command']['kind']=='positions'
-        assert await db.scalar(select(func.count()).select_from(WealthConversationORM))==1
+        assert await db.scalar(select(func.count()).select_from(WealthConversationORM))==2
 
 
 @pytest.mark.asyncio
@@ -65,7 +64,7 @@ async def test_model_cannot_turn_focused_redemption_into_an_unrelated_plan(store
 async def test_empty_or_stale_holdings_never_switch_to_other_task(store,monkeypatch,selected,held):
     async with store() as db:
         products=await seed(db,selected);fake(monkeypatch,products,held)
-        ctx=replace(context(db),original_message='赎回这些',wealth_task_id='NW-holdings',wealth_stage='redemption_input')
+        ctx=replace(context(db),original_message='赎回这些')
         if selected:
             from backend.app.integrations.wealth_authorization import WealthPolicyError
             with pytest.raises(WealthPolicyError):await agent.manage(agent.EmptyArguments(),ctx)
@@ -87,7 +86,7 @@ async def test_serial_holdings_then_redemption_waits_in_same_task_when_no_select
                 row.data={**row.data,'request_id':child.request_id};await db.commit()
                 return {'reply':'持仓已展示','tool_calls':[{'name':'manage_wealth_positions','result':{'reply':'持仓已展示'}}],
                     'wealth_cards':await agent.cards(db,'U1',ctx.session_id)}
-            assert child.wealth_task_id=='NW-holdings'
+            assert child.active_entry_type=='wealth' and child.active_entry_id=='NW-holdings'
             result=await agent.manage(agent.EmptyArguments(),child)
             return {**result,'tool_calls':[{'name':'manage_wealth_positions','result':{'reply':result['reply']}}]}
         monkeypatch.setattr(nova,'chat',run)

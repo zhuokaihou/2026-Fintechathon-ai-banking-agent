@@ -21,8 +21,9 @@ from ..services.ai import debug_trace
 from ..services.ai.llm import LLMError
 from ..services.ai.nlu import UnderstandingError
 from ..services.ai.transfer_manager import (
-    ManagerError, get_session, change_task_form, cancel_chat_task,
+    ManagerError, change_task_form, cancel_chat_task,
 )
+from ..services.ai.nova_session_view import get_session
 from ..services.ai.collection_manager import CollectionError, refresh_collection, submit_collection
 from ..services.ai.calendar_tools import update_chat_calendar_task
 from ..services.ai.calendar_mutation import confirm_calendar_task, ManipulateCalendarArguments
@@ -57,12 +58,6 @@ class ChatRequest(BaseModel):
     request_id: str | None = Field(default=None, min_length=8, max_length=64, pattern=r'^[A-Za-z0-9_-]+$')
     session_id: str | None = Field(default=None, min_length=8, max_length=64)
     session_version: int = Field(default=0, ge=0)
-    focus_task_id: str | None = Field(default=None, max_length=64)
-    candidate_id: str | None = Field(default=None, max_length=64)
-    wealth_task_id: str | None = Field(default=None,max_length=64)
-    wealth_stage: str | None = Field(default=None,max_length=64,pattern=r'^[a-z_]+$')
-    task_switch_token: str | None = Field(default=None,min_length=32,max_length=32)
-    accept_task_switch: bool | None = None
     debug: bool = False
 
     @field_validator("message")
@@ -180,11 +175,6 @@ async def _prepare(
         for item in conversation["messages"]
     ]
     history = full_history[-12:]
-    if request.wealth_task_id:
-        from ..services.ai.wealth_agent import cards
-        owned=await cards(db,user_id,conversation['session_id'])
-        if request.wealth_task_id not in {c['task_id'] for c in owned}:
-            raise bank_conversations.ConversationError('理财补充对象不属于此对话',404)
     # 已开始的自定义定时任务首条消息所在对话，可支用该任务锁定的资金。
     from ..services.ai.scheduled_funding import bind_dispatch_session
     await bind_dispatch_session(db, user_id, request.request_id, conversation["session_id"])
@@ -224,8 +214,8 @@ async def task_session(session_id: str, current_user: dict = Depends(get_current
     try:
         await bank_conversations.get(db, current_user["user_id"], session_id)
         if await db.get(NovaSessionORM, session_id) is None:
-            return {"session_id": session_id, "session_version": 0, "focus_task_id": None,
-                    "tasks": [], "collection_cards": [], "card_operations": [], "subscription_tasks": [], "calendar_tasks": [], "shop_tasks": [], "payment_request_tasks": [], "scheduled_tasks": []}
+            return {"session_id": session_id, "session_version": 0,
+                    "transfer_tasks": [], "collection_cards": [], "card_operations": [], "subscription_tasks": [], "calendar_tasks": [], "shop_tasks": [], "payment_request_tasks": [], "scheduled_tasks": []}
         return await get_session(db, current_user["user_id"], session_id)
     except (ManagerError, bank_conversations.ConversationError) as error:
         raise _transfer_error(error) from error
@@ -461,7 +451,7 @@ async def manual_candidate(session_id: str, request: ManualCandidate,
     try:
         return await process_message(db,get_bank_api(),SimpleNamespace(mode='offline'),user_id=current_user['user_id'],
             message='手动选择收款账户',request_id=uuid4().hex,session_id=session_id,
-            session_version=row.version,focus_task_id=request.task_id,candidate_id=request.candidate_id)
+            session_version=row.version,allowed_task_id=request.task_id,candidate_id=request.candidate_id)
     except ManagerError as error:
         await db.rollback()
         raise _transfer_error(error) from error
@@ -508,16 +498,6 @@ async def dismiss_scheduled_card(session_id: str, entry_id: str,
         raise _transfer_error(error) from error
 
 
-@router.get('/task-flow/{session_id}')
-async def task_flow_state(session_id: str, current_user: dict = Depends(get_current_user),
-                          db: AsyncSession = Depends(get_db)):
-    from ..services.ai.task_flow import public
-    try:
-        return await public(ToolContext(current_user['user_id'],db,PageContext(),session_id=session_id))
-    except bank_conversations.ConversationError as error:
-        raise _transfer_error(error) from error
-
-
 @router.post("/task-sessions/{session_id}/tasks/{task_id}/form")
 async def save_task_form(session_id: str, task_id: str, request: TaskFormRequest,
                          current_user: dict = Depends(get_current_user),
@@ -558,10 +538,6 @@ async def chat(request: ChatRequest, current_user: dict = Depends(get_current_us
                                     request_id=request.request_id,
                                     session_id=request.session_id,
                                     session_version=request.session_version,
-                                    focus_task_id=request.focus_task_id,
-                                    candidate_id=request.candidate_id,
-                                    wealth_task_id=request.wealth_task_id,wealth_stage=request.wealth_stage,
-                                    task_switch_token=request.task_switch_token,accept_task_switch=request.accept_task_switch,
                                     reference_results=await nova_reference_context.load(db,current_user['user_id'],request.session_id),
                                     bank_api=get_bank_api(),
                                     conversation_history=full_history,
@@ -589,6 +565,7 @@ async def chat_stream(request: ChatRequest, current_user: dict = Depends(get_cur
     认证与参数错误仍在开始推送前以 HTTP 状态码返回；done 的内容与 /chat 的响应体相同。
     """
     try:
+        #取出历史对话，request验证码信息脱敏
         request, history, full_history = await _prepare(request, current_user["user_id"], db)
     except (ManagerError, UnderstandingError, TaskError, BankApiError, BankError,
             bank_conversations.ConversationError) as error:
@@ -601,10 +578,6 @@ async def chat_stream(request: ChatRequest, current_user: dict = Depends(get_cur
         request_id=request.request_id,
         session_id=request.session_id,
         session_version=request.session_version,
-        focus_task_id=request.focus_task_id,
-        candidate_id=request.candidate_id,
-        wealth_task_id=request.wealth_task_id,wealth_stage=request.wealth_stage,
-        task_switch_token=request.task_switch_token,accept_task_switch=request.accept_task_switch,
         reference_results=await nova_reference_context.load(db,current_user['user_id'],request.session_id),
         bank_api=get_bank_api(),
         conversation_history=full_history,

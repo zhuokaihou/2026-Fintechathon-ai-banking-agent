@@ -769,12 +769,6 @@
   },
   {
     "method": "GET",
-    "path": "/api/v1/nova/task-flow/{session_id}",
-    "domain": "assistant",
-    "action": "task_flow_state"
-  },
-  {
-    "method": "GET",
     "path": "/api/v1/nova/task-sessions/{session_id}",
     "domain": "assistant",
     "action": "task_session"

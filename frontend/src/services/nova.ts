@@ -106,7 +106,7 @@ export type NovaChatCardTask = {
 export type NovaPaymentRequestTask = {
   entry_id: string; origin_request_id: string; action: 'cancel' | 'respond'; requests: PaymentRequest[];
 };
-export type NovaTaskSession = { session_id: string; session_version: number; focus_task_id?: string | null; tasks: NovaTransferTask[]; collection_cards: NovaCollectionCard[]; card_operations?: NovaChatCardTask[]; subscription_tasks?: NovaChatSubscriptionTask[]; calendar_tasks?: NovaChatCalendarTask[]; shop_tasks?: NovaChatShopTask[]; payment_request_tasks?: NovaPaymentRequestTask[]; scheduled_tasks?: NovaChatScheduledTask[] };
+export type NovaTaskSession = { session_id: string; session_version: number; transfer_tasks: NovaTransferTask[]; collection_cards: NovaCollectionCard[]; card_operations?: NovaChatCardTask[]; subscription_tasks?: NovaChatSubscriptionTask[]; calendar_tasks?: NovaChatCalendarTask[]; shop_tasks?: NovaChatShopTask[]; payment_request_tasks?: NovaPaymentRequestTask[]; scheduled_tasks?: NovaChatScheduledTask[] };
 
 export async function listNovaConversations(): Promise<NovaConversation[]> {
   return apiClient.get<NovaConversation[]>('/bank/nova/conversations').then(response => response.data);
@@ -133,8 +133,7 @@ export type NovaReply = {
   tool_calls: { name: string; result: Record<string, unknown> & { error?: string; local_time?: string; timezone?: string } }[];
   session_id?: string;
   session_version?: number;
-  focus_task_id?: string | null;
-  tasks?: NovaTransferTask[];
+  transfer_tasks?: NovaTransferTask[];
   collection_cards?: NovaCollectionCard[];
   payment_request_tasks?: NovaPaymentRequestTask[];
 };
@@ -214,7 +213,6 @@ export const sendNovaCollection = (sessionId: string, collectionId: string, payl
 
 export type NovaTaskRequest = {
   request_id: string; session_id?: string; session_version?: number;
-  focus_task_id?: string; candidate_id?: string; wealth_task_id?:string; wealth_stage?:string;
 };
 
 
@@ -332,6 +330,9 @@ export function saveNovaWealthView(card:NovaWealthCard,view:NovaWealthView){
  const next=(previous??Promise.resolve()).catch(()=>{}).then(()=>apiClient.post(`/nova/wealth-sessions/${card.nova_session_id}/cards/${card.task_id}/view`,{version:card.version,...view}));
  pendingWealthViews.set(card.task_id,next);void next.catch(()=>{});return next;
 }
-export async function flushNovaWealthView(taskId?:string){if(taskId)await pendingWealthViews.get(taskId);}
+export async function flushNovaWealthView(taskId?:string){
+  if(taskId)await pendingWealthViews.get(taskId);
+  else await Promise.all(pendingWealthViews.values());
+}
 
 export const deleteNovaConversation=(session:string)=>apiClient.delete(`/bank/nova/conversations/${session}`);

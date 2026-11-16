@@ -26,20 +26,13 @@ class ToolContext:
     request_id: str | None = None
     session_id: str | None = None
     session_version: int = 0
-    focus_task_id: str | None = None
-    candidate_id: str | None = None
     bank_api: Any | None = None
     conversation_history: list[dict[str, str]] | None = None
     current_tool_results: list[dict[str, Any]] | None = None
     goal_plan: dict[str, Any] | None = None
-    wealth_task_id: str | None = None
-    wealth_stage: str | None = None
     reference_results: list[dict[str, Any]] | None = None
     execution_step: bool = False
     serial_focus_only: bool = False
-    task_switch_token: str | None = None
-    accept_task_switch: bool | None = None
-    task_switch_approved: bool = False
     active_entry_type: str | None = None
     active_entry_id: str | None = None
 

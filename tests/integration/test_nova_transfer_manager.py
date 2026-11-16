@@ -12,11 +12,13 @@ from sqlalchemy import func, select
 from tests.integration.test_task_transfer_flow import db, InProcessBankApi
 from backend.app.models import ContactORM, TransferTaskORM, UserORM, AccountORM, TransactionORM
 from backend.app.models.nova_conversation import NovaConversationORM
+from backend.app.models.nova_task import NovaSessionORM
 from backend.app.services.ai.nlu import (
     Extraction, NLUEngine, TransferTaskExtraction, TransferTurnExtraction,
 )
 from backend.app.services.ai import nova
 from backend.app.services.ai import nova_runtime
+from backend.app.services.ai.nova_session_view import get_session
 from backend.app.services.ai import task_flow
 from backend.app.services.ai.nova_tools import ToolContext
 from backend.app.services.orchestration import confirm_task
@@ -26,7 +28,7 @@ from backend.app.services.bank import bill_service
 from backend.app.services.bank.transaction_display import transfer_counterparty_names, display_counterparty
 from backend.app.schemas.bills import BillQuery
 from backend.app.services.ai.transfer_manager import (
-    ManagerError, _split, get_session, process_message, wants_transfer,
+    ManagerError, _split, process_message, wants_transfer,
     change_task_form, cancel_chat_task,
 )
 from backend.app.services.bank.transfer_cards import transfer_card_number
@@ -114,59 +116,75 @@ async def send(db, message, previous=None, **kwargs):
 @pytest.mark.asyncio
 async def test_new_recipient_requires_name_and_full_number_before_plan(db):
     first = await send(db, "给李四转100元")
-    assert len(first["tasks"]) == 1
-    assert "完整手机号或完整银行卡号" in first["tasks"][0]["missing_fields"]
+    assert len(first["transfer_tasks"]) == 1
+    assert "skill_version" not in first["transfer_tasks"][0]
+    session = await db.get(NovaSessionORM, first["session_id"])
+    assert "skill_version" not in session.state["tasks"][0]
+    assert "完整手机号或完整银行卡号" in first["transfer_tasks"][0]["missing_fields"]
     assert await db.scalar(select(func.count()).select_from(TransferTaskORM)) == 0
     second = await send(db, "13900000002", first)
-    assert second["tasks"][0]["task"]["operation"]["amount_fen"] == 10000
-    assert second["tasks"][0]["task"]["phase"] == "WAITING_CONFIRMATION"
+    assert second["transfer_tasks"][0]["task"]["operation"]["amount_fen"] == 10000
+    assert second["transfer_tasks"][0]["task"]["phase"] == "WAITING_CONFIRMATION"
     assert (await db.get(AccountORM, "A1")).balance == 5000
 
 
 @pytest.mark.asyncio
 async def test_inline_form_fill_edit_and_close_task(db):
     draft = await send(db, "转钱")
-    task_id = draft["tasks"][0]["chat_task_id"]
-    assert draft["tasks"][0]["form"]["recipient"] == ""
+    task_id = draft["transfer_tasks"][0]["chat_task_id"]
+    assert draft["transfer_tasks"][0]["form"]["recipient"] == ""
     request_id = uuid4().hex
     fields = dict(user_id="U1", session_id=draft["session_id"], chat_task_id=task_id,
                   session_version=draft["session_version"], request_id=request_id,
                   recipient="李四", amount_yuan="100", phone="13900000002", card=None,
                   clear_phone=False, clear_card=False, payer_account_id="A1", note="测试")
     planned = await change_task_form(db, InProcessBankApi(db), **fields)
-    assert planned["tasks"][0]["transfer_task_id"]
-    assert planned["tasks"][0]["form"]["phone_masked"] != "13900000002"
+    assert planned["transfer_tasks"][0]["transfer_task_id"]
+    assert planned["transfer_tasks"][0]["form"]["phone_masked"] != "13900000002"
     duplicate = await change_task_form(db, InProcessBankApi(db), **fields)
     assert duplicate["session_version"] == planned["session_version"]
     fields.update(session_version=planned["session_version"], request_id=uuid4().hex,
                   amount_yuan="150", phone=None)
     modified = await change_task_form(db, InProcessBankApi(db), **fields)
-    assert modified["tasks"][0]["task"]["confirmation_card"]["amount"] == 150
+    assert modified["transfer_tasks"][0]["task"]["confirmation_card"]["amount"] == 150
     closed = await cancel_chat_task(db, InProcessBankApi(db), user_id="U1",
                                     session_id=draft["session_id"], chat_task_id=task_id,
                                     session_version=modified["session_version"], request_id=uuid4().hex)
-    assert closed["tasks"][0]["status"] == "CANCELLED"
-    assert closed["tasks"][0]["task"]["outcome"] == "CANCELLED"
+    assert closed["transfer_tasks"][0]["status"] == "CANCELLED"
+    assert closed["transfer_tasks"][0]["task"]["outcome"] == "CANCELLED"
 
 
 @pytest.mark.asyncio
-async def test_focused_vague_draft_is_filled_by_next_chat_message(db):
+async def test_model_can_fill_single_vague_draft_without_focus_id(db):
     draft = await send(db, "转钱")
-    focused = draft["tasks"][0]["chat_task_id"]
-    filled = await send(db, "给李四手机号13900000002转100元", draft, focus_task_id=focused)
-    assert len(filled["tasks"]) == 1
-    assert filled["tasks"][0]["chat_task_id"] == focused
-    assert filled["tasks"][0]["transfer_task_id"]
+    focused = draft["transfer_tasks"][0]["chat_task_id"]
+    filled = await send(db, "给李四手机号13900000002转100元", draft, structured_tasks=[(
+        TransferTaskExtraction(intent="supplement", task_action="update", chat_task_id=focused,
+                               recipient="李四", recipient_phone="13900000002", amount_text="100元"),
+        {"intent": "supplement", "recipient": "李四", "phone": "13900000002", "amount_fen": 10000},
+    )])
+    assert len(filled["transfer_tasks"]) == 1
+    assert filled["transfer_tasks"][0]["chat_task_id"] == focused
+    assert filled["transfer_tasks"][0]["transfer_task_id"]
+
+
+@pytest.mark.asyncio
+async def test_single_draft_can_be_cancelled_without_focus_id(db):
+    draft = await send(db, "转钱")
+    assert "focus_task_id" not in draft
+    cancelled = await send(db, "取消", draft)
+    assert cancelled["transfer_tasks"][0]["status"] == "CANCELLED"
+    assert "focus_task_id" not in cancelled
 
 
 @pytest.mark.asyncio
 async def test_pending_card_accepts_natural_language_field_reply(db):
     draft = await send(db, "转钱")
-    task_id = draft["tasks"][0]["chat_task_id"]
-    named = await send(db, "收款人是李四", draft, focus_task_id=task_id)
-    assert len(named["tasks"]) == 1
-    assert named["tasks"][0]["form"]["recipient"] == "李四"
-    assert "转账金额" in named["tasks"][0]["missing_fields"]
+    task_id = draft["transfer_tasks"][0]["chat_task_id"]
+    named = await send(db, "收款人是李四", draft)
+    assert len(named["transfer_tasks"]) == 1
+    assert named["transfer_tasks"][0]["form"]["recipient"] == "李四"
+    assert "转账金额" in named["transfer_tasks"][0]["missing_fields"]
 
 
 def test_transfer_task_schema_rejects_ratio_field():
@@ -198,7 +216,7 @@ async def test_legacy_transfer_account_code_is_displayed_as_verified_person_name
 @pytest.mark.asyncio
 async def test_half_in_note_does_not_change_explicit_amount(db):
     draft = await send(db, "给李四转100元，备注一半的钱")
-    assert draft["tasks"][0]["amount_fen"] == 10000
+    assert draft["transfer_tasks"][0]["amount_fen"] == 10000
 
 
 @pytest.mark.asyncio
@@ -208,16 +226,16 @@ async def test_form_clear_saved_contact_number_returns_to_missing_state(db):
                       phone_known=True, card_known=False, bank="AI 模拟银行", transfer_count=1))
     await db.commit()
     planned = await send(db, "给老李转100元")
-    target = planned["tasks"][0]
+    target = planned["transfer_tasks"][0]
     cleared = await change_task_form(db, InProcessBankApi(db), user_id="U1",
                                      session_id=planned["session_id"], chat_task_id=target["chat_task_id"],
                                      session_version=planned["session_version"], request_id=uuid4().hex,
                                      recipient=target["form"]["recipient"], amount_yuan="100",
                                      phone=None, card=None, clear_phone=True, clear_card=False,
                                      payer_account_id=target["form"]["payer_account_id"], note="")
-    assert cleared["tasks"][0]["transfer_task_id"] is None
-    assert cleared["tasks"][0]["form"]["phone_masked"] is None
-    assert "完整手机号或完整银行卡号" in cleared["tasks"][0]["missing_fields"]
+    assert cleared["transfer_tasks"][0]["transfer_task_id"] is None
+    assert cleared["transfer_tasks"][0]["form"]["phone_masked"] is None
+    assert "完整手机号或完整银行卡号" in cleared["transfer_tasks"][0]["missing_fields"]
 
 
 @pytest.mark.asyncio
@@ -227,11 +245,11 @@ async def test_saved_contact_needs_only_name_and_amount_and_is_restored(db):
                       phone_known=True, card_known=False, bank="AI 模拟银行", transfer_count=1))
     await db.commit()
     first = await send(db, "给老李转200元")
-    task = first["tasks"][0]
+    task = first["transfer_tasks"][0]
     assert task["task"]["operation"]["amount_fen"] == 20000
     assert task["task"]["confirmation_card"]["recipient_name"] == "李四"
     restored = await get_session(db, "U1", first["session_id"])
-    assert restored["tasks"][0]["transfer_task_id"] == task["transfer_task_id"]
+    assert restored["transfer_tasks"][0]["transfer_task_id"] == task["transfer_task_id"]
     with pytest.raises(ManagerError):
         await get_session(db, "U2", first["session_id"])
 
@@ -243,7 +261,7 @@ async def test_card_only_contact_does_not_turn_unknown_phone_into_known_phone(db
                       phone_known=False, card_known=True, bank="AI 模拟银行", transfer_count=1))
     await db.commit()
     reply = await send(db, "给卡号联系人转100元")
-    card = reply["tasks"][0]["task"]["confirmation_card"]
+    card = reply["transfer_tasks"][0]["task"]["confirmation_card"]
     assert card["recipient_card_masked"] is not None
     assert card["recipient_phone_masked"] is None
 
@@ -258,16 +276,23 @@ async def test_two_transfers_have_independent_drafts_and_idempotent_reply(db):
     await db.commit()
     request_id = uuid4().hex
     first = await send(db, "给李四转100元，给王五转200元", request_id=request_id)
-    assert len(first["tasks"]) == 2
-    assert [task["amount_fen"] for task in first["tasks"]] == [10000, 20000]
+    assert len(first["transfer_tasks"]) == 2
+    assert [task["amount_fen"] for task in first["transfer_tasks"]] == [10000, 20000]
     same = await send(db, "给李四转100元，给王五转200元", request_id=request_id)
     assert same["session_id"] == first["session_id"]
-    assert len(same["tasks"]) == 2
+    assert len(same["transfer_tasks"]) == 2
     assert await db.scalar(select(func.count()).select_from(TransferTaskORM)) == 0
-    selected = first["tasks"][0]["chat_task_id"]
-    second = await send(db, "13900000002", first, focus_task_id=selected)
-    assert second["tasks"][0]["transfer_task_id"]
-    assert second["tasks"][1]["transfer_task_id"] is None
+    selected = first["transfer_tasks"][0]["chat_task_id"]
+    with pytest.raises(ManagerError, match="多笔待补充"):
+        await send(db, "13900000002", first)
+    await db.rollback()
+    second = await send(db, "13900000002", first, structured_tasks=[(
+        TransferTaskExtraction(intent="supplement", task_action="update", chat_task_id=selected,
+                               recipient_phone="13900000002"),
+        {"intent": "supplement", "phone": "13900000002"},
+    )])
+    assert second["transfer_tasks"][0]["transfer_task_id"]
+    assert second["transfer_tasks"][1]["transfer_task_id"] is None
 
 
 @pytest.mark.asyncio
@@ -311,8 +336,8 @@ async def test_model_decides_task_count_and_receives_all_open_tasks(db):
         current_tool_results=[{"name": "get_current_time", "result": {"local_time": "2026-10-20T15:00:00+08:00"}}],
         goal_plan={"execution_mode": "parallel", "goals": [{"goal_id": "transfer"}]},
     )
-    assert len(first["tasks"]) == 2
-    assert [task["amount_fen"] for task in first["tasks"]] == [10000, 20000]
+    assert len(first["transfer_tasks"]) == 2
+    assert [task["amount_fen"] for task in first["transfer_tasks"]] == [10000, 20000]
     assert observed_contexts[0]["conversation_history"] == [
         {"role": "user", "content": "刚才提到手机号[手机号已隐藏]"},
         {"role": "assistant", "content": "请继续说明转账要求"},
@@ -328,21 +353,24 @@ async def test_model_decides_task_count_and_receives_all_open_tasks(db):
     )
     assert len(observed[1]) == 2
     assert {task["chat_task_id"] for task in observed[1]} == {
-        task["chat_task_id"] for task in first["tasks"]
+        task["chat_task_id"] for task in first["transfer_tasks"]
     }
-    assert second["tasks"][1]["amount_fen"] == 30000
+    assert second["transfer_tasks"][1]["amount_fen"] == 30000
 
 
 @pytest.mark.asyncio
 async def test_full_card_recipient_and_plan_modification(db):
     card = transfer_card_number("A2")
     first = await send(db, f"给李四银行卡号{card}转100元")
-    task = first["tasks"][0]["task"]
+    task = first["transfer_tasks"][0]["task"]
     assert task["operation"]["amount_fen"] == 10000
     assert task["confirmation_card"]["recipient_card_masked"].endswith(card[-4:])
-    modified = await send(db, "改成150元", first,
-                          focus_task_id=first["tasks"][0]["chat_task_id"])
-    revised = modified["tasks"][0]["task"]
+    modified = await send(db, "改成150元", first, structured_tasks=[(
+        TransferTaskExtraction(intent="modify", task_action="update",
+                               chat_task_id=first["transfer_tasks"][0]["chat_task_id"], amount_text="150元"),
+        {"intent": "modify", "amount_fen": 15000},
+    )])
+    revised = modified["transfer_tasks"][0]["task"]
     assert revised["task_id"] == task["task_id"]
     assert revised["plan_version"] == 2
     assert revised["operation"]["amount_fen"] == 15000
@@ -354,14 +382,42 @@ async def test_multiple_recipient_accounts_require_selection(db):
                       balance=0, daily_transfer_used=0, daily_transfer_limit=50000, status="active"))
     await db.commit()
     first = await send(db, "给李四手机号13900000002转100元")
-    choices = first["tasks"][0]["candidates"]
+    choices = first["transfer_tasks"][0]["candidates"]
     assert len(choices) == 2
     assert all("account_id" not in choice for choice in choices)
     with pytest.raises(ManagerError):
         await send(db, "选择", first, candidate_id="invented")
     await db.rollback()
     chosen = await send(db, "选择", first, candidate_id=choices[1]["candidate_id"])
-    assert chosen["tasks"][0]["task"]["operation"]["to_account"] == "A4"
+    assert chosen["transfer_tasks"][0]["task"]["operation"]["to_account"] == "A4"
+
+
+@pytest.mark.asyncio
+async def test_duplicate_saved_contacts_can_be_resolved_by_model_tool_choice(db):
+    db.add(AccountORM(account_id="A4", user_id="U2", account_type="savings", card_number="4",
+                      balance=0, daily_transfer_used=0, daily_transfer_limit=50000, status="active"))
+    for suffix, account_id in (("1", "A2"), ("2", "A4")):
+        db.add(ContactORM(contact_id=f"NOVA-DUP-{suffix}", user_id="U1", name="李四",
+                          nickname=f"同名{suffix}", phone="13900000002",
+                          account_number=transfer_card_number(account_id), phone_known=False,
+                          card_known=True, bank="AI 模拟银行", transfer_count=1))
+    await db.commit()
+    first = await send(db, "给李四转100元")
+    task = first["transfer_tasks"][0]
+    choices = task["candidates"]
+    assert len(choices) == 2
+    assert all(choice["kind"] == "known_recipient" for choice in choices)
+    assert all(choice["label"] in first["reply"] for choice in choices)
+    assert task["transfer_task_id"] is None
+
+    context = ToolContext("U1", db, PageContext(), original_message="第二个",
+                          request_id=uuid4().hex, session_id=first["session_id"],
+                          session_version=first["session_version"],
+                          bank_api=InProcessBankApi(db))
+    selected = await nova.manage_transfer_task(nova.ManageTransferTaskArguments(
+        action="update", chat_task_id=task["chat_task_id"],
+        candidate_id=choices[1]["candidate_id"]), context)
+    assert selected["transfer_tasks"][0]["task"]["operation"]["to_account"] == "A4"
 
 
 @pytest.mark.asyncio
@@ -383,16 +439,17 @@ async def test_nova_http_transfer_reply_and_restore(db, monkeypatch):
         })
         assert response.status_code == 200
         draft = response.json()
-        assert 'tasks' in draft,draft
-        assert draft["tasks"][0]["status"] == "COLLECTING"
-        assert draft["tasks"][0]["origin_request_id"] == first_request_id
+        assert 'transfer_tasks' in draft,draft
+        assert 'tasks' not in draft
+        assert draft["transfer_tasks"][0]["status"] == "COLLECTING"
+        assert draft["transfer_tasks"][0]["origin_request_id"] == first_request_id
         history = await bank_conversations.get(db, "U1", draft["session_id"])
         assert history["messages"][0]["request_id"] == first_request_id
         assert history["messages"][1]["request_id"] == first_request_id
         restored = await client.get(f"/api/v1/nova/task-sessions/{draft['session_id']}")
         assert restored.status_code == 200
-        assert restored.json()["tasks"][0]["chat_task_id"] == draft["tasks"][0]["chat_task_id"]
-        assert restored.json()["tasks"][0]["origin_request_id"] == first_request_id
+        assert restored.json()["transfer_tasks"][0]["chat_task_id"] == draft["transfer_tasks"][0]["chat_task_id"]
+        assert restored.json()["transfer_tasks"][0]["origin_request_id"] == first_request_id
         streamed = await client.post("/api/v1/nova/chat/stream", json={
             "message": "13900000002", "request_id": uuid4().hex,
             "session_id": draft["session_id"], "session_version": draft["session_version"],
@@ -422,7 +479,7 @@ async def test_nova_http_inline_form_and_cancel(db, monkeypatch):
             "message": "转钱", "request_id": uuid4().hex,
         })).json()
         session_id = draft["session_id"]
-        task_id = draft["tasks"][0]["chat_task_id"]
+        task_id = draft["transfer_tasks"][0]["chat_task_id"]
         saved = await client.post(f"/api/v1/nova/task-sessions/{session_id}/tasks/{task_id}/form", json={
             "request_id": uuid4().hex, "session_version": draft["session_version"],
             "recipient": "李四", "amount_yuan": "100", "phone": "13900000002",
@@ -430,12 +487,12 @@ async def test_nova_http_inline_form_and_cancel(db, monkeypatch):
         })
         assert saved.status_code == 200, saved.text
         planned = saved.json()
-        assert planned["tasks"][0]["transfer_task_id"]
+        assert planned["transfer_tasks"][0]["transfer_task_id"]
         closed = await client.post(f"/api/v1/nova/task-sessions/{session_id}/tasks/{task_id}/cancel", json={
             "request_id": uuid4().hex, "session_version": planned["session_version"],
         })
         assert closed.status_code == 200, closed.text
-        assert closed.json()["tasks"][0]["status"] == "CANCELLED"
+        assert closed.json()["transfer_tasks"][0]["status"] == "CANCELLED"
 
 
 @pytest.mark.asyncio
@@ -458,7 +515,7 @@ async def test_nova_http_half_balance_request_returns_task_card(db, monkeypatch)
             "message": "把我银行卡里一半的钱转给赵六。", "request_id": uuid4().hex,
         })
     assert response.status_code == 200, response.text
-    task = response.json()["tasks"][0]
+    task = response.json()["transfer_tasks"][0]
     assert task["amount_fen"] == 250000
     assert "完整手机号或完整银行卡号" in task["missing_fields"]
 
@@ -481,20 +538,26 @@ def test_single_transfer_with_fronted_conditions_is_not_split_at_recipient_claus
 @pytest.mark.asyncio
 async def test_comma_separated_each_transfer_creates_four_independent_drafts(db):
     result = await send(db, "给赵六，李四，王五，周八各转账100元。")
-    assert len(result["tasks"]) == 4
-    assert [task["recipient"] for task in result["tasks"]] == ["赵六", "李四", "王五", "周八"]
-    assert [task["amount_fen"] for task in result["tasks"]] == [10000] * 4
+    assert len(result["transfer_tasks"]) == 4
+    assert [task["recipient"] for task in result["transfer_tasks"]] == ["赵六", "李四", "王五", "周八"]
+    assert [task["amount_fen"] for task in result["transfer_tasks"]] == [10000] * 4
 
 
 @pytest.mark.asyncio
-async def test_chat_can_modify_and_clear_focused_draft_note(db):
+async def test_chat_can_modify_and_clear_draft_note(db):
     draft = await send(db, "给李四转100元")
-    task_id = draft["tasks"][0]["chat_task_id"]
-    modified = await send(db, "修改备注为房租", draft, focus_task_id=task_id)
-    assert len(modified["tasks"]) == 1
-    assert modified["tasks"][0]["form"]["note"] == "房租"
-    cleared = await send(db, "清空备注", modified, focus_task_id=task_id)
-    assert cleared["tasks"][0]["form"]["note"] == ""
+    task_id = draft["transfer_tasks"][0]["chat_task_id"]
+    modified = await send(db, "修改备注为房租", draft, structured_tasks=[(
+        TransferTaskExtraction(intent="modify", task_action="update", chat_task_id=task_id, note="房租"),
+        {"intent": "modify", "note": "房租"},
+    )])
+    assert len(modified["transfer_tasks"]) == 1
+    assert modified["transfer_tasks"][0]["form"]["note"] == "房租"
+    cleared = await send(db, "清空备注", modified, structured_tasks=[(
+        TransferTaskExtraction(intent="modify", task_action="update", chat_task_id=task_id, clear_note=True),
+        {"intent": "modify", "clear_note": True},
+    )])
+    assert cleared["transfer_tasks"][0]["form"]["note"] == ""
 
 
 @pytest.mark.asyncio
@@ -529,8 +592,8 @@ async def test_structured_transfer_fields_create_plan_without_secondary_extracti
         action="create", recipient="李四", recipient_phone_ref=1,
         amount_fen=12345, payer_account_id="A4",
     ), context)
-    task = result["tasks"][0]
-    assert len(result["tasks"]) == 1
+    task = result["transfer_tasks"][0]
+    assert len(result["transfer_tasks"]) == 1
     assert task["amount_fen"] == 12345
     assert task["form"]["payer_account_id"] == "A4"
     assert task["task"]["phase"] == "WAITING_CONFIRMATION"
@@ -549,20 +612,20 @@ async def test_manage_transfer_task_empty_draft_update_and_cancel(db, monkeypatc
                           request_id=uuid4().hex, session_id="NOVA-STRUCTURED-EDIT",
                           bank_api=InProcessBankApi(db))
     draft = await nova.manage_transfer_task(nova.ManageTransferTaskArguments(action="create"), context)
-    task_id = draft["tasks"][0]["chat_task_id"]
-    assert draft["tasks"][0]["form"]["recipient"] == ""
-    assert draft["tasks"][0]["amount_fen"] is None
+    task_id = draft["transfer_tasks"][0]["chat_task_id"]
+    assert draft["transfer_tasks"][0]["form"]["recipient"] == ""
+    assert draft["transfer_tasks"][0]["amount_fen"] is None
     updated = await nova.manage_transfer_task(nova.ManageTransferTaskArguments(
         action="update", chat_task_id=task_id, recipient="李四", amount_fen=10000),
         replace(context, original_message="给李四转100元", request_id=uuid4().hex,
                 session_version=draft["session_version"]))
-    assert updated["tasks"][0]["recipient"] == "李四"
-    assert updated["tasks"][0]["amount_fen"] == 10000
+    assert updated["transfer_tasks"][0]["recipient"] == "李四"
+    assert updated["transfer_tasks"][0]["amount_fen"] == 10000
     cancelled = await nova.manage_transfer_task(nova.ManageTransferTaskArguments(
         action="cancel", chat_task_id=task_id),
         replace(context, original_message="取消这笔", request_id=uuid4().hex,
                 session_version=updated["session_version"]))
-    assert cancelled["tasks"][0]["status"] == "CANCELLED"
+    assert cancelled["transfer_tasks"][0]["status"] == "CANCELLED"
 
 
 @pytest.mark.asyncio
@@ -577,7 +640,7 @@ async def test_manage_transfer_task_scheduled_and_form_switches_execution_mode(d
         action="create", recipient="李四", recipient_phone_ref=1, amount_fen=10000,
         execution_mode="scheduled", scheduled_at=scheduled_at,
     ), context)
-    task = result["tasks"][0]
+    task = result["transfer_tasks"][0]
     assert task["form"]["execution_mode"] == "scheduled"
     assert datetime.fromisoformat(task["form"]["scheduled_at"]) == scheduled_at
     assert datetime.fromisoformat(task["task"]["scheduled_at"]) == scheduled_at
@@ -591,7 +654,7 @@ async def test_manage_transfer_task_scheduled_and_form_switches_execution_mode(d
                 clear_phone=False, clear_card=False, payer_account_id="A1", note="")
     instant = await change_task_form(db, context.bank_api, **form,
                                      execution_mode="instant", scheduled_at=None)
-    instant_task = instant["tasks"][0]
+    instant_task = instant["transfer_tasks"][0]
     assert instant_task["form"]["execution_mode"] == "instant"
     assert instant_task["task"]["scheduled_at"] is None
 
@@ -600,11 +663,11 @@ async def test_manage_transfer_task_scheduled_and_form_switches_execution_mode(d
     new_time = scheduled_at + timedelta(hours=1)
     scheduled = await change_task_form(db, context.bank_api, **form,
                                        execution_mode="scheduled", scheduled_at=new_time)
-    assert datetime.fromisoformat(scheduled["tasks"][0]["task"]["scheduled_at"]) == new_time
+    assert datetime.fromisoformat(scheduled["transfer_tasks"][0]["task"]["scheduled_at"]) == new_time
 
     db.add(NovaConversationORM(conversation_id=context.session_id, user_id="U1", title_ciphertext="test"))
     await db.commit()
-    pending = scheduled["tasks"][0]["task"]
+    pending = scheduled["transfer_tasks"][0]["task"]
     confirmed = await confirm_task(
         db, task_id=pending["task_id"], user_id="U1", request_id=uuid4().hex,
         state_version=pending["state_version"], plan_version=pending["plan_version"], bank=InProcessBankApi(db))
@@ -629,7 +692,7 @@ async def test_manage_transfer_task_scheduled_without_time_keeps_editable_draft(
         action="create", recipient="李四", amount_fen=10000,
         execution_mode="scheduled",
     ), context)
-    task = result["tasks"][0]
+    task = result["transfer_tasks"][0]
     assert task["form"]["execution_mode"] == "scheduled"
     assert task["form"]["scheduled_at"] is None
     assert "定时执行时间" in task["missing_fields"]
@@ -661,19 +724,15 @@ async def test_scheduled_transfer_can_open_beside_unfinished_calendar_card(db):
                           original_message="同一时间设置一个定时向王五的转账",
                           request_id=uuid4().hex, session_id=session_id,
                           bank_api=InProcessBankApi(db))
-    proposal = await task_flow.propose(context, "定时转账")
-    assert proposal["task_switch"]
-    context, pending = await task_flow.decide(context)
-    assert pending is None and await task_flow.public(context) is None
     context = await task_flow.focus(context)
     result = await nova.execute_tool({"function": {
         "name": "manage_transfer_task", "arguments": json.dumps({
             "action": "create", "recipient": "王五", "execution_mode": "scheduled",
             "scheduled_at": scheduled.isoformat(),
         })}}, context)
-    assert not result.get("error") and not result.get("task_switch"), result
-    assert result["tasks"][0]["form"]["execution_mode"] == "scheduled"
-    assert datetime.fromisoformat(result["tasks"][0]["form"]["scheduled_at"]) == scheduled.astimezone(timezone.utc)
+    assert not result.get("error"), result
+    assert result["transfer_tasks"][0]["form"]["execution_mode"] == "scheduled"
+    assert datetime.fromisoformat(result["transfer_tasks"][0]["form"]["scheduled_at"]) == scheduled.astimezone(timezone.utc)
     session = await db.get(NovaSessionORM, session_id, populate_existing=True)
     assert session.state["calendar_tasks"][0]["entry_id"] == calendar_id
     assert session.state["calendar_tasks"][0]["closed"] is False
@@ -708,7 +767,7 @@ async def test_historical_recipient_is_completed_from_ledger(db, monkeypatch):
     result = await nova.manage_transfer_task(nova.ManageTransferTaskArguments(
         action="create", recipient="李四", amount_fen=23456,
     ), context)
-    task = result["tasks"][0]
+    task = result["transfer_tasks"][0]
     assert task["recipient"] == "李四"
     assert task["amount_fen"] == 23456
     assert task["task"]["operation"]["to_account"] == "A2"
@@ -726,12 +785,12 @@ async def test_saved_contact_autofill_respects_conflicting_phone(db):
         action="create", recipient="房东", amount_fen=10000),
         ToolContext("U1", db, PageContext(), original_message="给房东转100元",
                     request_id=uuid4().hex, session_id="NOVA-CONTACT-AUTOFILL", bank_api=bank))
-    assert good["tasks"][0]["task"]["operation"]["to_account"] == "A2"
+    assert good["transfer_tasks"][0]["task"]["operation"]["to_account"] == "A2"
     conflicting = await nova.manage_transfer_task(nova.ManageTransferTaskArguments(
         action="create", recipient="李四", recipient_phone="13900000003", amount_fen=10000),
         ToolContext("U1", db, PageContext(), original_message="给李四手机号13900000003转100元",
                     request_id=uuid4().hex, session_id="NOVA-CONTACT-CONFLICT", bank_api=bank))
-    task = conflicting["tasks"][0]
+    task = conflicting["transfer_tasks"][0]
     assert task["task"] is None
     assert "有效收款人" in "、".join(task["missing_fields"])
 
@@ -773,7 +832,7 @@ async def test_model_plans_relative_transfer_before_bank_read_and_redacts_identi
         })
     assert response.status_code == 200, response.text
     assert events == ["model_plan", "read_funding_accounts", "model_plan", "read_funding_accounts"]
-    assert response.json()["tasks"][0]["amount_fen"] == 250000
+    assert response.json()["transfer_tasks"][0]["amount_fen"] == 250000
 
 
 @pytest.mark.asyncio
@@ -793,10 +852,10 @@ async def test_model_keeps_transfer_history_read_only_by_not_calling_write_tool(
 @pytest.mark.asyncio
 async def test_vague_transfer_creates_visible_draft_and_confirmation_requests_missing_fields(db):
     draft = await send(db, "转钱")
-    assert len(draft["tasks"]) == 1
-    assert draft["tasks"][0]["transfer_task_id"] is None
-    assert "收款人姓名" in draft["tasks"][0]["missing_fields"]
-    assert "转账金额" in draft["tasks"][0]["missing_fields"]
+    assert len(draft["transfer_tasks"]) == 1
+    assert draft["transfer_tasks"][0]["transfer_task_id"] is None
+    assert "收款人姓名" in draft["transfer_tasks"][0]["missing_fields"]
+    assert "转账金额" in draft["transfer_tasks"][0]["missing_fields"]
     confirmation = await send(db, "确认", draft)
     assert "还是草稿" in confirmation["reply"]
     assert await db.scalar(select(func.count()).select_from(TransferTaskORM)) == 0
@@ -832,11 +891,11 @@ async def test_nova_launch_transfer_returns_empty_chat_card(db, monkeypatch, mod
         assert result["mode"] == mode
         if mode == "offline":
             assert result["tool_calls"] == []
-            assert result.get("tasks", []) == []
+            assert result.get("transfer_tasks", []) == []
             return
         assert any(t["name"] == "manage_transfer_task" for t in result["tool_calls"])
-        assert len(result["tasks"]) == 1
-        task = result["tasks"][0]
+        assert len(result["transfer_tasks"]) == 1
+        task = result["transfer_tasks"][0]
         assert task["status"] == "COLLECTING"
         assert task["form"]["recipient"] == ""
         assert task["form"]["amount_yuan"] == ""
@@ -889,7 +948,7 @@ async def test_capability_read_does_not_end_a_requested_empty_transfer_card(db, 
     result = next(event for event in events if event['type'] == 'done')
     assert model.plans == 2
     assert [item['name'] for item in result['tool_calls'] if item['name'] == 'manage_transfer_task'] == ['manage_transfer_task']
-    assert len(result['tasks']) == 1
-    assert result['tasks'][0]['status'] == 'COLLECTING'
-    assert {'收款人姓名', '转账金额'} <= set(result['tasks'][0]['missing_fields'])
+    assert len(result['transfer_tasks']) == 1
+    assert result['transfer_tasks'][0]['status'] == 'COLLECTING'
+    assert {'收款人姓名', '转账金额'} <= set(result['transfer_tasks'][0]['missing_fields'])
     assert await db.scalar(select(func.count()).select_from(TransferTaskORM)) == 0

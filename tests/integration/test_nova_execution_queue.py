@@ -57,7 +57,7 @@ async def test_wealth_serial_only_advances_after_bank_completion_and_is_replay_s
         await queue.advance(ctx);assert execute.await_count==1
         assert (await queue.load(ctx)).version==version # idle polling never writes
         await queue.start(ctx,plan());assert execute.await_count==1
-        active=await queue.focus(ctx);assert active.wealth_task_id=='NW-first' and active.serial_focus_only
+        active=await queue.focus(ctx);assert active.active_entry_id=='NW-first' and active.serial_focus_only
         bank_plan=await db.get(WealthPlanORM,'plan-one');bank_plan.status='COMPLETED';await db.commit()
         result=await queue.advance(ctx)
         assert result['execution_queue']['status']=='completed' and execute.await_count==2
@@ -289,7 +289,7 @@ async def test_followup_router_cannot_recreate_original_queue_from_history(store
         assert handler.await_count==1
         assert any(item['name']=='plan_wealth' and item['result']['reply']=='已补充当前卡片'
                    for item in result['tool_calls'])
-        assert handler.await_args.args[1].wealth_task_id=='NW-first'
+        assert handler.await_args.args[1].active_entry_id=='NW-first'
         data=queue.unpack(await queue.load(ctx));assert len(data['steps'])==2
 
 
@@ -315,6 +315,7 @@ async def test_serial_name_normalization_and_clarification_can_be_filled_without
                   'view_context':{'visible_products':[],'selected_products':[],'completed_stages':[]}};await db.commit()
         result=await agent.manage(agent.WealthPlanningArguments(kind='purchase',
             product_queries=['B017'],amounts_yuan=['100'],amount_quotes=['100元']),replace(ctx,original_message='产品是B017，100元',
-            request_id='clarification-request',serial_focus_only=True,wealth_task_id=card['task_id']))
+            request_id='clarification-request',serial_focus_only=True,
+            active_entry_type='wealth',active_entry_id=card['task_id']))
         assert len(result['wealth_cards'])==1 and result['wealth_cards'][0]['task_id']==card['task_id']
         assert result['wealth_cards'][0]['command']['kind']=='purchase'
