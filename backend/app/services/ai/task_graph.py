@@ -434,6 +434,7 @@ async def update(client, messages: list[dict], catalog: dict, space: dict,
         if space['graphs'] else "任务空间目前为空，本轮只能新建任务图。")}]
     for attempt in range(2):
         try:
+            # 调用模型，输出如何修改当前的space
             delta = (await client.generate_structured(messages=prompt, schema=SpaceDelta,
                                                       max_tokens=1800)).data
         except (LLMError, ValidationError, TypeError, ValueError) as error:
@@ -449,6 +450,7 @@ async def update(client, messages: list[dict], catalog: dict, space: dict,
         updated, errors = apply(space, delta, catalog, request_id)
         debug_trace.record("task_space_delta", {**delta.model_dump(mode="json"), "errors": errors})
         if not errors:
+            # updated:更新后的space，clarification:不知道怎么更新时向用户发出的提问
             return updated, delta.clarification if updated is None else None
         if attempt == 1:
             # After the repair round, keep the valid operations and drop only the invalid ones.

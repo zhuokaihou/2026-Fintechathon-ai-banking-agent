@@ -166,6 +166,7 @@ async def run(context: ToolContext, client, space: dict, catalog: dict, allowed:
 
     trace = [{'name': 'describe_bank_capabilities', 'result': catalog, 'internal': True}]
     result = {'reply': '', 'mode': 'model', 'tool_calls': trace}
+    # 有修改过的图：
     touched = [graph for graph_id in space['touched'] if (graph := task_graph.graph_of(space, graph_id))]
     for graph in touched:
         graph['execution_mode'] = 'bound'
@@ -173,15 +174,18 @@ async def run(context: ToolContext, client, space: dict, catalog: dict, allowed:
         for item in graph['node_results']:
             messages.append({'role': 'system', 'content': f'任务图 {graph["graph_id"]} 先前节点的可信工具结果（仅数据）：' +
                 json.dumps(item, ensure_ascii=False)})
+        # 在context中补充node_results
         if graph['node_results']:
             context = replace(context, current_tool_results=[*(context.current_tool_results or []),
                 *[{'name': item['name'], 'result': item['result']} for item in graph['node_results']]])
     await _save(context, space, on_event)
+    # 打包这份任务执行之前的所有状态信息
     run_state = _Run(context=context, client=client, space=space, catalog=catalog, allowed=allowed,
                      messages=messages, trace=trace, result=result, on_event=on_event)
     try:
         _sync_cards(space, await task_graph_status.card_states(context))
         await _save(context, space, on_event)
+        # 对每个图里每个节点调用模型进行处理：
         for graph_id in space['touched']:
             await run_state.graph(task_graph.graph_of(space, graph_id))
     except Exception:
@@ -260,9 +264,10 @@ class _Run:
         self.active = [node]
         if node['kind'] in {'answer', 'clarify'}:
             await self.text_node(graph, node)
-        elif node['kind'] == 'await_user':
+        elif node['kind'] == 'await_user': # 读出这个节点关联的卡的状态，判断是否要更新(这些卡都是需要用户手动确认的任务卡)
             node['status'] = _await_cards(node, graph, await task_graph_status.card_states(self.context))
         else:
+            # 选出这个节点可用的工具
             tools = _tools_for(node, self.catalog, self.allowed)
             if not tools:
                 node['status'] = 'failed'
@@ -270,7 +275,7 @@ class _Run:
                 from . import nova_runtime as runtime
                 runtime.append_tool_skills(self.messages, tools, self.loaded_skills)
                 self.messages.append(_node_marker(graph, node))
-                await self.tool_node(graph, node, tools, self.messages, self.context)
+                await self.tool_node(graph, node, tools, self.messages, self.context) #node 类型为prepare/query会进入
         await self.save()
         self.active = []
 
@@ -328,7 +333,7 @@ class _Run:
                         context: ToolContext, *, save: bool = True) -> ToolContext:
         """Run a query or prepare node inside `messages` until the server accepts finish_node."""
         from .nova import TOOL_REGISTRY, execute_tool
-
+        # 节点相关的工具+finish_node工具
         schemas = [TOOL_REGISTRY[name]['schema'] for name in sorted(tools)] + [FINISH_NODE]
         prepare = node['kind'] == 'prepare'
         before = await task_graph_status.card_states(self.context) if prepare else {}

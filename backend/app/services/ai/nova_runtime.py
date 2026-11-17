@@ -1,7 +1,6 @@
 """Phase-one NOVA runtime: rebuilt context, scoped tools and durable task ledger."""
 import asyncio
 import json
-from dataclasses import replace
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -9,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from ...models.nova_agent_runtime import NovaAgentRuntimeORM
 from ...models.nova_task import NovaSessionORM
 from ...models.card import CardOperationORM
-from .capability_catalog import describe_capabilities, visible_business_tools
+from .capability_catalog import describe_capabilities
 from .llm import LLMError, get_mode, llm
 from .nova_tools import ToolContext
 from .transfer_manager import ManagerError
@@ -413,7 +412,7 @@ async def llm_finish_tool(context: ToolContext, trace: list[dict], *, waiting_us
 
 async def chat(message: str, history: list[dict], *, model=None,
                context: ToolContext, on_event=None) -> dict:
-    from .nova import TOOL_REGISTRY, execute_tool
+    from .nova import TOOL_REGISTRY
 
     from .execution_queue import focus as queue_focus
     context = await queue_focus(context)
@@ -429,8 +428,6 @@ async def chat(message: str, history: list[dict], *, model=None,
     allowed = business_tools | {"describe_bank_capabilities"}
     # 面向用户，回答“你能做什么”这类问题的目录
     catalog = describe_capabilities(business_tools)
-    # 选出要展示出来正在执行的工具名
-    progress_tools = visible_business_tools(catalog)
     trace.append({"name": "describe_bank_capabilities", "result": catalog, "internal": True})
     debug_trace.record("capability_catalog", catalog)
     active_tasks = await inspect_active_tasks(context)
@@ -451,19 +448,27 @@ async def chat(message: str, history: list[dict], *, model=None,
             if task_graph.enabled():
                 # 整个对话维护一个任务空间：本轮先由模型给出对空间的增量更新并持久化，再由节点调度器执行。
                 from ..bank import nova_task_graphs
+                # 检查当前这一次request_id有没有自己的快照（如果是请求重试，这里就会有，否则是None）
                 space = await nova_task_graphs.for_request(context.db, context.user_id,
                                                            context.session_id, context.request_id)
                 if space is None:
+                    # 读取上一轮存的space
                     space = await nova_task_graphs.space(context.db, context.user_id, context.session_id)
+                    # 读取所有任务卡的状态
                     live_states = await task_graph_status.card_states(context) if space['graphs'] else {}
+
                     view = {**space, 'graphs': []}
                     for item in space['graphs']:
+                        # 重算节点状态（主要是关联了任务卡的节点+waiting_user的节点）
                         derived = {**task_graph_status.derive(task_graph.public(item), live_states),
                                    'node_results': item.get('node_results', [])}
+                        # 这个graph关联的所有任务卡编号
                         linked_ids = {card_id for node in derived['nodes'] for card_id in node.get('task_ids', [])}
                         derived['card_states'] = task_graph_status.public_states({
                             card_id: live_states.get(card_id, {'state': 'missing'}) for card_id in linked_ids})
                         view['graphs'].append(derived)
+                    
+                    # 返回更新后的图； 如果用户意思模糊不知道怎么更新，写clarification
                     updated, clarification = await task_graph.update(client, messages, catalog, view,
                                                                      context.request_id)
                     if clarification:
@@ -471,7 +476,7 @@ async def chat(message: str, history: list[dict], *, model=None,
                         result['reply'] = clarification
                         return result
                     if updated is not None:
-                        # Planning reads derived statuses; execution continues from the stored ones.
+                        #对于space中这一轮没做修改的graphs，会换回原来数据库中储存的版本
                         stored = {item['graph_id']: item for item in space['graphs']}
                         for graph_view in updated['graphs']:
                             original = stored.get(graph_view['graph_id'])
@@ -489,154 +494,155 @@ async def chat(message: str, history: list[dict], *, model=None,
                     return result
                 from .graph_runner import run as run_graph
                 graph_handled = True
-                try:
+                try: #按照规划图执行：
                     return await run_graph(context, client, space, catalog, allowed, messages, on_event)
                 except Exception:
                     graph_handled = False
                     raise
-            selected: set[str] = set()
-            transfer_call_index = 0
-            loaded_skills: set[str] = set()
-            calendar_search_empty = False
-            calendar_list_after_search = False
-            calendar_list_replanned = False
-            for _ in range(3):
-                # 输出可能要用的工具名称
-                selection = (await client.generate_structured(messages=[*messages,
-                    {"role": "system", "content": TOOL_SELECTION_PROMPT + json.dumps(sorted(allowed))}],
-                    schema=ToolSelection, max_tokens=400)).data
-                debug_trace.record("tool_selection", selection.model_dump(mode="json"))
-                invalid = [n for n in selection.tool_names if n not in allowed]
-                if invalid:
-                    messages.append({"role": "system", "content": "所选工具不在开放范围：" + json.dumps(invalid)})
-                    trace.append({"name": "agent_tool_policy", "result": {
-                        "error": "TOOL_NOT_ALLOWED", "message": "尚未开放该写入业务，请到对应工作台办理。"}})
-                selected = augment_tools(selected, selection, allowed)
-                append_tool_skills(messages, selected, loaded_skills)
-                trace.append({"name": "inject_agent_tools", "result": {"tool_names": sorted(selected)}})
-                debug_trace.record("tool_injection", {"tool_names": sorted(selected), "rejected": invalid})
-
-                schemas = [TOOL_REGISTRY[n]["schema"] for n in sorted(selected)]
-                plan = (await client.generate_structured(messages=[*messages,
-                    {"role": "system", "content": "现在规划工具调用。仅使用已动态提供的工具 Schema：" +
-                     json.dumps(schemas, ensure_ascii=False) +
-                     "。按依赖顺序列出 calls；用户要办理转账时调用 manage_transfer_task，明确 action。新建转账即使收款人和金额都未知也调用 action=create，省略未知字段以打开空白任务卡；能力目录查询不能替代任务卡。新建向别人收款时调用 manage_collection_request(action=create)，把已知付款人和金额填入参数；缺少字段也要打开可补全的草稿卡。查联系人后仍须继续调用该工具。修改或撤销收款草稿时调用 manage_collection_request 并指定可信卡片 ID。理财由主模型直接填写工具参数：评估用 assess_wealth_risk，规划或推荐用 plan_wealth，持仓或赎回用 manage_wealth_positions，整体收益用 show_wealth_returns。缺少预算或产品仍打开卡片，交易由本人核对确认。查看或处理现有收款申请调用 manage_payment_requests，取消/支付/拒绝只打开待本人操作的卡片。打开或修改银行卡片任务时先调用 list_cards，再根据返回的卡片内部 ID 调用 preview_card_operation；取消已有任务时使用 task_action=cancel 和未完成任务的 entry_id。日历添加即使缺少事件名称或具体时间也要调用 manipulate_calender_event(action=add) 打开可补全的任务卡；若先查当前时间，本轮查完后继续规划并调用日历操作工具。新建自定义定时任务即使缺少日期或时间也调用 manage_scheduled_task(action=create) 打开可补全的表单；要开始、完成或取消已有定时任务时先 list_scheduled_tasks，再用 action=show 打开其卡片。花店或蛋糕店购买时先查 list_shop_products，再按可信商品 ID 调用 prepare_shop_purchase；缺商品或数量仍须打开可补全订单表单。日历事件按名称或地点搜索无结果时，使用 list_calendar_events 查看相关日期范围的活动，再根据列表规划下一步。arguments 是工具 JSON 参数对象。工具失败可下一轮重新规划。"}],
-                    schema=ToolPlan, max_tokens=3000)).data
-                debug_trace.record("tool_plan", plan.model_dump(mode="json"))
-                if plan.clarification and not plan.calls:
-                    result["reply"] = plan.clarification
-                    waiting_user = True
-                    break
-                if not plan.calls and "manage_collection_request" in selected and not plan.clarification:
-                    messages.append({"role": "system", "content": "已选择收款草稿办理工具，但尚未生成任务卡。请继续规划 manage_collection_request；新建可使用 action=create 并省略未知字段。"})
-                    continue
-                if not plan.calls:
-                    waiting_user = True
-                    break
-                calls = plan.calls
-                if selected and hasattr(client, "generate_with_tools"):
-                    native = (await client.generate_with_tools(
-                        messages=[*messages, {"role": "system", "content":
-                            "已批准的工具使用计划（可依据当前事实调整，但只能调用本次提供的工具）：" +
-                            plan.model_dump_json()}],
-                        tools=schemas, tool_choice="required", max_tokens=1300)).data
-                    debug_trace.record("native_tool_decision", native)
-                    native_calls = native.get("tool_calls") or []
-                    if native_calls:
-                        calls = []
-                        for item in native_calls[:10]:
-                            function = item.get("function") or {}
-                            try:
-                                arguments = json.loads(function.get("arguments") or "{}")
-                                if not isinstance(arguments, dict):
-                                    raise ValueError("arguments must be object")
-                            except (ValueError, TypeError):
-                                arguments = {"_invalid_arguments": True}
-                            calls.append(PlannedCall(name=function.get("name") or "", arguments=arguments))
-                        if (any(item.name == 'manage_transfer_task' for item in plan.calls)
-                                and not any(item.name == 'manage_transfer_task' for item in calls)):
-                            calls = plan.calls
-                        if (any(item.name == 'manage_collection_request' for item in plan.calls)
-                                and not any(item.name == 'manage_collection_request' for item in calls)):
-                            calls = plan.calls
-                # The model must see the current owner-scoped card list before it
-                # chooses a card ID. Run that read alone, then let it replan.
-                if (any(call.name == "preview_card_operation" and
-                        call.arguments.get("task_action") != "cancel" for call in calls)
-                        and not any(item["name"] == "list_cards" and not item["result"].get("error")
-                                    for item in trace)):
-                    calls = [next((call for call in calls if call.name == "list_cards"),
-                                  PlannedCall(name="list_cards", arguments={}))]
-                purchase = next((call for call in calls if call.name == 'prepare_shop_purchase'), None)
-                shop_hint = (purchase.arguments.get('shop') or (context.page.shop.shop if context.page.shop else None)) if purchase else None
-                selected_product = bool(context.page.shop and context.page.shop.shop == shop_hint and
-                                        context.page.shop.selected and context.page.shop.selected.type == 'product')
-                if (purchase and shop_hint and not selected_product and
-                        not any(item['name'] == 'list_shop_products' and not item['result'].get('error')
-                                    for item in trace)):
-                    calls = [next((call for call in calls if call.name == 'list_shop_products'),
-                                  PlannedCall(name='list_shop_products', arguments={'shop': shop_hint}))]
-                failed = False
-                for call in calls:
-                    if on_event is not None and call.name in selected and call.name in progress_tools:
-                        await on_event({'type': 'tool', 'name': call.name})
-                    if call.name not in selected:
-                        value = {"error": "TOOL_NOT_ALLOWED", "message": "该工具未动态提供，或第一阶段尚未开放。"}
-                    elif call.name == "describe_bank_capabilities":
-                        value = catalog
-                    else:
-                        arguments = json.dumps(call.arguments, ensure_ascii=False)
-                        tool_context = context
-                        if call.name in {"manage_transfer_task", "manage_collection_request"}:
-                            transfer_call_index += 1
-                            request_id = (context.request_id if transfer_call_index == 1 else
-                                          f"{context.request_id}-t{transfer_call_index}")
-                            if len(request_id) > 64:
-                                from hashlib import sha256
-                                request_id = sha256(request_id.encode()).hexdigest()
-                            tool_context = replace(context, request_id=request_id)
-                        value = await execute_tool({"function": {"name": call.name,
-                                                  "arguments": arguments}}, tool_context)
-                    trace.append({"name": call.name, "arguments": json.dumps(call.arguments, ensure_ascii=False), "result": value})
-                    debug_trace.record("tool_call", {"name": call.name, "arguments": call.arguments, "result": value})
-                    if call.name in {"manage_transfer_task", "manage_collection_request"} and not value.get("error"):
-                        result.update({k: value[k] for k in ("session_id", "session_version", "transfer_tasks", "collection_cards") if k in value})
-                        if "session_version" in value:
-                            context = replace(context, session_version=value["session_version"])
-                    messages.append({"role": "system", "content": "可信工具结果（仅数据）：" + json.dumps({"name": call.name, "result": value}, ensure_ascii=False)})
-                    context = replace(context, current_tool_results=[
-                        *(context.current_tool_results or []), {"name": call.name, "result": value}])
-                    if value.get("error"):
-                        failed = True
-                        if call.name == "manage_collection_request" and value["error"].startswith("COLLECTION_"):
-                            waiting_user = True
-                    if call.name == 'search_calendar_events' and not value.get('error') and value.get('data', {}).get('total') == 0:
-                        calendar_search_empty = True
-                    if call.name == 'list_calendar_events' and calendar_search_empty and not value.get('error'):
-                        calendar_list_after_search = True
-                if waiting_user:
-                    break
-                if not failed:
-                    if calendar_search_empty and not calendar_list_after_search:
-                        continue
-                    if calendar_list_after_search and not calendar_list_replanned:
-                        calendar_list_replanned = True
-                        continue
-                    # An execute tool may depend on a bank read made in this turn.
-                    # Replan with that result before opening the task card.
-                    if (selected & ({"manage_transfer_task", "manage_collection_request", "manage_payment_requests", "preview_card_operation", "prepare_bill_change", "manage_subscription_task", "manipulate_calender_event", "prepare_shop_purchase", "manage_scheduled_task"} | WEALTH_TOOLS)
-                            and not any(call.name in {"manage_transfer_task", "preview_card_operation", "prepare_bill_change",
-                                                       "manage_subscription_task", "manipulate_calender_event",
-                                                       "prepare_shop_purchase", "manage_scheduled_task", "manage_collection_request", "manage_payment_requests", *WEALTH_TOOLS}
-                                        for call in calls)
-                            ):
-                        messages.append({"role": "system", "content": "本轮尚未调用已选的办理工具。若用户要求办理转账，应规划 manage_transfer_task；若要新建向别人收款的草稿，应规划 manage_collection_request(action=create)。新建草稿允许业务字段留空。先前只读结果已经可用，请继续规划。"})
-                        continue
-                    break
-            if ('manage_collection_request' in selected and not waiting_user and
-                    not any(item.get('name') == 'manage_collection_request' and
-                            not item.get('result', {}).get('error') for item in trace)):
-                runtime_failed = True
+            # NOVA_TASK_GRAPH 默认开启，下面的旧选工具循环走不到，先停用。
+#             selected: set[str] = set()
+#             transfer_call_index = 0
+#             loaded_skills: set[str] = set()
+#             calendar_search_empty = False
+#             calendar_list_after_search = False
+#             calendar_list_replanned = False
+#             for _ in range(3):
+#                 # 输出可能要用的工具名称
+#                 selection = (await client.generate_structured(messages=[*messages,
+#                     {"role": "system", "content": TOOL_SELECTION_PROMPT + json.dumps(sorted(allowed))}],
+#                     schema=ToolSelection, max_tokens=400)).data
+#                 debug_trace.record("tool_selection", selection.model_dump(mode="json"))
+#                 invalid = [n for n in selection.tool_names if n not in allowed]
+#                 if invalid:
+#                     messages.append({"role": "system", "content": "所选工具不在开放范围：" + json.dumps(invalid)})
+#                     trace.append({"name": "agent_tool_policy", "result": {
+#                         "error": "TOOL_NOT_ALLOWED", "message": "尚未开放该写入业务，请到对应工作台办理。"}})
+#                 selected = augment_tools(selected, selection, allowed)
+#                 append_tool_skills(messages, selected, loaded_skills)
+#                 trace.append({"name": "inject_agent_tools", "result": {"tool_names": sorted(selected)}})
+#                 debug_trace.record("tool_injection", {"tool_names": sorted(selected), "rejected": invalid})
+# 
+#                 schemas = [TOOL_REGISTRY[n]["schema"] for n in sorted(selected)]
+#                 plan = (await client.generate_structured(messages=[*messages,
+#                     {"role": "system", "content": "现在规划工具调用。仅使用已动态提供的工具 Schema：" +
+#                      json.dumps(schemas, ensure_ascii=False) +
+#                      "。按依赖顺序列出 calls；用户要办理转账时调用 manage_transfer_task，明确 action。新建转账即使收款人和金额都未知也调用 action=create，省略未知字段以打开空白任务卡；能力目录查询不能替代任务卡。新建向别人收款时调用 manage_collection_request(action=create)，把已知付款人和金额填入参数；缺少字段也要打开可补全的草稿卡。查联系人后仍须继续调用该工具。修改或撤销收款草稿时调用 manage_collection_request 并指定可信卡片 ID。理财由主模型直接填写工具参数：评估用 assess_wealth_risk，规划或推荐用 plan_wealth，持仓或赎回用 manage_wealth_positions，整体收益用 show_wealth_returns。缺少预算或产品仍打开卡片，交易由本人核对确认。查看或处理现有收款申请调用 manage_payment_requests，取消/支付/拒绝只打开待本人操作的卡片。打开或修改银行卡片任务时先调用 list_cards，再根据返回的卡片内部 ID 调用 preview_card_operation；取消已有任务时使用 task_action=cancel 和未完成任务的 entry_id。日历添加即使缺少事件名称或具体时间也要调用 manipulate_calender_event(action=add) 打开可补全的任务卡；若先查当前时间，本轮查完后继续规划并调用日历操作工具。新建自定义定时任务即使缺少日期或时间也调用 manage_scheduled_task(action=create) 打开可补全的表单；要开始、完成或取消已有定时任务时先 list_scheduled_tasks，再用 action=show 打开其卡片。花店或蛋糕店购买时先查 list_shop_products，再按可信商品 ID 调用 prepare_shop_purchase；缺商品或数量仍须打开可补全订单表单。日历事件按名称或地点搜索无结果时，使用 list_calendar_events 查看相关日期范围的活动，再根据列表规划下一步。arguments 是工具 JSON 参数对象。工具失败可下一轮重新规划。"}],
+#                     schema=ToolPlan, max_tokens=3000)).data
+#                 debug_trace.record("tool_plan", plan.model_dump(mode="json"))
+#                 if plan.clarification and not plan.calls:
+#                     result["reply"] = plan.clarification
+#                     waiting_user = True
+#                     break
+#                 if not plan.calls and "manage_collection_request" in selected and not plan.clarification:
+#                     messages.append({"role": "system", "content": "已选择收款草稿办理工具，但尚未生成任务卡。请继续规划 manage_collection_request；新建可使用 action=create 并省略未知字段。"})
+#                     continue
+#                 if not plan.calls:
+#                     waiting_user = True
+#                     break
+#                 calls = plan.calls
+#                 if selected and hasattr(client, "generate_with_tools"):
+#                     native = (await client.generate_with_tools(
+#                         messages=[*messages, {"role": "system", "content":
+#                             "已批准的工具使用计划（可依据当前事实调整，但只能调用本次提供的工具）：" +
+#                             plan.model_dump_json()}],
+#                         tools=schemas, tool_choice="required", max_tokens=1300)).data
+#                     debug_trace.record("native_tool_decision", native)
+#                     native_calls = native.get("tool_calls") or []
+#                     if native_calls:
+#                         calls = []
+#                         for item in native_calls[:10]:
+#                             function = item.get("function") or {}
+#                             try:
+#                                 arguments = json.loads(function.get("arguments") or "{}")
+#                                 if not isinstance(arguments, dict):
+#                                     raise ValueError("arguments must be object")
+#                             except (ValueError, TypeError):
+#                                 arguments = {"_invalid_arguments": True}
+#                             calls.append(PlannedCall(name=function.get("name") or "", arguments=arguments))
+#                         if (any(item.name == 'manage_transfer_task' for item in plan.calls)
+#                                 and not any(item.name == 'manage_transfer_task' for item in calls)):
+#                             calls = plan.calls
+#                         if (any(item.name == 'manage_collection_request' for item in plan.calls)
+#                                 and not any(item.name == 'manage_collection_request' for item in calls)):
+#                             calls = plan.calls
+#                 # The model must see the current owner-scoped card list before it
+#                 # chooses a card ID. Run that read alone, then let it replan.
+#                 if (any(call.name == "preview_card_operation" and
+#                         call.arguments.get("task_action") != "cancel" for call in calls)
+#                         and not any(item["name"] == "list_cards" and not item["result"].get("error")
+#                                     for item in trace)):
+#                     calls = [next((call for call in calls if call.name == "list_cards"),
+#                                   PlannedCall(name="list_cards", arguments={}))]
+#                 purchase = next((call for call in calls if call.name == 'prepare_shop_purchase'), None)
+#                 shop_hint = (purchase.arguments.get('shop') or (context.page.shop.shop if context.page.shop else None)) if purchase else None
+#                 selected_product = bool(context.page.shop and context.page.shop.shop == shop_hint and
+#                                         context.page.shop.selected and context.page.shop.selected.type == 'product')
+#                 if (purchase and shop_hint and not selected_product and
+#                         not any(item['name'] == 'list_shop_products' and not item['result'].get('error')
+#                                     for item in trace)):
+#                     calls = [next((call for call in calls if call.name == 'list_shop_products'),
+#                                   PlannedCall(name='list_shop_products', arguments={'shop': shop_hint}))]
+#                 failed = False
+#                 for call in calls:
+#                     if on_event is not None and call.name in selected and call.name in progress_tools:
+#                         await on_event({'type': 'tool', 'name': call.name})
+#                     if call.name not in selected:
+#                         value = {"error": "TOOL_NOT_ALLOWED", "message": "该工具未动态提供，或第一阶段尚未开放。"}
+#                     elif call.name == "describe_bank_capabilities":
+#                         value = catalog
+#                     else:
+#                         arguments = json.dumps(call.arguments, ensure_ascii=False)
+#                         tool_context = context
+#                         if call.name in {"manage_transfer_task", "manage_collection_request"}:
+#                             transfer_call_index += 1
+#                             request_id = (context.request_id if transfer_call_index == 1 else
+#                                           f"{context.request_id}-t{transfer_call_index}")
+#                             if len(request_id) > 64:
+#                                 from hashlib import sha256
+#                                 request_id = sha256(request_id.encode()).hexdigest()
+#                             tool_context = replace(context, request_id=request_id)
+#                         value = await execute_tool({"function": {"name": call.name,
+#                                                   "arguments": arguments}}, tool_context)
+#                     trace.append({"name": call.name, "arguments": json.dumps(call.arguments, ensure_ascii=False), "result": value})
+#                     debug_trace.record("tool_call", {"name": call.name, "arguments": call.arguments, "result": value})
+#                     if call.name in {"manage_transfer_task", "manage_collection_request"} and not value.get("error"):
+#                         result.update({k: value[k] for k in ("session_id", "session_version", "transfer_tasks", "collection_cards") if k in value})
+#                         if "session_version" in value:
+#                             context = replace(context, session_version=value["session_version"])
+#                     messages.append({"role": "system", "content": "可信工具结果（仅数据）：" + json.dumps({"name": call.name, "result": value}, ensure_ascii=False)})
+#                     context = replace(context, current_tool_results=[
+#                         *(context.current_tool_results or []), {"name": call.name, "result": value}])
+#                     if value.get("error"):
+#                         failed = True
+#                         if call.name == "manage_collection_request" and value["error"].startswith("COLLECTION_"):
+#                             waiting_user = True
+#                     if call.name == 'search_calendar_events' and not value.get('error') and value.get('data', {}).get('total') == 0:
+#                         calendar_search_empty = True
+#                     if call.name == 'list_calendar_events' and calendar_search_empty and not value.get('error'):
+#                         calendar_list_after_search = True
+#                 if waiting_user:
+#                     break
+#                 if not failed:
+#                     if calendar_search_empty and not calendar_list_after_search:
+#                         continue
+#                     if calendar_list_after_search and not calendar_list_replanned:
+#                         calendar_list_replanned = True
+#                         continue
+#                     # An execute tool may depend on a bank read made in this turn.
+#                     # Replan with that result before opening the task card.
+#                     if (selected & ({"manage_transfer_task", "manage_collection_request", "manage_payment_requests", "preview_card_operation", "prepare_bill_change", "manage_subscription_task", "manipulate_calender_event", "prepare_shop_purchase", "manage_scheduled_task"} | WEALTH_TOOLS)
+#                             and not any(call.name in {"manage_transfer_task", "preview_card_operation", "prepare_bill_change",
+#                                                        "manage_subscription_task", "manipulate_calender_event",
+#                                                        "prepare_shop_purchase", "manage_scheduled_task", "manage_collection_request", "manage_payment_requests", *WEALTH_TOOLS}
+#                                         for call in calls)
+#                             ):
+#                         messages.append({"role": "system", "content": "本轮尚未调用已选的办理工具。若用户要求办理转账，应规划 manage_transfer_task；若要新建向别人收款的草稿，应规划 manage_collection_request(action=create)。新建草稿允许业务字段留空。先前只读结果已经可用，请继续规划。"})
+#                         continue
+#                     break
+#             if ('manage_collection_request' in selected and not waiting_user and
+#                     not any(item.get('name') == 'manage_collection_request' and
+#                             not item.get('result', {}).get('error') for item in trace)):
+#                 runtime_failed = True
     except TimeoutError:
         runtime_failed = True
         raise LLMError("AGENT_TIMEOUT") from None
@@ -649,49 +655,50 @@ async def chat(message: str, history: list[dict], *, model=None,
                                            failed=runtime_failed)
             trace.append({"name": "llm_finish_tool", "result": finish})
             debug_trace.record("runtime_finish", finish)
-    if 'manipulate_calender_event' in selected and not any(
-            item.get('name') == 'manipulate_calender_event' and
-            (item.get('result', {}).get('task_opened') or item.get('result', {}).get('task_updated'))
-            for item in trace):
-        failure = next((item.get('result', {}).get('message') for item in reversed(trace)
-                        if item.get('name') == 'manipulate_calender_event' and item.get('result', {}).get('error')), None)
-        result['reply'] = (failure or '日程任务卡尚未生成，请再试一次；我没有对日历进行修改。')
-    if 'prepare_shop_purchase' in selected and not any(
-            item.get('name') == 'prepare_shop_purchase' and
-            (item.get('result', {}).get('data', {}).get('created') or
-             item.get('result', {}).get('data', {}).get('form_opened'))
-            for item in trace):
-        failure = next((item.get('result', {}).get('message') for item in reversed(trace)
-                        if item.get('name') == 'prepare_shop_purchase' and item.get('result', {}).get('error')), None)
-        result['reply'] = failure or '订单任务卡尚未生成，也没有提交订单，请再试一次。'
-    if ('manage_collection_request' in selected and
-            (not waiting_user or any(item.get('name') == 'manage_collection_request' for item in trace)) and
-            not any(
-            item.get('name') == 'manage_collection_request' and
-            not item.get('result', {}).get('error') and
-            'collection_cards' in item.get('result', {}) for item in trace)):
-        failure = next((item.get('result', {}).get('message') for item in reversed(trace)
-                        if item.get('name') == 'manage_collection_request' and item.get('result', {}).get('error')), None)
-        result['reply'] = failure or '收款任务卡尚未生成，请再试一次；目前没有发出收款申请。'
-    called_business = [item for item in trace if item.get('name') in business_tools]
-    if (not result['reply'] and len(called_business) == 1
-            and finish['outcome'] != 'tool_failed'):
-        trusted_reply = called_business[0].get('result', {}).get('trusted_reply')
-        if isinstance(trusted_reply, str) and trusted_reply:
-            result['reply'] = trusted_reply
-    if not result["reply"]:
-        if on_event is not None:
-            await on_event({'type': 'status', 'text': '正在整理回复'})
-        final_messages = [*messages, {"role": "system", "content":
-            "请直接用自然语言回答用户本轮请求，表达方式由你决定。以本轮可信工具结果和任务收尾状态为事实依据；"
-            "区分已生成任务卡、待本人确认、已完成和失败，不把预览说成已执行。"
-            "不要输出内部卡片 ID、工具参数或 JSON 证据编号。任务收尾状态：" +
-            json.dumps(finish, ensure_ascii=False)}]
-        async def on_delta(chunk: str) -> None:
-            if on_event is not None:
-                await on_event({"type": "delta", "text": chunk})
-        response = await client.generate_text(messages=final_messages, max_tokens=1200,
-                                              on_delta=on_delta if on_event is not None else None)
-        result["reply"] = response.data
-        result["_reply_streamed"] = on_event is not None
+    # 旧路径的回复整理。任务图开启时在上面的 try 内返回，默认走不到，先停用。
+#     if 'manipulate_calender_event' in selected and not any(
+#             item.get('name') == 'manipulate_calender_event' and
+#             (item.get('result', {}).get('task_opened') or item.get('result', {}).get('task_updated'))
+#             for item in trace):
+#         failure = next((item.get('result', {}).get('message') for item in reversed(trace)
+#                         if item.get('name') == 'manipulate_calender_event' and item.get('result', {}).get('error')), None)
+#         result['reply'] = (failure or '日程任务卡尚未生成，请再试一次；我没有对日历进行修改。')
+#     if 'prepare_shop_purchase' in selected and not any(
+#             item.get('name') == 'prepare_shop_purchase' and
+#             (item.get('result', {}).get('data', {}).get('created') or
+#              item.get('result', {}).get('data', {}).get('form_opened'))
+#             for item in trace):
+#         failure = next((item.get('result', {}).get('message') for item in reversed(trace)
+#                         if item.get('name') == 'prepare_shop_purchase' and item.get('result', {}).get('error')), None)
+#         result['reply'] = failure or '订单任务卡尚未生成，也没有提交订单，请再试一次。'
+#     if ('manage_collection_request' in selected and
+#             (not waiting_user or any(item.get('name') == 'manage_collection_request' for item in trace)) and
+#             not any(
+#             item.get('name') == 'manage_collection_request' and
+#             not item.get('result', {}).get('error') and
+#             'collection_cards' in item.get('result', {}) for item in trace)):
+#         failure = next((item.get('result', {}).get('message') for item in reversed(trace)
+#                         if item.get('name') == 'manage_collection_request' and item.get('result', {}).get('error')), None)
+#         result['reply'] = failure or '收款任务卡尚未生成，请再试一次；目前没有发出收款申请。'
+#     called_business = [item for item in trace if item.get('name') in business_tools]
+#     if (not result['reply'] and len(called_business) == 1
+#             and finish['outcome'] != 'tool_failed'):
+#         trusted_reply = called_business[0].get('result', {}).get('trusted_reply')
+#         if isinstance(trusted_reply, str) and trusted_reply:
+#             result['reply'] = trusted_reply
+#     if not result["reply"]:
+#         if on_event is not None:
+#             await on_event({'type': 'status', 'text': '正在整理回复'})
+#         final_messages = [*messages, {"role": "system", "content":
+#             "请直接用自然语言回答用户本轮请求，表达方式由你决定。以本轮可信工具结果和任务收尾状态为事实依据；"
+#             "区分已生成任务卡、待本人确认、已完成和失败，不把预览说成已执行。"
+#             "不要输出内部卡片 ID、工具参数或 JSON 证据编号。任务收尾状态：" +
+#             json.dumps(finish, ensure_ascii=False)}]
+#         async def on_delta(chunk: str) -> None:
+#             if on_event is not None:
+#                 await on_event({"type": "delta", "text": chunk})
+#         response = await client.generate_text(messages=final_messages, max_tokens=1200,
+#                                               on_delta=on_delta if on_event is not None else None)
+#         result["reply"] = response.data
+#         result["_reply_streamed"] = on_event is not None
     return result
