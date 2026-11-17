@@ -1,10 +1,12 @@
-"""Keep a task graph in step with the task cards its turn produced.
+"""Read live business-card states and derive task-graph presentation states.
 
-Nodes are linked to the cards created in their turn by the catalog domain the model gave
-the node, checked against the server's own card types. Node status is then derived from
-the cards' live state each time the graph is read, so a card cancelled from the chat or
-from the card itself shows up in the graph without another planning call.
+Bound execution graphs link cards when their node runs. Older snapshots retain the
+domain-based link logic below so their saved history can still be displayed.
 """
+import hashlib
+import json
+
+from . import task_graph
 from .nova_tools import ToolContext
 
 WAITING, DONE, CANCELLED, FAILED = "waiting_user", "done", "cancelled", "failed"
@@ -54,15 +56,27 @@ async def card_states(context: ToolContext) -> dict[str, dict]:
             raise
         transfers = []
     for record in runtime._transfer_records(transfers):
-        states[record["id"]] = {"type": record["type"], "state": _record_state(record)}
+        states[record["id"]] = _card_state(record)
     for records in (runtime._collection_records, runtime._card_records, runtime._subscription_records,
                     runtime._calendar_records, runtime._shop_records, runtime._payment_request_records,
                     runtime._wealth_records):
         for record in await records(context):
-            states[record["id"]] = {"type": record["type"], "state": _record_state(record)}
+            states[record["id"]] = _card_state(record)
     states.update(await _scheduled_states(context))
     states.update(await _bill_states(context))
     return states
+
+
+def _card_state(record: dict) -> dict:
+    # The digest lets an edit that keeps the card's state (such as switching to AA) count as a change.
+    digest = hashlib.sha256(json.dumps(record, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()[:16]
+    return {"type": record["type"], "state": _record_state(record), "digest": digest}
+
+
+def public_states(states: dict[str, dict]) -> dict[str, dict]:
+    """Card states without internal change digests, for model context and responses."""
+    return {card_id: {key: value for key, value in state.items() if key != "digest"}
+            for card_id, state in states.items()}
 
 
 async def _scheduled_states(context: ToolContext) -> dict[str, dict]:
@@ -134,6 +148,34 @@ def link(graph: dict, before: set[str], after: dict[str, dict]) -> dict:
 
 def derive(graph: dict, states: dict[str, dict]) -> dict:
     """Node and graph status from live card state; the stored plan itself is unchanged."""
+    if graph.get('execution_mode') == 'bound':
+        nodes = [{**node} for node in graph['nodes']]
+        if graph.get('outcome') == 'failed' and all(node['status'] == 'planned' for node in nodes):
+            return {**graph, 'nodes': nodes, 'state': 'failed'}
+        for node in nodes:
+            if not node.get('task_ids') or (node['kind'] != 'await_user' and
+                    not (node['kind'] == 'prepare' and node['status'] == WAITING)):
+                continue
+            card_states = [states.get(card_id, {}).get('state', CANCELLED) for card_id in node['task_ids']]
+            node['status'] = (FAILED if FAILED in card_states else CANCELLED if CANCELLED in card_states else
+                              DONE if all(state == DONE for state in card_states) else WAITING)
+        if all(node['status'] == 'planned' for node in nodes):
+            return {**graph, 'nodes': nodes, 'state': 'planned'}
+        by_id = {node['id']: node for node in nodes}
+        for node in nodes:
+            if node['status'] == 'planned':
+                deps = [by_id[dependency] for dependency in node['depends_on']]
+                if any(dep['kind'] == 'await_user' and dep['status'] in {CANCELLED, 'skipped'}
+                       for dep in deps):
+                    node['status'] = 'skipped'
+                elif any(not task_graph.dependency_satisfied(dep) for dep in deps):
+                    node['status'] = 'blocked'
+        values = {node['status'] for node in nodes}
+        state = ('failed' if FAILED in values else
+                 'partially_cancelled' if CANCELLED in values or 'skipped' in values else
+                 WAITING if WAITING in values else
+                 'completed' if values == {DONE} else 'incomplete')
+        return {**graph, 'nodes': nodes, 'state': state}
     if graph.get("outcome") == "planned":
         return {**graph, "state": "planned"}
     turn_ok = graph.get("outcome") != "failed"

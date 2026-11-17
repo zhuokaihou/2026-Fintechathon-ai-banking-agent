@@ -10,7 +10,7 @@ from fastapi import FastAPI
 from sqlalchemy import func, select
 
 from tests.integration.test_task_transfer_flow import db, InProcessBankApi
-from backend.app.models import ContactORM, TransferTaskORM, UserORM, AccountORM, TransactionORM
+from backend.app.models import ContactORM, TransferTaskORM, TransferOperationORM, UserORM, AccountORM, TransactionORM
 from backend.app.models.nova_conversation import NovaConversationORM
 from backend.app.models.nova_task import NovaSessionORM
 from backend.app.services.ai.nlu import (
@@ -28,7 +28,7 @@ from backend.app.services.bank import bill_service
 from backend.app.services.bank.transaction_display import transfer_counterparty_names, display_counterparty
 from backend.app.schemas.bills import BillQuery
 from backend.app.services.ai.transfer_manager import (
-    ManagerError, _split, process_message, wants_transfer,
+    ManagerError, _bank_request_id, _split, process_message, wants_transfer,
     change_task_form, cancel_chat_task,
 )
 from backend.app.services.bank.transfer_cards import transfer_card_number
@@ -52,8 +52,6 @@ class TransferToolModel:
     async def generate_structured(self, **kwargs):
         from types import SimpleNamespace
         schema = kwargs["schema"]
-        if schema is nova_runtime.DependencyDecision:
-            return SimpleNamespace(data=schema(depends_on_prior_task=True, reason="transfer task"))
         if schema is nova_runtime.ToolSelection:
             current = json.loads(kwargs["messages"][1]["content"])["message"]
             names = ["manage_transfer_task"]
@@ -76,9 +74,7 @@ class TransferToolModel:
             if "手机号" in content:
                 arguments["recipient_phone_ref"] = 1
         elif content == "[手机号已隐藏]":
-            active = next(json.loads(item["content"].split("当前可信任务状态：", 1)[1])
-                          for item in kwargs["messages"]
-                          if item["content"].startswith("当前可信任务状态："))
+            active = json.loads(kwargs["messages"][1]["content"])["system_status"]
             task_id = active["unfinished_execute_tasks"][0]["id"]
             arguments = {"action": "update", "chat_task_id": task_id,
                          "recipient_phone_ref": 1}
@@ -126,6 +122,35 @@ async def test_new_recipient_requires_name_and_full_number_before_plan(db):
     assert second["transfer_tasks"][0]["task"]["operation"]["amount_fen"] == 10000
     assert second["transfer_tasks"][0]["task"]["phase"] == "WAITING_CONFIRMATION"
     assert (await db.get(AccountORM, "A1")).balance == 5000
+
+
+@pytest.mark.asyncio
+async def test_unknown_contact_still_creates_fillable_transfer_draft(db):
+    result = await send(db, '给周八转钱', structured_tasks=[(
+        TransferTaskExtraction(intent='transfer', task_action='create', recipient='周八'),
+        {'intent': 'transfer', 'recipient': '周八'},
+    )])
+    task = result['transfer_tasks'][0]
+    assert task['status'] == 'COLLECTING'
+    assert task['recipient'] == '周八'
+    assert {'转账金额', '完整手机号或完整银行卡号'} <= set(task['missing_fields'])
+    assert task['transfer_task_id'] is None
+    assert await db.scalar(select(func.count()).select_from(TransferTaskORM)) == 0
+
+
+@pytest.mark.asyncio
+async def test_long_graph_request_id_creates_one_transfer_operation(db):
+    first = await send(db, '给李四转100元', request_id='a' * 64)
+    second = await send(db, '13900000002', first, request_id='b' * 64)
+    operation = await db.scalar(select(TransferOperationORM))
+    assert operation is not None and len(operation.operation_id) <= 64
+    assert second['transfer_tasks'][0]['transfer_task_id'] == operation.task_id
+    replay = await send(db, '13900000002', first, request_id='b' * 64)
+    assert replay['session_version'] == second['session_version']
+    assert await db.scalar(select(func.count()).select_from(TransferOperationORM)) == 1
+    assert len({_bank_request_id(prefix, 'x' * 64) for prefix in ('NOVA-FORM-', 'NOVA-CANCEL-')}) == 2
+    assert all(len(_bank_request_id(prefix, 'x' * 64)) <= 64
+               for prefix in ('NOVA-FORM-', 'NOVA-CANCEL-'))
 
 
 @pytest.mark.asyncio

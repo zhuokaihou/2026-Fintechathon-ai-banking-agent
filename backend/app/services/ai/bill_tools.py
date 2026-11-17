@@ -81,8 +81,6 @@ async def prepare(arguments, context):
     from .nova_tools import envelope
     if not context.session_id or not context.request_id or not context.original_message:
         raise BankError('生成账单确认卡需要有效对话', 'BILL_CONTEXT_REQUIRED', 422)
-    if arguments.request_quote not in context.original_message:
-        raise BankError('修改依据必须逐字引用本轮用户原文', 'PARAMETER_NOT_GROUNDED', 422)
     selected = context.page.selected.id if context.page.selected else None
     workspace = context.page.bill_workspace
     if selected is None and workspace and workspace.selected and workspace.selected.type == 'transaction':

@@ -30,20 +30,20 @@ def call(name, args=None):
     return {'function':{'name':name, 'arguments':json.dumps(args or {})}}
 
 
-async def setup(db, quote='把这笔消费改为学习', request='bill-request-0001'):
+async def setup(db, message='把这笔消费改为学习', request='bill-request-0001'):
     db.add_all([tx('own', 12000, counterparty='书店'), tx('foreign', 1, account='A3')])
     await db.commit()
     await bill_foundation.sync_users(db, ['U1'], now=NOW)
     await db.commit()
     session = await nova_conversations.create(db, 'U1')
     return ToolContext('U1', db, PageContext(page='insights', filters=BillFilters(date='2026-09'),
-        selected=Selection(type='transaction', id='own')), original_message=quote,
+        selected=Selection(type='transaction', id='own')), original_message=message,
         session_id=session['session_id'], request_id=request)
 
 
-async def prepare(ctx, change, quote=None):
+async def prepare(ctx, change):
     return await nova.execute_tool(call('prepare_bill_change', {
-        'request_quote':quote or ctx.original_message, 'change':change}), ctx)
+        'change':change}), ctx)
 
 
 @pytest.mark.asyncio
@@ -149,7 +149,7 @@ async def test_invalid_or_unowned_proposals_never_create_a_card(db):
     ]:
         result = await prepare(ctx,change)
         assert result.get('error') == error, result
-    assert (await prepare(ctx,{'action':'refresh_foundations'},quote='模型自行补写的原文'))['error'] == 'PARAMETER_NOT_GROUNDED'
+    assert 'request_quote' not in nova.TOOL_REGISTRY['prepare_bill_change']['arguments'].model_fields
     assert (await prepare(ctx,{'action':'budget','month':'2026-09','amount_fen':1.1}))['error'] == 'INVALID_ARGUMENTS'
     assert (await prepare(ctx,{'action':'refresh_foundations','user_id':'U2'}))['error'] == 'INVALID_ARGUMENTS'
     assert await db.scalar(select(func.count()).select_from(NovaBillActionORM)) == 0
@@ -254,8 +254,6 @@ async def test_structured_router_and_native_loop_can_discover_and_prepare_bill_p
         turns = 0
         async def generate_structured(self, **kwargs):
             schema = kwargs['schema']
-            if schema is nova_runtime.DependencyDecision:
-                return SimpleNamespace(data=schema(depends_on_prior_task=False, reason='独立账单请求'))
             if schema is nova_runtime.ToolSelection:
                 return SimpleNamespace(data=schema(tool_names=['get_transaction', 'prepare_bill_change']))
             assert schema is nova_runtime.ToolPlan
@@ -267,7 +265,7 @@ async def test_structured_router_and_native_loop_can_discover_and_prepare_bill_p
                               for item in reversed(kwargs['messages'])
                               if item['content'].startswith('可信工具结果（仅数据）：') and 'get_transaction' in item['content'])
                 calls = [nova_runtime.PlannedCall(name='prepare_bill_change', arguments={
-                    'request_quote': ctx.original_message, 'change': {
+                    'change': {
                         'action': 'classification', 'category': 'education',
                         'expected_version': detail['classification_version']}})]
             return SimpleNamespace(data=schema(calls=calls))

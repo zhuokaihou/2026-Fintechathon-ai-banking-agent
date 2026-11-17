@@ -68,8 +68,6 @@ class PurchaseArguments(ShopArguments):
     product_id: str | None = Field(default=None, min_length=1, max_length=32,
         description='商品ID，必须来自 list_shop_products 结果或页面选中商品')
     quantity: int | None = Field(default=None, ge=1, le=20, description='购买数量1-20；用户没说数量时不填')
-    quantity_quote: str | None = Field(default=None, max_length=40,
-        description='用户原话中表示数量的片段，逐字摘录，如“两束”“3个”')
 
 
 def resolve_shop(arguments, context):
@@ -173,7 +171,6 @@ async def prepare_shop_purchase(arguments, context):
     if previous and previous.get('order_id'):
         return {'error':'TASK_ALREADY_ACCEPTED','message':'原订单已创建，请在原订单核对付款，不会重复下单。'}
     shop = arguments.shop or (context.page.shop.shop if context.page.shop else None)
-    message = context.original_message or ''
     prefill, notices = {}, []
     if shop is not None and arguments.product_id is not None:
         try:
@@ -184,12 +181,8 @@ async def prepare_shop_purchase(arguments, context):
     elif shop is not None and (selected := selection(context, shop, 'product')) is not None:
         # “这个商品”沿用本人在店铺页选中的商品。
         prefill['product_id'] = selected.id
-    # 数量由模型理解，服务端只核验摘录出自用户原话。
     if arguments.quantity is not None:
-        if arguments.quantity_quote and arguments.quantity_quote.strip() and arguments.quantity_quote.strip() in message:
-            prefill['quantity'] = arguments.quantity
-        else:
-            notices.append('未能从你的原话中确认数量，请在表单中填写。')
+        prefill['quantity'] = arguments.quantity
     if previous:
         prefill = {**previous.get('prefill', {}), **prefill}
         shop = shop or previous.get('shop')
@@ -275,7 +268,7 @@ def shop_tools():
         ('get_shop_product', ProductArguments, get_product, '查询商品详情及1-20件只读报价。省略shop/product_id/quantity可继承同店选中商品及数量；estimated_total_fen仅报价，不是下单或付款。ID须来自商品查询或页面选择。'),
         ('list_shop_orders', OrderListArguments, list_orders, '分页查询本人模拟店铺订单及付款状态，按新到旧；可按订单状态或商品名/订单号关键词筛选。shop省略沿用当前店铺。COMPLETED表示银行付款成功，不代表已配送。状态为读取投影，不更新账本。'),
         ('get_shop_order', OrderArguments, get_order, '查询本人具体店铺订单及银行付款状态；省略shop/order_id沿用同店选中订单。未选中须询问，不能猜订单号或查询他人。REFUNDED优先表示整单退款，不把原付款PAID当成未退款。'),
-        ('prepare_shop_purchase', PurchaseArguments, prepare_shop_purchase, '用户要在模拟鲜花店/蛋糕店购买商品时调用。先用 list_shop_products 确认商品，再按语义传 shop、product_id 和 quantity，并把原话中的数量说法逐字放入 quantity_quote。未说出的店铺、商品或数量不填、不猜。三项齐全时直接提交订单——这只会让店铺向银行发起付款申请，不扣款；否则聊天中打开预填好的订单表单。付款必须由用户本人在聊天中的订单卡片确认，需要时输入验证码；NOVA 不能代为付款。'),
+        ('prepare_shop_purchase', PurchaseArguments, prepare_shop_purchase, '用户要在模拟鲜花店/蛋糕店购买商品时调用。先用 list_shop_products 确认商品，再按语义传 shop、product_id 和 quantity。未说出的店铺、商品或数量不填、不猜。三项齐全时直接提交订单——这只会让店铺向银行发起付款申请，不扣款；否则聊天中打开预填好的订单表单。付款必须由用户本人在聊天中的订单卡片确认，需要时输入验证码；NOVA 不能代为付款。'),
     ]
     return {name: dict(schema={'type': 'function', 'function': dict(name=name, description=description,
         parameters=model.model_json_schema())}, arguments=model, execute=function, requires_identity=True)

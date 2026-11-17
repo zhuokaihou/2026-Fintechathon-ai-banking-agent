@@ -56,26 +56,11 @@ def public(row, data=None):
                       'request_id':s['request_id']} for s in data['steps']]}
 
 
-def ordered(plan, message):
-    """Stable topological order. Executable text MUST be a real original span."""
+def ordered(plan):
+    """Stable topological order of the model's structured goals."""
     from .nova import GoalPlanArguments
     plan = GoalPlanArguments.model_validate(plan).model_dump()
     goals = plan['goals']
-    used=[]
-    for goal in goals:
-        text = goal.get('source_text')
-        if not text or text not in message:
-            raise ValueError('无法把所有操作可靠对应到本轮原文，请分句说明每项操作；尚未启动队列。')
-        start=-1
-        while True:
-            start=message.find(text,start+1)
-            if start<0:raise ValueError('多个目标引用了重叠原文，请分别明确每项操作；尚未启动队列。')
-            end=start+len(text)
-            if all(end<=a or start>=b for a,b in used):break
-        used.append((start,end))
-        goal['_source_start']=start
-        goal['objective']=text[:200]
-    goals.sort(key=lambda g:g['_source_start'])
     output = []
     while goals:
         ready = next(g for g in goals if set(g['depends_on']) <= {x['goal_id'] for x in output})
@@ -122,7 +107,7 @@ async def start(context, plan, *, model=None):
         if data['status'] not in TERMINAL:
             return response(row, [], '当前对话已有未结束的办理队列，请先完成当前操作，或停止后续办理。')
     try:
-        steps = ordered(plan, context.original_message)
+        steps = ordered(plan)
     except ValueError as error:
         return {'reply':str(error), 'mode':'model', 'tool_calls':[], 'execution_blocked':True}
     queue_id = uuid4().hex
@@ -313,12 +298,13 @@ async def advance(context, *, model=None):
                             if card and card.user_id==context.user_id and card.data.get('command',{}).get('kind')=='positions':
                                 selection=ref['id'];break
                         if selection:break
-                ctx=replace(context, execution_step=True, original_message=step['source_text'],
+                ctx=replace(context, execution_step=True, original_message=data['original'],
                     request_id=step['request_id'],page=PageContext.model_validate(data['page']),
                     session_version=session.version if session else 0,
                     active_entry_type='wealth' if selection else None,active_entry_id=selection,
                     reference_results=refs,current_tool_results=previous)
-                result=await nova.chat(conversations.redact(step['source_text']),[],model=model,context=ctx)
+                result=await nova.chat(conversations.redact(step['objective']),
+                    [{'role':'user','content':conversations.redact(data['original'])}],model=model,context=ctx)
                 results.append(result)
                 step['reply']=result.get('reply','')
                 step['status']=bind(step,result)

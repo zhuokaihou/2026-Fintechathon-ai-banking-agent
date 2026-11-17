@@ -21,9 +21,9 @@ async def test_external_callback_requires_registered_owned_bank_fact_and_replays
     request={'context_id':'legacy-v1','request_id':uuid4().hex,'parent_task_id':'parent-rent',
         'external_dependencies':['rent_completed'],'raw_text':'投入可用现金的一半，半年后用，兼顾波动和增长',
         'parsed_intent':{'intent':'allocate','semantic':{'patches':[
-            {'field':'investment_budget','op':'set','quote':'投入可用现金的一半','budget':{'mode':'proportion','ratio':'0.5','base':'available_cash'}},
-            {'field':'horizon','op':'set','quote':'半年后用','horizon':{'unit':'months','count':6,'text':'半年后用'}},
-            {'field':'investment_goal','op':'set','quote':'兼顾波动和增长','goal':'balanced'}]}}}
+            {'field':'investment_budget','op':'set','budget':{'mode':'proportion','ratio':'0.5','base':'available_cash'}},
+            {'field':'horizon','op':'set','horizon':{'unit':'months','count':6,'text':'半年后用'}},
+            {'field':'investment_goal','op':'set','goal':'balanced'}]}}}
     created=(await client.post('/api/v1/wealth/subtasks',json=request)).json()
     assert created['waiting_reason']=='EXTERNAL_EVENT'
     task_id=created['child_task_id'];node=created['result']['nodes'][0]['node_id']

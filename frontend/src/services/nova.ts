@@ -48,6 +48,8 @@ export type NovaBillResult = {
 export type NovaTaskGraphNode = {
   id: string; goal: string; kind: 'query' | 'prepare' | 'await_user' | 'answer' | 'clarify';
   domains: string[]; domain_names: string[]; depends_on: string[]; done_when: string; level: number; task_ids?: string[];
+  /** 该节点在这一轮被新增、修改或状态有变化 */
+  changed?: boolean;
   status: 'planned' | 'done' | 'waiting_user' | 'cancelled' | 'failed' | 'skipped' | 'blocked' | 'not_started';
 };
 export type NovaTaskGraph = {
@@ -55,6 +57,8 @@ export type NovaTaskGraph = {
   nodes: NovaTaskGraphNode[]; complex: boolean; outcome: 'planned' | 'completed' | 'waiting_user' | 'failed';
   state: 'planned' | 'completed' | 'waiting_user' | 'failed' | 'cancelled' | 'partially_cancelled' | 'incomplete';
 };
+export type NovaTaskSpace = { version: number; request_id: string | null; graphs: NovaTaskGraph[] };
+export const getNovaTaskSpace=(sessionId:string)=>apiClient.get<NovaTaskSpace>(`/nova/conversations/${sessionId}/task-space`).then(r=>r.data);
 export const getNovaTaskGraphs=(sessionId:string)=>apiClient.get<NovaTaskGraph[]>(`/nova/conversations/${sessionId}/task-graphs`).then(r=>r.data);
 export const getNovaBillResults=(sessionId:string)=>apiClient.get<NovaBillResult[]>(`/nova/conversations/${sessionId}/bill-results`).then(r=>r.data);
 export type NovaPromptRequest = { id: string; text: string; context: NovaPageContext; userId: string };
@@ -118,7 +122,7 @@ export async function getNovaConversation(sessionId: string): Promise<NovaConver
   return apiClient.get<NovaConversationDetail>(`/bank/nova/conversations/${sessionId}`).then(response => response.data);
 }
 export type NovaReply = {
-  task_graph?: NovaTaskGraph | null;
+  task_graphs?: NovaTaskGraph[];
   bill_result_cards?: NovaBillResult[];
   execution_queue?: NovaExecutionQueue | null;
   grounding?: {
@@ -248,7 +252,7 @@ export async function askNova(message: string, signal: AbortSignal, pageContext:
 
 export type NovaStreamEvent =
   | { type: 'tool'; name: string }
-  | { type: 'plan'; graph: NovaTaskGraph }
+  | { type: 'plan'; graphs: NovaTaskGraph[] }
   | { type: 'status'; text: string }
   | { type: 'delta'; text: string }
   | { type: 'reset' };
@@ -303,7 +307,7 @@ export async function streamNova(message: string, signal: AbortSignal,
 export interface NovaWealthCommand {
  kind:'assets'|'positions'|'returns'|'detail'|'compare'|'assessment'|'recommend'|'planning'|'purchase'|'redeem'|'resume'|'abandon'|'clarify';
  products:{product_id:string;product_version:number;name:string}[];
- name_query?:string|null; name_query_quote?:string|null;
+ name_query?:string|null;
  category?:string|null; cash_field?:'reserve'|'invest'|'total'|null; cash_yuan?:string|null;
  amounts_yuan:(string|null)[]; redemption_input:'units'|'market_value'|'holding_ratio';
  auto_prepare?:boolean;

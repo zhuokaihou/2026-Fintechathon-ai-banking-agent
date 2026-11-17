@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 from .nlu import amount_fen, UnderstandingError
 from ...domain.time import utc_now
-from .semantic_bindings import canonical_text, quote_in_message, bind_field, canonical_field
+from .semantic_bindings import canonical_field
 
 _NUMBER = r'(?:\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百千万]+(?:点[零〇一二三四五六七八九]+)?)'
 
@@ -71,40 +71,27 @@ def explicit_numbers(message: str, unit: str = 'money') -> set[Decimal]:
     return values
 
 
-def require_value(value: str | None, message: str, *, unit: str = 'money', quote: str | None = None) -> None:
+def require_value(value: str | None, message: str, *, unit: str = 'money') -> None:
     if value is None:
         return
-    if quote is not None:
-        if not quote_in_message(quote,message):raise ValueError('PARAMETER_QUOTE_INVALID')
-        original,span=canonical_text(message),canonical_text(quote)
-        if all(_negated(original,m.start()) for m in re.finditer(re.escape(span),original)):
-            raise ValueError('PARAMETER_NOT_GROUNDED')
     try:
         number = Decimal(value)
-        if (not number.is_finite() or number < 0 or number not in explicit_numbers(quote or message, unit)
-                or number not in explicit_numbers(message,unit)):
+        if not number.is_finite() or number < 0 or number not in explicit_numbers(message, unit):
             raise ValueError('PARAMETER_NOT_GROUNDED')
     except InvalidOperation:
         raise ValueError('PARAMETER_NOT_GROUNDED') from None
 
 
 def require_cash_role(field: str | None, value: str | None, message: str, previous_field: str | None = None,
-                      *,quote: str | None=None) -> str | None:
-    """资产、留存与投资预算分别绑定；“我有两万”不能直接变成投资两万。"""
-    if value is None:return canonical_field(field)
-    if quote is not None:require_value(value,message,quote=quote)
-    spans=[quote] if quote else re.split(r'[，,；;。\n]',message)
-    resolved=set()
-    for span in spans:
-        if Decimal(value) not in explicit_numbers(span):continue
-        try:resolved.add(bind_field(field,span,previous=previous_field,semantic_evidence=quote is not None))
-        except ValueError:continue
-    if len(resolved)==1:return resolved.pop()
-    raise ValueError('CASH_ROLE_NOT_GROUNDED')
+                      ) -> str | None:
+    """Keep the model's structured cash role, inheriting a focused role when omitted."""
+    if value is not None:
+        require_value(value, message)
+    return canonical_field(field or previous_field)
 
 
 def validate_wealth_parameters(intent: object, message: str, context: dict | None = None) -> None:
-    """兼容理财对话入口；原文quote存在仍须校验其中实际数值。"""
+    """Validate numeric fields without model-supplied source excerpts."""
     for field in ('amount_fen', 'budget_fen', 'budget_min_fen', 'budget_max_fen', 'reserve_fen'):
         value = getattr(intent, field, None)
         if value is not None:
@@ -112,35 +99,21 @@ def validate_wealth_parameters(intent: object, message: str, context: dict | Non
     require_value(getattr(intent, 'units', None), message, unit='units')
     frame = getattr(intent, 'semantic', None)
     for patch in frame.patches if frame else []:
-        if patch.quote not in message:
-            raise ValueError('PARAMETER_QUOTE_INVALID')
         if patch.op != 'set':
             continue
         values = []
         if patch.field in {'declared_assets', 'reserve_requirement'}:
-            if patch.field == 'reserve_requirement' and patch.amount_fen == 0 and re.search(r'不用|无需|不需要|不额外|不留', patch.quote):
-                continue
             values = [patch.amount_fen]
         if patch.field == 'investment_budget':
             budget = patch.budget
             if budget.mode == 'fixed':
                 values = [budget.amount_fen]
                 previous = 'invest' if ((context or {}).get('last_question') or {}).get('field') == 'investment_budget' else None
-                require_cash_role('invest', str(Decimal(budget.amount_fen) / 100), message, previous,quote=patch.quote)
+                require_cash_role('invest', str(Decimal(budget.amount_fen) / 100), message, previous)
             elif budget.mode == 'range':
                 values = [budget.min_fen, budget.max_fen]
-            elif budget.mode == 'proportion':
-                ratios = {value / 100 for value in explicit_numbers(patch.quote, 'percent')}
-                if '一半' in patch.quote or '半数' in patch.quote:
-                    ratios.add(Decimal('.5'))
-                if re.search(r'全部|所有|全投', patch.quote):
-                    ratios.add(Decimal(1))
-                for match in re.finditer('(' + _NUMBER + r')成', patch.quote):
-                    ratios.add(quoted_number(match[1]) / 10)
-                if Decimal(budget.ratio) not in ratios:
-                    raise ValueError('PARAMETER_NOT_GROUNDED')
         for value in values:
-            require_value(str(Decimal(value) / 100), patch.quote)
+            require_value(str(Decimal(value) / 100), message)
 
 
 def validate_tool_parameters(name: str, values: dict, message: str | None, results: list[dict] | None = None) -> None:

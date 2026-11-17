@@ -15,9 +15,9 @@ from tests.integration.test_wealth_bank import store,http_store
 
 def plan(first='申购B017，100元',second='查看我的持仓',completion='settled'):
     return {'execution_mode':'sequential','goals':[
-        {'goal_id':'buy','objective':'模型说明','source_text':first,'depends_on':[],
+        {'goal_id':'buy','objective':first,'depends_on':[],
          'completion_condition':'成功','completion':completion},
-        {'goal_id':'read','objective':'持仓','source_text':second,'depends_on':['buy'],
+        {'goal_id':'read','objective':second,'depends_on':['buy'],
          'completion_condition':'查询完成','completion':'result'}]}
 
 
@@ -61,7 +61,8 @@ async def test_wealth_serial_only_advances_after_bank_completion_and_is_replay_s
         bank_plan=await db.get(WealthPlanORM,'plan-one');bank_plan.status='COMPLETED';await db.commit()
         result=await queue.advance(ctx)
         assert result['execution_queue']['status']=='completed' and execute.await_count==2
-        assert execute.await_args_list[1].kwargs['context'].original_message=='查看我的持仓'
+        assert execute.await_args_list[1].kwargs['context'].original_message=='申购B017，100元，然后查看我的持仓'
+        assert execute.await_args_list[1].args[0]=='查看我的持仓'
         await queue.advance(ctx);assert execute.await_count==2
         assert await db.scalar(select(func.count()).select_from(WealthOrderORM))==0
         assert await db.scalar(select(func.count()).select_from(WealthCashHoldORM))==0
@@ -117,7 +118,7 @@ async def test_cross_scenario_order_original_evidence_and_stop_delete_owner(stor
         row=await queue.load(ctx)
         assert '查看可用现金' not in row.payload_ciphertext
         with pytest.raises(chats.ConversationError):await queue.load(replace(ctx,user_id='U2'))
-        p['goals'][0]['source_text']='不存在的100000元转账'
+        p['goals'][0]['depends_on']=['missing']
         invalid=await queue.start(replace(ctx,request_id='request-other'),p)
         assert invalid['execution_blocked'] and execute.await_count==2
         await chats.remove(db,'U1',ctx.session_id)
@@ -159,9 +160,9 @@ async def test_settled_last_goal_allows_new_queue_without_manual_poll(store,monk
             return await fake_buy(kwargs['context']) if '申购' in message else read_reply()
         execute=AsyncMock(side_effect=run)
         monkeypatch.setattr(nova,'chat',execute)
-        first=[{'goal_id':'read','objective':'持仓','source_text':'查看我的持仓',
+        first=[{'goal_id':'read','objective':'查看我的持仓',
                 'depends_on':[],'completion_condition':'查询完成','completion':'result'},
-               {'goal_id':'buy','objective':'申购','source_text':'申购B017，100元',
+               {'goal_id':'buy','objective':'申购B017，100元',
                 'depends_on':['read'],'completion_condition':'成交','completion':'settled'}]
         result=await queue.start(ctx,{'execution_mode':'sequential','goals':first})
         assert result['execution_queue']['status']=='waiting'
@@ -170,8 +171,8 @@ async def test_settled_last_goal_allows_new_queue_without_manual_poll(store,monk
         await db.commit()
         next_ctx=replace(ctx,request_id='new-planning-request',original_message='查看我的持仓，然后查看可用现金')
         second={'execution_mode':'sequential','goals':[{'goal_id':'read','objective':'持仓',
-            'source_text':'查看我的持仓','depends_on':[],'completion_condition':'查询完成','completion':'result'},
-            {'goal_id':'cash','objective':'现金','source_text':'查看可用现金',
+            'depends_on':[],'completion_condition':'查询完成','completion':'result'},
+            {'goal_id':'cash','objective':'查看可用现金',
              'depends_on':['read'],'completion_condition':'查询完成','completion':'result'}]}
         result=await queue.start(next_ctx,second)
         assert result['execution_queue']['status']=='completed'
@@ -242,15 +243,15 @@ async def test_parallel_advance_claim_runs_one_step_once(store,monkeypatch):
         assert result['execution_queue']['status']=='waiting' and execute.await_count==1
 
 
-def test_duplicate_or_overlapping_original_spans_cannot_schedule_two_payments():
-    p=plan();p['goals'][1]['source_text']=p['goals'][0]['source_text']
-    with pytest.raises(ValueError):queue.ordered(p,'申购B017，100元，然后查看我的持仓')
+def test_duplicate_goal_ids_cannot_schedule_two_payments():
+    p=plan();p['goals'][1]['goal_id']=p['goals'][0]['goal_id']
+    with pytest.raises(ValueError):queue.ordered(p)
 
 
 def test_dependency_order_can_precede_original_clause_order_without_reorder_input():
     p=plan('转账100元','赎回100元','settled')
     p['goals'][0]['depends_on']=['read'];p['goals'][1]['depends_on']=[]
-    assert [g['source_text'] for g in queue.ordered(p,'转账100元，需要先赎回100元')]==['赎回100元','转账100元']
+    assert [g['objective'] for g in queue.ordered(p)]==['赎回100元','转账100元']
 
 
 @pytest.mark.asyncio
@@ -305,7 +306,7 @@ async def test_serial_name_normalization_and_clarification_can_be_filled_without
             assets=AsyncMock(return_value={'context_id':'test'}),call=AsyncMock(return_value=[
                 {'product_id':'B017','version':1,'name':'模拟远山·现金快取01'}])))
         result=await agent.manage(agent.WealthPlanningArguments(
-            kind='purchase',product_queries=['模拟远山现金快取01'],amounts_yuan=['100'],amount_quotes=['100元']),
+            kind='purchase',product_queries=['模拟远山现金快取01'],amounts_yuan=['100']),
             replace(ctx,execution_step=True))
         assert not result.get('error'),result
         card=result['wealth_cards'][0]
@@ -314,7 +315,7 @@ async def test_serial_name_normalization_and_clarification_can_be_filled_without
         row.data={**row.data,'command':{**row.data['command'],'kind':'clarify','products':[]},
                   'view_context':{'visible_products':[],'selected_products':[],'completed_stages':[]}};await db.commit()
         result=await agent.manage(agent.WealthPlanningArguments(kind='purchase',
-            product_queries=['B017'],amounts_yuan=['100'],amount_quotes=['100元']),replace(ctx,original_message='产品是B017，100元',
+            product_queries=['B017'],amounts_yuan=['100']),replace(ctx,original_message='产品是B017，100元',
             request_id='clarification-request',serial_focus_only=True,
             active_entry_type='wealth',active_entry_id=card['task_id']))
         assert len(result['wealth_cards'])==1 and result['wealth_cards'][0]['task_id']==card['task_id']

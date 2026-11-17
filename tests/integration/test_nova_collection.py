@@ -43,6 +43,20 @@ async def test_single_collection_tool_creates_saved_and_unknown_payers(db):
 
 
 @pytest.mark.asyncio
+async def test_collection_tool_creates_draft_before_payer_is_known(db):
+    conversation = await bank_conversations.create(db, "U1")
+    context = ToolContext(user_id="U1", db=db, page=PageContext(),
+                          original_message="向联系人发起收款", request_id=uuid4().hex,
+                          session_id=conversation["session_id"])
+    result = await nova_service.execute_tool({"function": {
+        "name": "manage_collection_request", "arguments": '{"action":"create"}'}}, context)
+    assert "error" not in result, result
+    card = result["collection_cards"][0]
+    assert card["status"] == "DRAFT"
+    assert card["requested_names"] == [] and card["amount_fen"] is None
+
+
+@pytest.mark.asyncio
 async def test_single_collection_tool_drops_invalid_receive_account_only(db):
     await add_contact(db, "C2", "李四", "13900000002")
     conversation = await bank_conversations.create(db, "U1")
@@ -102,14 +116,10 @@ class ScriptedModel:
         schema = kwargs["schema"]
         payload = json.loads(kwargs["messages"][1]["content"])
         message = payload["message"]
-        if schema is nova_runtime.DependencyDecision:
-            return SimpleNamespace(data=schema(depends_on_prior_task=True, reason="collection task"))
         if schema is nova_runtime.ToolSelection:
             return SimpleNamespace(data=schema(tool_names=["manage_collection_request"]))
         assert schema is nova_runtime.ToolPlan
-        active = next((json.loads(item["content"].split("当前可信任务状态：", 1)[1])
-                       for item in kwargs["messages"]
-                       if item["content"].startswith("当前可信任务状态：")), {})
+        active = payload["system_status"]
         cards = [item for item in active.get("unfinished_execute_tasks", [])
                  if item.get("type") == "collection"]
         interpreter_payload = {"message": message,

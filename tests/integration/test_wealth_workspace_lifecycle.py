@@ -31,7 +31,7 @@ async def test_window_natural_edit_close_expiry_and_financial_isolation(store,ht
     async def parsed(text,context):
         amount=100000 if text=='我要投资1000元' else 200000
         return Intent(intent='allocate',semantic=SemanticFrame.model_validate({'patches':[
-            {'field':'investment_budget','op':'set','quote':text,'budget':{'mode':'fixed','amount_fen':amount}}]})),{'live':False,'provider':'deterministic-semantic-fixture'}
+            {'field':'investment_budget','op':'set','budget':{'mode':'fixed','amount_fen':amount}}]})),{'live':False,'provider':'deterministic-semantic-fixture'}
     monkeypatch.setattr(wealth_dialogue,'understand',parsed)
     async with store() as db:await assess(db);before=await facts(db)
     session=(await client.post('/api/v1/wealth/sessions',json={})).json()
@@ -167,7 +167,7 @@ async def test_amount_only_assessment_resume_and_repeatable_selection(store,http
     client,_,_=http_store
     monkeypatch.setenv('LLM_MODE','model')
     async def parsed(text,context):
-        frame={} if text=='继续' else {'patches':[{'field':'investment_budget','op':'set','quote':text,
+        frame={} if text=='继续' else {'patches':[{'field':'investment_budget','op':'set',
             'budget':{'mode':'fixed','amount_fen':100000}}]}
         return Intent(intent='allocate',semantic=SemanticFrame.model_validate(frame)),{'live':False,'provider':'deterministic-semantic-fixture'}
     monkeypatch.setattr(wealth_dialogue,'understand',parsed)
@@ -189,7 +189,7 @@ async def test_amount_only_assessment_resume_and_repeatable_selection(store,http
     await client.post('/api/v1/wealth/sessions/'+fresh['session_id']+'/close',json={})
     integrated=await client.post('/api/v1/wealth/subtasks',json={'context_id':'legacy-v1',
         'request_id':uuid4().hex,'raw_text':'安排1000元投资','parsed_intent':{'intent':'allocate','semantic':{'patches':[
-            {'field':'investment_budget','op':'set','quote':'1000元','budget':{'mode':'fixed','amount_fen':100000}}]}}})
+            {'field':'investment_budget','op':'set','budget':{'mode':'fixed','amount_fen':100000}}]}}})
     assert integrated.status_code==200,integrated.text
     assert integrated.json()['cards']['kind']=='plan'
     assert sum(i['command']['amount_fen'] for i in integrated.json()['cards']['plan']['items'])==100000

@@ -60,7 +60,6 @@ class Patch(StrictSemantic):
                    'spending_purpose', 'investment_goal', 'liquidity_requirement',
                    'preferences', 'excluded_categories', 'advice_only']
     op: Literal['set', 'clear', 'mark_unknown', 'skip']
-    quote: str = Field(min_length=1, max_length=500)
     # Structured alternatives avoid free-form model dictionaries in executable fields.
     budget: Budget | None = None
     horizon: Horizon | None = None
@@ -141,16 +140,15 @@ def horizon_days(horizon: dict, business_date: str) -> int | None:
 
 def apply_frame(state: dict | None, frame: SemanticFrame, *, message: str, message_id: str,
                 session_id: str, bank_facts: dict, account: dict | None) -> dict:
-    """Quotes bind changes to this turn; past facts are not model-authored input."""
+    """Apply structured changes from this turn without retaining source excerpts."""
     state = dict(state or {'schema_version':'wealth-requirements-v1', 'version':0, 'fields':{}})
-    fields = dict(state['fields'])
+    fields = {key: {name: value for name, value in item.items() if name != 'quote'}
+              for key, item in state['fields'].items()}
     previous_budget = fields.get('investment_budget', {}).get('resolved_fen')
     changes = []
     for patch in frame.patches:
-        if patch.quote not in message:
-            raise ValueError('语义字段缺少本轮原文证据')
         item = {'state': {'set':'explicit', 'clear':'unmentioned', 'mark_unknown':'unknown', 'skip':'skipped'}[patch.op],
-                'quote':patch.quote, 'message_id':message_id, 'source_turn':message_id}
+                'message_id':message_id, 'source_turn':message_id}
         if patch.op == 'set':
             if patch.field == 'investment_budget':
                 item['value'] = patch.budget.model_dump()

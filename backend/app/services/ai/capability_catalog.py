@@ -118,6 +118,7 @@ _CAPABILITIES = (
     {
         "domain": "wealth", "name": "理财",
         "queries": [
+            {"tool": "discuss_wealth_planning", "description": "解释理财规划知识；现有投资功能无法承接时介绍规划并邀请进入"},
             {"tool": "manage_wealth_positions", "description": "本人持仓查询与调整"},
             {"tool": "show_wealth_returns", "description": "本人整体理财收益"},
         ],

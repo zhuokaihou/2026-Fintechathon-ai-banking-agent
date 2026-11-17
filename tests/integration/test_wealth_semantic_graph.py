@@ -24,9 +24,9 @@ async def test_ambiguity_assessment_resume_research_plan_and_advice_only(store,h
     assert any(n['kind']=='REQUIRE_INPUT' and n['status']=='WAITING' for n in confused['result']['nodes'])
     text='先研究再配置，投入一万，六个月不用，兼顾两者'
     frame={'intents':[{'action':'research','relation':'sequential'},{'action':'plan','relation':'sequential'}],
-        'patches':[{'field':'investment_budget','op':'set','quote':'投入一万','budget':{'mode':'fixed','amount_fen':1000000}},
-            {'field':'horizon','op':'set','quote':'六个月不用','horizon':{'unit':'months','count':6,'text':'六个月不用'}},
-            {'field':'investment_goal','op':'set','quote':'兼顾两者','goal':'balanced'}]}
+        'patches':[{'field':'investment_budget','op':'set','budget':{'mode':'fixed','amount_fen':1000000}},
+            {'field':'horizon','op':'set','horizon':{'unit':'months','count':6,'text':'六个月不用'}},
+            {'field':'investment_goal','op':'set','goal':'balanced'}]}
     waiting=await send(text,frame)
     assert waiting['waiting_reason']=='ASSESSMENT_REQUIRED',waiting
     assert any(n['kind']=='ASSESS' and n['status']=='WAITING' for n in waiting['result']['nodes'])
@@ -42,7 +42,7 @@ async def test_ambiguity_assessment_resume_research_plan_and_advice_only(store,h
     assert adopted.status_code==200,adopted.text
     # Trusted page revision doesn't change chat version; next chat must read current plan version.
     updated=await send('预算换成八千，其余不改',{'patches':[
-        {'field':'investment_budget','op':'set','quote':'预算换成八千','budget':{'mode':'fixed','amount_fen':800000}}]})
+        {'field':'investment_budget','op':'set','budget':{'mode':'fixed','amount_fen':800000}}]})
     assert updated['cards']['kind']=='plan' and updated['cards']['plan']['version']==plan['version']+2,updated
     assert updated['child_task_id']==planned['child_task_id']
     assert {n['node_id'] for n in nodes}<={n['node_id'] for n in updated['result']['nodes']}
@@ -55,8 +55,8 @@ async def test_ambiguity_assessment_resume_research_plan_and_advice_only(store,h
     assert restored_task['result']['nodes']==updated['result']['nodes']
     assert next(p for p in restored_plans if p['plan_id']==plan['plan_id'])['version']==plan['version']+2
     advice=await send('金额还拿不准，先展示有条件选项别下单',{'patches':[
-        {'field':'investment_budget','op':'mark_unknown','quote':'金额还拿不准'},
-        {'field':'advice_only','op':'set','quote':'先展示有条件选项别下单','flag':True}]})
+        {'field':'investment_budget','op':'mark_unknown'},
+        {'field':'advice_only','op':'set','flag':True}]})
     assert advice['cards']['conditional'] is True,advice
     assert not any(n['kind'] in {'CONFIRM','VERIFY','SUBMIT'} for n in advice['result']['nodes'])
     async with store() as db:assert await db.scalar(select(func.count()).select_from(WealthOrderORM))==0

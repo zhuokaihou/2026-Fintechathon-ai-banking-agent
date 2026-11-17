@@ -56,14 +56,6 @@ def object_mentioned(quote: str, *, aliases=(), ordinal: int | None=None) -> boo
     return False
 
 
-def require_object_binding(quote: str, *, aliases=(), ordinal: int | None=None,
-                           other_aliases=()) -> None:
-    if not object_mentioned(quote,aliases=aliases,ordinal=ordinal):raise ValueError('REFERENCE_NOT_GROUNDED')
-    if ordinal is not None and set(ordinals(quote))!={ordinal}:raise ValueError('REFERENCE_AMBIGUOUS')
-    if any(object_mentioned(quote,aliases=[a]) for a in other_aliases if a not in aliases):
-        raise ValueError('REFERENCE_AMBIGUOUS')
-
-
 def resolve_object(reference: str | None, objects: list[dict], *, id_field='id',
                    name_fields=('name',), focused_id: str | None=None) -> dict:
     if reference is None or canonical_text(reference) in {'这个','这只','这张','这笔','它','当前这个','当前所选'}:
@@ -79,12 +71,6 @@ def resolve_object(reference: str | None, objects: list[dict], *, id_field='id',
                 for k in name_fields if k!=id_field)]
     if len(matches)!=1:raise ValueError('REFERENCE_AMBIGUOUS')
     return matches[0]
-
-
-@dataclass(frozen=True)
-class FieldSpec:
-    key: str
-    labels: tuple[str,...]
 
 
 @dataclass(frozen=True)
@@ -106,41 +92,8 @@ def card_frame(card: dict, *, focused_stage: str | None=None) -> TrustedFrame:
     return TrustedFrame(card['task_id'],card['version'],values,field)
 
 
-CASH_FIELDS=(FieldSpec('reserve',('保留现金金额','保留现金','保留','预留','留存','备用','留')),
-             FieldSpec('total',('总投资金额','总投资','总投入','总额','总资产','总资金','我有','现有','可支配')),
-             FieldSpec('invest',('本次投资金额','新增投资金额','本次投资','新增投资','投入','投资','预算','买入','申购','拨')))
-
 def canonical_field(field: str | None) -> str | None:
     return {'investment':'invest','cash_reserve':'reserve','total_investment':'total'}.get(field,field)
-
-
-def explicit_fields(text: str, specs=CASH_FIELDS) -> set[str]:
-    text=canonical_text(text)
-    occurrences=[]
-    for spec in specs:
-        for label in spec.labels:
-            for match in re.finditer(re.escape(canonical_text(label)),text):
-                if len(label)==1 and not re.match(r'[0-9零〇一二两三四五六七八九十百千万]',text[match.end():]):continue
-                occurrences.append((match.start(),match.end(),spec.key))
-    # Long field names own their substrings: 总投资金额 is not 新增投资.
-    return {key for a,b,key in occurrences if not any(c<=a and b<=d and d-c>b-a for c,d,_ in occurrences)}
-
-
-def bind_field(proposed: str | None, quote: str, *, previous: str | None=None,
-               specs=CASH_FIELDS, semantic_evidence=False) -> str:
-    proposed,previous=canonical_field(proposed),canonical_field(previous)
-    allowed={s.key for s in specs};fields=explicit_fields(quote,specs)
-    if proposed is not None and proposed not in allowed:raise ValueError('FIELD_UNKNOWN')
-    if fields:
-        if len(fields)!=1 or proposed is not None and proposed not in fields:raise ValueError('FIELD_AMBIGUOUS')
-        return next(iter(fields))
-    # Omitted role can only inherit from the explicitly focused server card.
-    if previous in allowed and proposed in (None,previous):return previous
-    # A structured semantic proposal may use unfamiliar wording, but must cite
-    # its original span. Numeric-only answers cannot invent an active field.
-    meaning=re.sub(r'[\d\W]+|人民币|万元|千元|元|块钱|块|帮我|请|金额|数值|改成|改为|改到|调到|调整|看看|这笔|这个|为|到','',quote)
-    if semantic_evidence and proposed in allowed and re.search(r'[\u4e00-\u9fff]{2,}',meaning):return proposed
-    raise ValueError('FIELD_AMBIGUOUS')
 
 
 REFERENCE_TOOLS={

@@ -74,7 +74,7 @@ def reset_data(data, stage, command=None):
     if stage=='match':
         view.update(selected_products=[],visible_products=[],amounts_yuan={})
         cmd.update(products=[],amounts_yuan=[])
-        if command is None:cmd.update(category=None,name_query=None,name_query_quote=None)
+        if command is None:cmd.update(category=None,name_query=None)
     elif command is not None:
         view['selected_products']=deepcopy(cmd.get('products',[]))
     elif stage=='candidates':

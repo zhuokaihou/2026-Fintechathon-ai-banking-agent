@@ -29,8 +29,10 @@ type Context={register:(item:RecordItem)=>()=>void;setWorkbench:(target:HTMLDivE
 const Context=createContext<Context|null>(null);
 export const useNovaPresentation=()=>{const value=useContext(Context);if(!value)throw new Error('Missing NOVA presentation provider');return value;};
 
-function LiveTask({item,onToggle,onComplete,onCancel,onFocus,onRecover,onResume}:{item:RecordItem;onToggle:()=>void;onComplete:()=>void;onCancel:()=>void;onFocus:()=>void;onRecover:()=>void;onResume:()=>void}){
+function LiveTask({item,onToggle,onComplete,onCancel,onFocus,onRecover,onResume,onDraftSpace}:{item:RecordItem;onToggle:()=>void;onComplete:()=>void;onCancel:()=>void;onFocus:()=>void;onRecover:()=>void;onResume:()=>void;onDraftSpace:()=>Promise<void>}){
  const collapsed=!!item.collapsed,finished=!!item.meta.finished||!!item.completed;
+ const [draftSync,setDraftSync]=useState<'saving'|'saved'|'failed'|null>(null);
+ const draftSyncSequence=useRef(0);
  let node=item.node;
  if(isValidElement(node)){
   const props=(node as ReactElement<Record<string,unknown>>).props;
@@ -39,10 +41,21 @@ function LiveTask({item,onToggle,onComplete,onCancel,onFocus,onRecover,onResume}
  // 人工接管后任务卡只留摘要；内容已带入对应页面的原表单，由本人在页面继续。
  const handedOff=item.handedOff||item.meta.released?.mode==='manual';
  if(item.ended||item.meta.released)return <section className="nova-task-summary" role="status"><strong>{item.meta.label}{handedOff?' · 已人工接管':''}</strong><p>{item.receipt??item.meta.released?.message??'任务已结束；已有银行记录保留。'}</p>{handedOff&&!item.meta.finished&&<button type="button" className="secondary" onClick={onResume}>前往表单继续办理</button>}</section>;
- return <section className="nova-task-surface" data-nova-task={item.meta.key} onFocusCapture={onFocus} onPointerDown={onFocus}>
+ return <section className="nova-task-surface" data-nova-task={item.meta.key} onFocusCapture={onFocus} onPointerDown={onFocus}
+  onChangeCapture={()=>{draftSyncSequence.current++;setDraftSync(null);}}
+  onKeyUpCapture={event=>{
+   const target=event.target;
+   if((event.key!==' '&&event.code!=='Space')||
+      !(target instanceof HTMLInputElement||target instanceof HTMLTextAreaElement))return;
+   const sequence=++draftSyncSequence.current;
+   setDraftSync('saving');
+   void onDraftSpace().then(()=>{if(sequence===draftSyncSequence.current)setDraftSync('saved');})
+    .catch(()=>{if(sequence===draftSyncSequence.current)setDraftSync('failed');});
+  }}>
   <header className="nova-task-header"><div><h3>{item.meta.label}</h3><small>{item.completed?'已完成':item.meta.summary??(finished?'已完成':'待本人办理')}</small></div><div className="nova-task-controls"><button type="button" className="secondary" aria-expanded={!collapsed} onClick={onToggle}>{collapsed?'展开':'折叠'}</button>{!finished&&<button type="button" disabled={item.uncertain||item.meta.ready===false} aria-label={`结束${item.meta.label}`} onClick={onCancel}>×</button>}</div></header>
   {item.uncertain&&<p role="alert">接管状态尚未核实，请先核对，暂不重复办理。<button onClick={onRecover}>核对接管状态</button></p>}
   <div hidden={collapsed}><TaskCompletionContext.Provider value={onComplete}><DraftContext.Provider value={item.draft}><Suspense fallback={<p>正在恢复任务表单…</p>}>{node}</Suspense></DraftContext.Provider></TaskCompletionContext.Provider></div>
+  {draftSync&&<small role="status">{draftSync==='saving'?'正在同步填写内容…':draftSync==='saved'?'填写内容已同步':'填写内容同步失败，请重试'}</small>}
  </section>;
 }
 
@@ -114,7 +127,27 @@ export function NovaPresentationProvider({children}:{children:ReactNode}){
   finally{lock.current=false;}
  };
  const handoff=async(session:string)=>{const item=latest(session);if(!item)return;await release(item,'manual');};
- const flush=async(session:string)=>{const item=candidate(session);if(item&&!item.meta.key.startsWith('wealth:'))await apiClient.post(`/nova/presentation/${session}/draft`,{key:item.meta.key,draft:item.draft});};
+ const draftWrites=useRef<Promise<void>>(Promise.resolve());
+ const saveDraft=async(key:string)=>{
+  const item=recordsRef.current.get(key);
+  if(!item||item.meta.finished||item.meta.released)return;
+  if(item.meta.key.startsWith('wealth:')){
+   await flushNovaWealthView(item.meta.key.slice(7));
+   return;
+  }
+  const draft={...item.draft};
+  const write=draftWrites.current.then(async()=>{
+   const {data}=await apiClient.post<{saved:boolean}>(`/nova/presentation/${item.meta.session}/draft`,{key,draft});
+   if(!data.saved)throw new Error('任务卡草稿未保存');
+  });
+  draftWrites.current=write.catch(()=>{});
+  await write;
+ };
+ const flush=async(session:string)=>{
+  await draftWrites.current;
+  const item=candidate(session);
+  if(item)await saveDraft(item.meta.key);
+ };
  const resume=(key:string)=>{const item=recordsRef.current.get(key);if(!item||!item.handedOff&&item.meta.released?.mode!=='manual')return;openManual(item,item.meta.released?.draft??item.draft,item.handoff??item.meta.released?.handoff);};
  useEffect(()=>{
   const owner=()=>{setRecords(new Map());clearManualPrefill();releaseRequests.current.clear();focused.current=null;setDialog(previous=>{previous?.resolve(false);return null;});};
@@ -141,7 +174,7 @@ export function NovaPresentationProvider({children}:{children:ReactNode}){
  },[records,fullscreen,workbench]);
  const value=useMemo(()=>({register,setWorkbench,confirm,handoff,flush,resume,canHandoff:(session:string)=>!!latest(session)}),[records,register,confirm,focusVersion]);
  return <Context.Provider value={value}>{children}
-  {[...records.values()].map(item=>createPortal(<LiveTask item={item} onToggle={()=>changeCard(item.meta.key)} onComplete={()=>changeCard(item.meta.key,true)} onRecover={()=>void release(item,item.uncertainMode??'manual')} onResume={()=>resume(item.meta.key)} onFocus={()=>{if(focused.current!==item.meta.key){focused.current=item.meta.key;setFocusVersion(v=>v+1);}}} onCancel={()=>void confirm('结束当前任务？','结束尚未提交的Agent任务及后续队列；已受理、已成交操作不会撤销。','确认结束').then(yes=>{if(yes)void release(item,'cancel');})}/>,item.host,item.meta.key))}
+  {[...records.values()].map(item=>createPortal(<LiveTask item={item} onToggle={()=>changeCard(item.meta.key)} onComplete={()=>changeCard(item.meta.key,true)} onRecover={()=>void release(item,item.uncertainMode??'manual')} onResume={()=>resume(item.meta.key)} onDraftSpace={()=>saveDraft(item.meta.key)} onFocus={()=>{if(focused.current!==item.meta.key){focused.current=item.meta.key;setFocusVersion(v=>v+1);}}} onCancel={()=>void confirm('结束当前任务？','结束尚未提交的Agent任务及后续队列；已受理、已成交操作不会撤销。','确认结束').then(yes=>{if(yes)void release(item,'cancel');})}/>,item.host,item.meta.key))}
   {dialog&&<Modal className="nova-confirm-overlay"><section role="dialog" aria-modal="true" aria-labelledby="nova-confirm-title" tabIndex={-1} ref={element=>element?.focus()} onKeyDown={event=>{if(event.key==='Escape'){dialog.resolve(false);setDialog(null);}if(event.key==='Tab'){const controls=event.currentTarget.querySelectorAll<HTMLButtonElement>('button');event.preventDefault();(document.activeElement===controls[0]&&!event.shiftKey?controls[1]:controls[0])?.focus();}}}><h3 id="nova-confirm-title">{dialog.title}</h3><p>{dialog.body}</p><footer><button type="button" className="secondary" onClick={()=>{dialog.resolve(false);setDialog(null);}}>取消</button><button type="button" onClick={()=>{dialog.resolve(true);setDialog(null);}}>{dialog.accept}</button></footer></section></Modal>}
   {notice&&<Modal className="nova-confirm-overlay"><section role="alertdialog"><h3>暂未完成</h3><p>{notice}</p><button onClick={()=>setNotice('')}>知道了</button></section></Modal>}
  </Context.Provider>;

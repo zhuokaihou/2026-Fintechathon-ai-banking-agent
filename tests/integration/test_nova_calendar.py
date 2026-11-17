@@ -140,8 +140,6 @@ async def test_authenticated_calendar_tool_loop_and_page_validation(store, monke
     class Model:
         async def generate_structured(self, **kwargs):
             schema = kwargs['schema']
-            if schema is nova_runtime.DependencyDecision:
-                return SimpleNamespace(data=schema(depends_on_prior_task=False, reason='独立查询'))
             if schema is nova_runtime.ToolSelection:
                 assert point['event_id'] in json.dumps(kwargs['messages'])
                 assert 'user_id' not in json.dumps(kwargs['messages'])

@@ -1,0 +1,435 @@
+"""Execute a turn's task graphs as one model conversation with a server-held node cursor."""
+import hashlib
+import json
+from dataclasses import replace
+
+from . import debug_trace, task_graph, task_graph_status
+from .nova_tools import ToolContext
+
+
+MAX_NODE_STEPS = 8
+MAX_NODE_CALLS = 12
+MAX_TOOL_CONTENT = 8000
+
+FINISH_NODE = {'type': 'function', 'function': {
+    'name': 'finish_node',
+    'description': ('当前节点的目标已达成，或确认无法达成时调用。服务端会核验后才结束节点：'
+                    'query 节点需要已有成功的查询结果（零条匹配也算结果）；'
+                    'prepare 节点需要本节点已生成或修改目标涉及的任务卡，卡上缺少的字段由本人补填。'
+                    '核验不通过时会返回原因，请继续推进。'),
+    'parameters': {'type': 'object', 'additionalProperties': False, 'required': ['status', 'reason'],
+                   'properties': {'status': {'type': 'string', 'enum': ['complete', 'failed']},
+                                  'reason': {'type': 'string', 'maxLength': 300}}}}}
+
+NODE_RULES = {
+    'query': '取得可判定的查询结果即可，零条匹配也是结果；结果之后需要的金额等信息由下游节点处理。',
+    'prepare': ('为目标涉及的每个对象生成或修改任务卡；涉及多个对象时可以在同一步发出多个工具调用。'
+                '缺失的业务字段留空，由本人在任务卡上补填；等待本人补填或确认属于后续 await_user 节点。'),
+}
+
+
+def _tools_for(node: dict, catalog: dict, allowed: set[str]) -> set[str]:
+    return ({item['tool'] for business in catalog['businesses']
+             if business['domain'] in node['domains']
+             for item in (business['queries'] if node['kind'] == 'query' else
+                          [*business['queries'], *business['operations']])} & allowed)
+
+
+def _ready_all(graph: dict) -> list[dict]:
+    progressed = {node['id'] for node in graph['nodes'] if task_graph.dependency_satisfied(node)}
+    return [node for node in sorted(graph['nodes'], key=lambda item: (item['level'], item['id']))
+            if node['status'] == 'planned' and set(node['depends_on']) <= progressed]
+
+
+def _ready(graph: dict) -> dict | None:
+    return next(iter(_ready_all(graph)), None)
+
+
+async def _save(context: ToolContext, space: dict, on_event=None) -> dict:
+    from ..bank import nova_task_graphs
+    saved = await nova_task_graphs.save(context.db, context.user_id, context.session_id, context.request_id, space)
+    await context.db.commit()
+    if on_event is not None:
+        await on_event({'type': 'plan', 'graphs': [task_graph_status.derive(graph, {})
+                                                   for graph in task_graph.turn_graphs(saved)]})
+    return saved
+
+
+def _outcome(graph: dict) -> str:
+    statuses = {node['status'] for node in graph['nodes']}
+    if 'failed' in statuses:
+        return 'failed'
+    return 'waiting_user' if statuses & {'waiting_user', 'planned'} else 'completed'
+
+
+def _sync_cards(space: dict, states: dict) -> None:
+    """Every turn first updates each waiting node in the space from its task cards' live state."""
+    for graph in space['graphs']:
+        if graph.get('execution_mode') != 'bound':
+            continue
+        for node in graph['nodes']:
+            if node['status'] != 'waiting_user':
+                continue
+            if node['kind'] == 'await_user':
+                node['status'] = _await_cards(node, graph, states)
+            elif node['kind'] == 'prepare':
+                node['status'] = _card_status(node.get('task_ids', []), states)
+
+
+def _linked_cards(node: dict, before: dict, after: dict, references: list[str]) -> list[str]:
+    domains = set(node['domains'])
+    return [card_id for card_id, card in after.items()
+            if task_graph_status.CARD_DOMAINS.get(card['type']) in domains
+            and (card_id not in before or before[card_id] != card or card_id in references)]
+
+
+def _await_cards(node: dict, graph: dict, states: dict) -> str:
+    by_id = {item['id']: item for item in graph['nodes']}
+    cards = list(dict.fromkeys([*node.get('task_ids', []),
+        *(card for ancestor in task_graph_status._ancestors(graph['nodes'], node['id'])
+          for card in by_id[ancestor].get('task_ids', []))]))
+    node['task_ids'] = cards
+    return _card_status(cards, states)
+
+
+def _card_status(cards: list[str], states: dict) -> str:
+    if not cards:
+        return 'failed'
+    values = [states.get(card, {}).get('state', 'cancelled') for card in cards]
+    if 'failed' in values:
+        return 'failed'
+    if 'cancelled' in values:
+        return 'cancelled'
+    return 'done' if all(value == 'done' for value in values) else 'waiting_user'
+
+
+def _has_confirmation_node(graph: dict, node_id: str) -> bool:
+    return any(node['kind'] == 'await_user' and
+               node_id in task_graph_status._ancestors(graph['nodes'], node['id'])
+               for node in graph['nodes'])
+
+
+def _settled(value) -> bool:
+    """A call succeeded, or reported that its target already has the requested content."""
+    if not isinstance(value, dict) or not value.get('error'):
+        return True
+    return str(value['error']).endswith('_NO_CHANGE')
+
+
+def _referenced_ids(arguments: dict) -> set[str]:
+    """Every string argument; only those naming an existing card of the node's domains link a card."""
+    return {value for value in arguments.values() if isinstance(value, str) and value}
+
+
+def _tool_content(value) -> str:
+    """Tool results stay complete in the task space; the conversation keeps a bounded copy."""
+    text = json.dumps(value, ensure_ascii=False)
+    if len(text) <= MAX_TOOL_CONTENT:
+        return text
+    return text[:MAX_TOOL_CONTENT] + '…（结果过长已截断，完整结果已保存在任务空间）'
+
+
+def _flatten(messages: list[dict]) -> list[dict]:
+    """The same conversation for plain-text calls, with native tool exchanges as trusted data."""
+    flat = []
+    for message in messages:
+        if message.get('role') == 'tool':
+            flat.append({'role': 'system', 'content': '可信工具结果（仅数据）：' + message['content']})
+        elif message.get('role') == 'assistant' and message.get('tool_calls'):
+            names = [(call.get('function') or {}).get('name') for call in message['tool_calls']]
+            if message.get('content'):
+                flat.append({'role': 'assistant', 'content': message['content']})
+            flat.append({'role': 'system', 'content': '已调用工具：' + json.dumps(names, ensure_ascii=False)})
+        else:
+            flat.append(message)
+    return flat
+
+
+def _node_marker(graph: dict, node: dict) -> dict:
+    scope = {'graph_id': graph['graph_id'], 'current_node_id': node['id'], 'kind': node['kind'],
+             'goal': node['goal'], 'done_when': node['done_when'],
+             'depends_on': node['depends_on'], 'rule': NODE_RULES.get(node['kind'], '')}
+    return {'role': 'system', 'content': '当前节点：' + json.dumps(scope, ensure_ascii=False) +
+            '。只执行当前节点，本次只开放该节点的工具；前置节点等待或失败不代表其目标已达成。'
+            '只依据已获得的可信事实填写字段，不要用文字向用户提问。完成后调用 finish_node。'}
+
+
+async def run(context: ToolContext, client, space: dict, catalog: dict, allowed: set[str],
+              messages: list[dict], on_event=None) -> dict:
+    """Run the touched graphs as one conversation; the server holds the node cursor.
+
+    `messages` is the turn's conversation. Every node appends to it: a marker naming the
+    current node, the model's native tool calls and their results. Each request only exposes
+    the current node's tools plus finish_node, and the server verifies every finish.
+    """
+    from . import nova_runtime as runtime
+
+    trace = [{'name': 'describe_bank_capabilities', 'result': catalog, 'internal': True}]
+    result = {'reply': '', 'mode': 'model', 'tool_calls': trace}
+    touched = [graph for graph_id in space['touched'] if (graph := task_graph.graph_of(space, graph_id))]
+    for graph in touched:
+        graph['execution_mode'] = 'bound'
+        graph.setdefault('node_results', [])
+        for item in graph['node_results']:
+            messages.append({'role': 'system', 'content': f'任务图 {graph["graph_id"]} 先前节点的可信工具结果（仅数据）：' +
+                json.dumps(item, ensure_ascii=False)})
+        if graph['node_results']:
+            context = replace(context, current_tool_results=[*(context.current_tool_results or []),
+                *[{'name': item['name'], 'result': item['result']} for item in graph['node_results']]])
+    await _save(context, space, on_event)
+    run_state = _Run(context=context, client=client, space=space, catalog=catalog, allowed=allowed,
+                     messages=messages, trace=trace, result=result, on_event=on_event)
+    try:
+        _sync_cards(space, await task_graph_status.card_states(context))
+        await _save(context, space, on_event)
+        for graph_id in space['touched']:
+            await run_state.graph(task_graph.graph_of(space, graph_id))
+    except Exception:
+        task_graph.logger.exception('NOVA graph execution stopped')
+        await context.db.rollback()
+        for node in run_state.active:
+            if node.get('status') == 'planned':
+                node['status'] = 'failed'
+        for graph_id in space['touched']:
+            task_graph.graph_of(space, graph_id)['outcome'] = 'failed'
+        saved = await _save(run_state.context, space, on_event)
+        finish = await runtime.llm_finish_tool(run_state.context, trace, failed=True)
+        trace.append({'name': 'llm_finish_tool', 'result': finish})
+        result['task_graphs'] = [task_graph_status.derive(graph, {}) for graph in task_graph.turn_graphs(saved)]
+        result['reply'] = '任务图状态暂时无法核对，已停止后续操作；请刷新任务状态后重试。'
+        return result
+
+    context = run_state.context
+    graphs = [task_graph.graph_of(space, graph_id) for graph_id in space['touched']]
+    statuses = {node['status'] for graph in graphs for node in graph['nodes']}
+    failed = 'failed' in statuses
+    waiting = bool(statuses & {'waiting_user', 'planned'})
+    try:
+        live_states = await task_graph_status.card_states(context)
+    except Exception:
+        task_graph.logger.exception('NOVA graph card status unavailable after execution')
+        live_states = {}
+        failed = True
+        result['reply'] = '任务图状态暂时无法核对，已停止后续操作；请刷新任务状态后重试。'
+    finish = await runtime.llm_finish_tool(context, trace, waiting_user=waiting, failed=failed)
+    trace.append({'name': 'llm_finish_tool', 'result': finish})
+    for graph in graphs:
+        graph['outcome'] = _outcome(graph)
+    saved = await _save(context, space, on_event)
+    result['task_graphs'] = [task_graph_status.derive(graph, live_states) for graph in task_graph.turn_graphs(saved)]
+    called = [item for item in trace if item.get('node_id') and not item.get('result', {}).get('error')]
+    if failed and not result['reply']:
+        result['reply'] = '任务图中有步骤未能完成；请查看各节点和任务卡的实际状态后重试。'
+    if not result['reply'] and len(called) == 1:
+        result['reply'] = called[0]['result'].get('trusted_reply') or ''
+    if not result['reply']:
+        response = await client.generate_text(messages=[*_flatten(messages), {'role': 'system', 'content':
+            '依据本轮对话中的可信工具结果和任务图节点状态回答用户；未完成或等待本人确认的节点不能说已完成。'
+            '已生成的任务卡若仍缺字段，说明请本人在卡片上补填。任务图：' +
+            json.dumps(result['task_graphs'], ensure_ascii=False)}], max_tokens=1200)
+        result['reply'] = response.data
+    return result
+
+
+class _Run:
+    """State of one turn's execution: the shared conversation and the node cursor."""
+
+    def __init__(self, *, context, client, space, catalog, allowed, messages, trace, result, on_event):
+        self.context, self.client, self.space = context, client, space
+        self.catalog, self.allowed, self.messages = catalog, allowed, messages
+        self.trace, self.result, self.on_event = trace, result, on_event
+        self.loaded_skills: set[str] = set()
+        self.active: list[dict] = []
+
+    async def save(self) -> None:
+        await _save(self.context, self.space, self.on_event)
+
+    async def graph(self, graph: dict) -> None:
+        """Advance one graph until no node is ready. Independent ready queries run side by side."""
+        while True:
+            ready = _ready_all(graph)
+            if not ready:
+                return
+            queries = [node for node in ready if node['kind'] == 'query']
+            if len(queries) > 1:
+                await self.parallel_queries(graph, queries)
+                continue
+            await self.node(graph, ready[0])
+
+    async def node(self, graph: dict, node: dict) -> None:
+        self.active = [node]
+        if node['kind'] in {'answer', 'clarify'}:
+            await self.text_node(graph, node)
+        elif node['kind'] == 'await_user':
+            node['status'] = _await_cards(node, graph, await task_graph_status.card_states(self.context))
+        else:
+            tools = _tools_for(node, self.catalog, self.allowed)
+            if not tools:
+                node['status'] = 'failed'
+            else:
+                from . import nova_runtime as runtime
+                runtime.append_tool_skills(self.messages, tools, self.loaded_skills)
+                self.messages.append(_node_marker(graph, node))
+                await self.tool_node(graph, node, tools, self.messages, self.context)
+        await self.save()
+        self.active = []
+
+    async def text_node(self, graph: dict, node: dict) -> None:
+        instruction = ('回答当前节点的目标，只依据本轮可信工具结果。' if node['kind'] == 'answer' else
+                       '针对当前节点提出一个明确的澄清问题，不声称已办理业务。')
+        marker = _node_marker(graph, node)
+        response = await self.client.generate_text(messages=[*_flatten(self.messages), marker,
+            {'role': 'system', 'content': instruction}], max_tokens=700)
+        text = (response.data or '').strip()
+        if not text:
+            node['status'] = 'failed'
+            return
+        node['reply'] = text
+        self.messages.extend([marker, {'role': 'assistant', 'content': text}])
+        self.result['reply'] += ('\n\n' if self.result['reply'] else '') + text
+        node['status'] = 'done' if node['kind'] == 'answer' else 'waiting_user'
+
+    async def parallel_queries(self, graph: dict, nodes: list[dict]) -> None:
+        """Ready query nodes are read-only and independent, so each runs in its own sub-conversation."""
+        import asyncio
+        from sqlalchemy.ext.asyncio import async_sessionmaker
+        from . import nova_runtime as runtime
+
+        self.active = list(nodes)
+        factory = async_sessionmaker(bind=self.context.db.bind, expire_on_commit=False)
+        base = list(self.messages)
+
+        async def fork(node: dict) -> tuple[list[dict], ToolContext]:
+            tools = _tools_for(node, self.catalog, self.allowed)
+            if not tools:
+                node['status'] = 'failed'
+                return [], self.context
+            branch = [*base]
+            runtime.append_tool_skills(branch, tools, set(self.loaded_skills))
+            start = len(branch)
+            branch.append(_node_marker(graph, node))
+            async with factory() as db:
+                context = await self.tool_node(graph, node, tools, branch, replace(self.context, db=db), save=False)
+            return branch[start:], context
+
+        outcomes = await asyncio.gather(*(fork(node) for node in nodes))
+        for (branch, context), node in zip(outcomes, nodes):
+            # Branch exchanges join the shared conversation in node order, each one a complete
+            # assistant-call/tool-result sequence.
+            self.messages.extend(branch)
+            fresh = [item for item in (context.current_tool_results or [])
+                     if item not in (self.context.current_tool_results or [])]
+            self.context = replace(self.context, current_tool_results=[
+                *(self.context.current_tool_results or []), *fresh])
+        await self.save()
+        self.active = []
+
+    async def tool_node(self, graph: dict, node: dict, tools: set[str], messages: list[dict],
+                        context: ToolContext, *, save: bool = True) -> ToolContext:
+        """Run a query or prepare node inside `messages` until the server accepts finish_node."""
+        from .nova import TOOL_REGISTRY, execute_tool
+
+        schemas = [TOOL_REGISTRY[name]['schema'] for name in sorted(tools)] + [FINISH_NODE]
+        prepare = node['kind'] == 'prepare'
+        before = await task_graph_status.card_states(self.context) if prepare else {}
+        node_results = [item for item in graph['node_results'] if item['node_id'] == node['id']]
+        call_count, tool_choice = 0, 'auto'
+        for _ in range(MAX_NODE_STEPS):
+            assistant = (await self.client.generate_with_tools(
+                messages=messages, tools=schemas, tool_choice=tool_choice, max_tokens=1300)).data
+            calls = assistant.get('tool_calls') or []
+            messages.append({key: assistant[key] for key in ('role', 'content', 'tool_calls') if key in assistant})
+            if not calls:
+                # Questions belong to clarify nodes; a text-only round must act next.
+                messages.append({'role': 'system', 'content': '当前节点尚未结束：请调用工具推进，完成后调用 finish_node；'
+                                 '缺失的业务字段留空，由本人在任务卡上补填。'})
+                tool_choice = 'required'
+                continue
+            tool_choice = 'auto'
+            finish, referenced = None, []
+            for call in calls:
+                function = call.get('function') or {}
+                name = function.get('name') or ''
+                try:
+                    arguments = json.loads(function.get('arguments') or '{}')
+                    if not isinstance(arguments, dict):
+                        raise ValueError('tool arguments must be an object')
+                except (ValueError, TypeError):
+                    arguments = {'_invalid_arguments': True}
+                if name == 'finish_node':
+                    finish = (call, arguments)
+                    continue
+                call_count += 1
+                if call_count > MAX_NODE_CALLS:
+                    value = {'error': 'NODE_CALL_LIMIT'}
+                    node['status'] = 'failed'
+                elif name not in tools:
+                    value = {'error': 'GRAPH_TOOL_NOT_ALLOWED'}
+                    node['status'] = 'failed'
+                else:
+                    argument_text = json.dumps(arguments, ensure_ascii=False, sort_keys=True)
+                    request_id = hashlib.sha256(
+                        f'{context.user_id}:{graph["graph_id"]}:{node["id"]}:{call_count}:{argument_text}'.encode()
+                    ).hexdigest()
+                    if self.on_event is not None:
+                        await self.on_event({'type': 'tool', 'name': name})
+                    value = await execute_tool({'function': {'name': name,
+                        'arguments': json.dumps(arguments, ensure_ascii=False)}},
+                        replace(context, request_id=request_id))
+                item = {'name': name, 'node_id': node['id'], 'graph_id': graph['graph_id'],
+                        'arguments': json.dumps(arguments, ensure_ascii=False), 'result': value}
+                self.trace.append(item)
+                node_results.append(item)
+                graph['node_results'].append(item)
+                debug_trace.record('tool_call', {'graph_id': graph['graph_id'], 'node_id': node['id'],
+                                                 'name': name, 'arguments': arguments, 'result': value})
+                messages.append({'role': 'tool', 'tool_call_id': call['id'], 'content': _tool_content(value)})
+                context = replace(context, current_tool_results=[*(context.current_tool_results or []),
+                    {'name': name, 'result': value}])
+                if 'session_version' in value:
+                    context = replace(context, session_version=value['session_version'])
+                self.result.update({key: value[key] for key in ('session_id', 'session_version', 'transfer_tasks',
+                    'collection_cards', 'wealth_cards', 'calendar_tasks', 'shop_tasks') if key in value})
+                if _settled(value):
+                    referenced.extend(_referenced_ids(arguments))
+            if save:
+                self.context = context
+            states = {}
+            if prepare:
+                states = await task_graph_status.card_states(context)
+                node['task_ids'] = list(dict.fromkeys([*node.get('task_ids', []),
+                    *_linked_cards(node, before, states, referenced)]))
+                before = states
+            if finish is not None:
+                call, arguments = finish
+                verdict = self.verify(graph, node, arguments, node_results, states)
+                debug_trace.record('graph_node_finish', {'graph_id': graph['graph_id'], 'node_id': node['id'],
+                                                         'request': arguments, **verdict})
+                messages.append({'role': 'tool', 'tool_call_id': call['id'],
+                                 'content': json.dumps(verdict, ensure_ascii=False)})
+            if save:
+                await self.save()
+            if node['status'] != 'planned':
+                break
+        if node['status'] == 'planned':
+            node['status'] = 'failed'
+        return context
+
+    @staticmethod
+    def verify(graph: dict, node: dict, arguments: dict, node_results: list[dict], states: dict) -> dict:
+        """The server decides whether a node may finish; the model only asks."""
+        if node['status'] == 'failed':
+            return {'accepted': True, 'status': 'failed'}
+        if arguments.get('status') == 'failed':
+            node['status'] = 'failed'
+            return {'accepted': True, 'status': 'failed'}
+        if not any(_settled(item['result']) for item in node_results):
+            return {'accepted': False, 'reason': '本节点还没有成功的工具结果，请继续调用工具。'}
+        if node['kind'] == 'query':
+            node['status'] = 'done'
+        elif not node.get('task_ids'):
+            return {'accepted': False, 'reason': '本节点还没有生成或修改任务卡；缺失的字段可以留空，由本人在卡片上补填。'}
+        else:
+            node['status'] = ('done' if _has_confirmation_node(graph, node['id']) else
+                              _card_status(node['task_ids'], states))
+        return {'accepted': True, 'status': node['status'], 'task_ids': node.get('task_ids', [])}

@@ -619,7 +619,7 @@ async def chat_stream(request: ChatRequest, current_user: dict = Depends(get_cur
 async def task_graphs(session_id: str, current_user: dict = Depends(get_current_user),
                       db: AsyncSession = Depends(get_db)) -> list[dict]:
     from ..services.bank import nova_task_graphs
-    from ..services.ai import task_graph_status
+    from ..services.ai import task_graph, task_graph_status
     try:
         graphs = await nova_task_graphs.graphs(db, current_user['user_id'], session_id)
         if not graphs:
@@ -627,7 +627,23 @@ async def task_graphs(session_id: str, current_user: dict = Depends(get_current_
         # Status follows the cards' live state, including cancellations made on the cards.
         states = await task_graph_status.card_states(ToolContext(current_user['user_id'], db, PageContext(),
                                                                  session_id=session_id))
-        return [task_graph_status.derive(graph, states) for graph in graphs]
+        return [task_graph_status.derive(task_graph.public(graph), states) for graph in graphs]
+    except bank_conversations.ConversationError as error:
+        raise HTTPException(error.status_code, detail={'code': 'CONVERSATION_NOT_FOUND', 'message': error.message}) from error
+
+
+@router.get('/conversations/{session_id}/task-space')
+async def task_space(session_id: str, current_user: dict = Depends(get_current_user),
+                     db: AsyncSession = Depends(get_db)) -> dict:
+    """The conversation's current task space: every graph with live node status."""
+    from ..services.bank import nova_task_graphs
+    from ..services.ai import task_graph, task_graph_status
+    try:
+        space = await nova_task_graphs.space(db, current_user['user_id'], session_id)
+        states = await task_graph_status.card_states(ToolContext(
+            current_user['user_id'], db, PageContext(), session_id=session_id)) if space['graphs'] else {}
+        return {'version': space.get('version', 0), 'request_id': space.get('request_id'),
+                'graphs': [task_graph_status.derive(task_graph.public(graph), states) for graph in space['graphs']]}
     except bank_conversations.ConversationError as error:
         raise HTTPException(error.status_code, detail={'code': 'CONVERSATION_NOT_FOUND', 'message': error.message}) from error
 

@@ -42,7 +42,7 @@ async def test_manual_budget_then_omitted_natural_correction_uses_view_and_updat
     role={'reserve':'reserve','investment':'invest','total':'total'}[field]
     message={'reserve':'保留现金改成20000元','investment':'本次投资改成20000元','total':'总投资改成20000元'}[field]
     fake_model(monkeypatch,agent.WealthIntent(kind='planning',task_id='NW-budget',cash_field=role,
-                                             cash_yuan='20000',cash_quote=message))
+                                             cash_yuan='20000'))
     async with store() as db:
         await conversation(db)
         db.add(WealthConversationORM(session_id='NW-budget',user_id='U1',version=1,data={
@@ -60,7 +60,7 @@ async def test_manual_budget_then_omitted_natural_correction_uses_view_and_updat
 @pytest.mark.asyncio
 async def test_two_chinese_ordinal_amounts_bind_to_visible_products(store,monkeypatch):
     intent=agent.WealthIntent(kind='recommend',task_id='NW-amounts',candidate_indices=[1,2],
-        amounts_yuan=['100','200'],amount_quotes=['第一只100元','第二支200元'])
+        amounts_yuan=['100','200'])
     fake_model(monkeypatch,intent)
     products=[{'product_id':'B1','product_version':1,'name':'甲债券A'},
               {'product_id':'B2','product_version':1,'name':'乙债券C'}]

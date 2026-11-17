@@ -28,7 +28,7 @@ async def test_fixed_workspace_mainline(store,http_store,monkeypatch):
         async def understand(text,context):
             amount=100000 if text=='我要投资1000元' else 200000
             return wealth_model.Intent(intent='allocate',semantic=SemanticFrame.model_validate({'patches':[
-                {'field':'investment_budget','op':'set','quote':text,'budget':{'mode':'fixed','amount_fen':amount}}]})),{'live':False,'provider':'deterministic-semantic-fixture'}
+                {'field':'investment_budget','op':'set','budget':{'mode':'fixed','amount_fen':amount}}]})),{'live':False,'provider':'deterministic-semantic-fixture'}
         monkeypatch.setattr(wealth_dialogue,'understand',understand)
     async with store() as db:
         products=bank_products()

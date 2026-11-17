@@ -81,7 +81,6 @@ class CreateEventArguments(StrictModel):
     location: str | None = Field(default=None, min_length=1, max_length=500, description='地点，逐字摘自用户原话')
     description: str | None = Field(default=None, min_length=1, max_length=2000, description='备注，逐字摘自用户原话')
     timezone: str | None = Field(default=None, max_length=80)
-    time_quote: str | None = Field(default=None, max_length=80, description='用户原话中表示日期/时间的片段，逐字摘录，如“明天下午三点”')
 
     @field_validator('start_date', 'end_date')
     @classmethod
@@ -237,20 +236,8 @@ async def create_calendar_event(arguments, context):
     if previous and previous.get('event_id'):
         return {'error':'TASK_ALREADY_ACCEPTED','message':'该日程已创建，请在原日程核对，不会重复创建。'}
     zone = arguments.timezone or (context.page.calendar.timezone if context.page.calendar else 'Asia/Shanghai')
-    message = context.original_message or ''
-    values = arguments.model_dump(exclude_none=True, exclude={'timezone', 'time_quote'})
-    unverified = []
-    # 服务端只核验摘录确实出自用户原话；日期换算与字段含义由模型理解。
-    if any(key in values for key in ('start_date', 'start_time', 'end_date', 'end_time')) and not (
-            arguments.time_quote and arguments.time_quote.strip() and arguments.time_quote.strip() in message):
-        for key in ('start_date', 'start_time', 'end_date', 'end_time'):
-            values.pop(key, None)
-        unverified.append('时间')
-    for key in ('location', 'description'):
-        if key in values and values[key].strip() not in message:
-            values.pop(key)
-            unverified.append(CALENDAR_FIELD_LABELS[key])
-    notice = ('以下内容未能从你的原话中确认，请在表单中填写：' + '、'.join(unverified) + '。') if unverified else None
+    values = arguments.model_dump(exclude_none=True, exclude={'timezone'})
+    notice = None
     if previous: values = {**previous.get('prefill', {}), **values}
     starts = ends = None
     if 'start_date' in values and 'start_time' in values:

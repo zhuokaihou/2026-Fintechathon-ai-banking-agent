@@ -1,13 +1,14 @@
-"""Model-planned task graph for a NOVA turn.
+"""Conversation task space: every NOVA conversation keeps one space of task graphs.
 
-The graph records sub-goals and their dependencies; it names catalog domains, never tools,
-so one node may need no tool, one tool or several. The server only checks structure
-(ids, references, cycles, known domains). Phase one plans and shows the graph; tool
-execution still follows the existing select-plan-execute loop.
+Each turn the model returns a structured delta on that space — continue a graph, reopen,
+cancel or revise existing nodes, or add nodes to an existing or a new graph. The server
+only validates references, structure and domains; the runner then executes ready nodes of
+the graphs the turn touched.
 """
 import json
 import logging
 import os
+from copy import deepcopy
 from typing import Literal
 from uuid import uuid4
 
@@ -17,65 +18,190 @@ from .llm import LLMError
 from . import debug_trace
 
 logger = logging.getLogger(__name__)
-MAX_NODES = 8
+MAX_NODES = 8          # nodes one turn may add
+MAX_GRAPH_NODES = 16   # nodes one graph may hold after several turns
+CONTEXT_CLOSED_GRAPHS = 5
 
 
 class TaskNode(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    id: str = Field(min_length=1, max_length=8, description="节点编号，如 n1、n2")
+    id: str = Field(min_length=1, max_length=8, description="节点编号，如 n1、n2；在所属任务图内唯一")
     goal: str = Field(min_length=1, max_length=120, description="这一步要达成的子目标，用自然语言描述，不写工具名")
     kind: Literal["query", "prepare", "await_user", "answer", "clarify"] = Field(
         description="query 查询事实；prepare 生成或修改待本人确认的任务卡；await_user 等待本人确认、验证或付款；"
-                    "answer 根据已有结果回答或分析；clarify 向用户追问缺少的信息")
+                    "answer 根据已有结果回答或分析；clarify 仅用于既查不到、任务卡上也无法补填的信息")
     domains: list[str] = Field(default_factory=list, max_length=4,
                                description="涉及的能力目录 domain；纯回答或追问可为空")
-    depends_on: list[str] = Field(default_factory=list, max_length=MAX_NODES,
-                                  description="必须先完成的节点编号")
-    done_when: str = Field(min_length=1, max_length=120, description="判断这一步完成的标准")
+    depends_on: list[str] = Field(default_factory=list, max_length=MAX_GRAPH_NODES,
+                                  description="同一任务图内必须先运行的节点编号；await_user 须完成，其余节点运行后即可继续")
+    done_when: str = Field(min_length=1, max_length=120, description=(
+        "判断这一步完成的标准；query 节点以取得明确查询结果为准，零条匹配也是明确结果，"
+        "不得要求必须找到某条记录"))
 
 
-class TaskGraphDraft(BaseModel):
+class SpaceNode(TaskNode):
+    graph: str = Field(min_length=1, max_length=40, description=(
+        "节点所属任务图：填写已有任务图的 graph_id 表示加入该图；"
+        "新建任务图时填写本轮自拟的临时标签（如 new1），同一张新图的节点使用相同标签"))
+
+
+class NodeUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    nodes: list[TaskNode] = Field(min_length=1, max_length=MAX_NODES)
-    revises_previous: bool = Field(description="本轮是在上一版任务图基础上继续或修改时为 true；全新的请求为 false")
-    rationale: str = Field(max_length=200, description="为何这样拆分与排序")
+    graph_id: str = Field(min_length=1, max_length=40, description="已有任务图的 graph_id")
+    node_id: str = Field(min_length=1, max_length=8, description="该图内已有节点的编号")
+    action: Literal["reopen", "cancel", "revise"] = Field(description=(
+        "reopen 用户已补充信息，重新运行等待补充、失败或受阻的节点；"
+        "cancel 用户不再需要尚未执行的节点；revise 修改尚未执行节点的目标后重新运行"))
+    goal: str | None = Field(default=None, max_length=120, description="revise 时的新子目标")
+    done_when: str | None = Field(default=None, max_length=120, description="revise 时的新完成标准")
+    domains: list[str] | None = Field(default=None, max_length=4, description="revise 时的新业务域；不变则省略")
 
 
-PLAN_PROMPT = (
-    "先把用户本轮目标拆成任务图（有向无环图），只做规划，不调用工具。"
-    "每个节点是一个子目标，不是一次工具调用：一个节点可以不需要工具，也可以需要多次查询。"
-    "depends_on 只写真正需要先完成的节点；彼此独立的节点不要串成一条链。"
+class SpaceDelta(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    continue_graphs: list[str] = Field(default_factory=list, max_length=4, description=(
+        "用户补充信息、回答追问或告知已确认时，原样继续的已有任务图 graph_id"))
+    node_updates: list[NodeUpdate] = Field(default_factory=list, max_length=MAX_NODES)
+    new_nodes: list[SpaceNode] = Field(default_factory=list, max_length=MAX_NODES, description=(
+        "本轮新增的节点：可加入已有任务图，也可组成新的任务图"))
+    clarification: str | None = Field(default=None, max_length=300, description=(
+        "仅当本轮明显指向已有任务，却无法确定是哪张任务图或哪个节点时提出的问题；"
+        "业务细节缺失或范围待确认不属于此处，应规划为节点。填写时不得同时修改任务空间"))
+    rationale: str = Field(max_length=200, description="本轮为何这样更新任务空间")
+
+
+SPACE_PROMPT = (
+    "整个对话共享一个任务空间，其中保存所有任务图及节点的可信执行状态。"
+    "依据本轮用户输入和最近对话，把本轮视作对任务空间的增量更新，只做规划，不调用工具：\n"
+    "1. 用户补充信息、回答追问或告知已在任务卡上确认时，把原图放入 continue_graphs；需要只重开个别节点时用 node_updates.reopen。\n"
+    "2. 用户不再需要尚未执行的步骤时用 node_updates.cancel；目标改变时用 node_updates.revise 修改尚未执行的节点。"
+    "已完成、已关联任务卡或已取消的节点不能重开、取消或修订；需要修改已生成的任务卡时，在原图中新增 prepare 节点。"
+    "用户只是去掉或改变任务卡上的某项设置时，新增的节点应修改该卡的对应字段，不要撤销整张卡；"
+    "只有用户不再需要这项业务时才撤销。\n"
+    "3. 与已有任务图相关的新步骤用 new_nodes 加入该图（graph 填写其 graph_id，编号不得与图内已有节点重复，"
+    "depends_on 可引用该图已有节点）；独立的新目标用 new_nodes 组成新图（graph 填写临时标签）。\n"
+    "4. 一轮可以同时更新多张任务图；只有本轮明显在续接已有任务、却无法确定是哪张图或哪个节点时，才只填写 clarification。"
+    "独立的新目标直接新建任务图：其他图中未完成的任务卡不是追问的理由，保持原样即可，不要询问是否保留或撤销。\n"
+    "追问的边界：业务对象、金额等细节缺失或含糊时，优先规划节点而非追问。"
+    "用户以集合或范围指代对象（例如全部或某一类对象）时，若可信查询能列出清单，就规划 query 节点取得清单，"
+    "并在后续 prepare 节点逐一办理，不要追问范围；业务支持待补充草稿时，缺失字段留在任务卡上由本人补全。"
+    "clarify 节点只用于既无法通过查询取得、又不能在任务卡上补填，并且会改变整个任务走向的信息。\n"
+    "规划节点的规则：每个节点是一个子目标，不是一次工具调用；一个节点可以不需要工具，也可以需要多次查询。"
+    "query 节点的完成标准是已取得可判定的查询结果；零条匹配也是结果，后续节点可据此创建待补充的任务卡。"
+    "如果业务支持保存待补充草稿，缺少联系人或账户资料时仍应规划 prepare 节点；不要让资料查询的零条结果终止草稿创建。"
+    "depends_on 只写真正需要先运行的同图节点；彼此独立的节点不要串成一条链。"
+    "依赖节点中只有 await_user 必须完成才放行；其它节点运行后即使等待补充或失败，后续节点仍可尝试。"
     "用户需要本人确认、验证或付款的步骤用 await_user 单独成节点，NOVA 不能代为完成。"
     "根据某一步的结果直接回答属于该步本身，不要另拆回答节点；只有需要综合多个节点的结果时才使用 answer 节点。"
     "domains 只能取能力目录中的 domain。简单请求只需一个节点。"
-    "若提供了上一版任务图，判断本轮是否在延续、细化或修改那次请求：是则 revises_previous 为 true 并给出完整的新版本，"
-    "与之无关的新请求为 false。")
+    "已因取消而结束的任务图不能续接；用户要再次办理时应新建任务图。不要仅凭业务类型相同就加入旧图。")
 
 
 def enabled() -> bool:
     return os.getenv("NOVA_TASK_GRAPH", "1") != "0"
 
 
-def check(draft: TaskGraphDraft, domains: set[str]) -> tuple[list[dict], list[str]]:
-    """Structural errors are returned for one repair round; unknown domains drop per node."""
-    errors, ids = [], [node.id for node in draft.nodes]
+def dependency_satisfied(node: dict) -> bool:
+    """A user action blocks successors; other nodes only need an execution outcome."""
+    if node['kind'] == 'await_user':
+        return node['status'] == 'done'
+    return node['status'] in {'done', 'waiting_user', 'failed', 'cancelled'}
+
+
+def check(nodes: list[TaskNode], domains: set[str]) -> tuple[list[dict], list[str]]:
+    """Reject an invalid graph so the planner can repair it before execution."""
+    errors, ids = [], [node.id for node in nodes]
     if len(set(ids)) != len(ids):
         errors.append("节点编号重复")
     known = set(ids)
-    for node in draft.nodes:
+    for node in nodes:
         if node.id in node.depends_on:
             errors.append(f"{node.id} 依赖自身")
         missing = [ref for ref in node.depends_on if ref not in known]
         if missing:
             errors.append(f"{node.id} 依赖不存在的节点 {missing}")
-    if not errors and _topological(draft.nodes) is None:
+    if not errors and _topological(nodes) is None:
         errors.append("依赖关系存在环")
-    nodes = [{**node.model_dump(mode="json"),
-              "depends_on": list(dict.fromkeys(node.depends_on)),
-              "domains": [d for d in dict.fromkeys(node.domains) if d in domains],
-              "dropped_domains": [d for d in node.domains if d not in domains]}
-             for node in draft.nodes]
-    return nodes, errors
+    if not errors:
+        by_id = {node.id: node for node in nodes}
+        for node in nodes:
+            if node.kind != 'await_user':
+                continue
+            pending, ancestors = list(node.depends_on), set()
+            while pending:
+                current = pending.pop()
+                if current not in ancestors:
+                    ancestors.add(current)
+                    pending.extend(by_id[current].depends_on)
+            if not any(by_id[ancestor].kind == 'prepare' and
+                       set(by_id[ancestor].domains) & set(node.domains) for ancestor in ancestors):
+                errors.append(f"{node.id} 等待本人确认前缺少对应的任务卡准备节点")
+    errors.extend(_domain_errors(nodes, domains))
+    if errors:
+        return [], errors
+    return [{**node.model_dump(mode="json"),
+             "depends_on": list(dict.fromkeys(node.depends_on)),
+             "domains": list(dict.fromkeys(node.domains))} for node in nodes], []
+
+
+def _domain_errors(nodes: list[TaskNode] | list[dict], domains: set[str]) -> list[str]:
+    errors = []
+    for node in nodes:
+        node_id = node.id if isinstance(node, TaskNode) else node["id"]
+        node_domains = node.domains if isinstance(node, TaskNode) else node["domains"]
+        unknown = list(dict.fromkeys(domain for domain in node_domains if domain not in domains))
+        if unknown:
+            errors.append(f"{node_id} 包含未知业务域 {unknown}")
+    return errors
+
+
+def closed_by_cancellation(graph: dict | None) -> bool:
+    if not graph:
+        return False
+    statuses = {node.get('status') for node in graph['nodes']}
+    return 'cancelled' in statuses and not statuses & {'planned', 'waiting_user', 'blocked'}
+
+
+def resumable(graph: dict) -> bool:
+    if graph.get('execution_mode') != 'bound' or closed_by_cancellation(graph):
+        return False
+    by_id = {node['id']: node for node in graph['nodes']}
+    for node in graph['nodes']:
+        if node['kind'] != 'await_user' or node.get('status') in {'done', 'cancelled'} or node.get('task_ids'):
+            continue
+        pending, ancestors = list(node['depends_on']), set()
+        while pending:
+            current = pending.pop()
+            if current not in by_id:
+                return False
+            if current not in ancestors:
+                ancestors.add(current)
+                pending.extend(by_id[current]['depends_on'])
+        if not any(by_id[ancestor]['kind'] == 'prepare' and
+                   set(by_id[ancestor]['domains']) & set(node['domains']) for ancestor in ancestors):
+            return False
+    return any(node.get('status') in {'planned', 'waiting_user', 'blocked', 'failed'}
+               for node in graph['nodes'])
+
+
+def _reopen(node: dict) -> None:
+    """A node that waited for the user, failed or was blocked gets another model turn."""
+    if node['status'] in {'blocked', 'failed'}:
+        node['status'] = 'planned'
+    elif node['status'] == 'waiting_user' and not node.get('task_ids'):
+        node['status'] = 'done' if node['kind'] == 'clarify' else 'planned'
+
+
+def resume(graph: dict, request_id: str | None) -> dict:
+    """Continue the same plan while reopening only nodes that need another model turn."""
+    resumed = deepcopy(graph)
+    resumed.pop('state', None)
+    resumed.pop('card_states', None)
+    resumed['request_id'] = request_id
+    resumed['outcome'] = 'planned'
+    for node in resumed['nodes']:
+        _reopen(node)
+    return resumed
 
 
 def _topological(nodes: list[TaskNode]) -> list[str] | None:
@@ -113,61 +239,247 @@ def levels(nodes: list[dict]) -> dict[str, int]:
     return depth
 
 
-async def plan(client, messages: list[dict], catalog: dict, previous: dict | None,
-               request_id: str | None) -> dict | None:
-    """One structured planning call plus one repair round; failures never stop the turn."""
+# --------------------------------------------------------------------------- space
+
+def empty_space() -> dict:
+    return {'kind': 'space', 'version': 0, 'request_id': None, 'rationale': '', 'graphs': [],
+            'touched': [], 'baseline': {}, 'updated': [], 'dropped': []}
+
+
+def from_graphs(graphs: list[dict]) -> dict:
+    """Import per-request graph snapshots written before the conversation task space."""
+    space = empty_space()
+    space['graphs'] = [deepcopy(graph) for graph in reversed(graphs)]
+    return space
+
+
+def is_space(payload: dict | None) -> bool:
+    return bool(payload) and payload.get('kind') == 'space'
+
+
+def graph_of(space: dict, graph_id: str) -> dict | None:
+    return next((graph for graph in space['graphs'] if graph['graph_id'] == graph_id), None)
+
+
+def _key(graph_id: str, node_id: str) -> str:
+    return f'{graph_id}/{node_id}'
+
+
+def _as_task_node(node: dict) -> TaskNode:
+    return TaskNode.model_validate({key: value for key, value in node.items() if key in TaskNode.model_fields})
+
+
+def apply(space: dict, delta: SpaceDelta, catalog: dict, request_id: str | None, *,
+          lenient: bool = False) -> tuple[dict | None, list[str]]:
+    """Apply a model delta to a copy of the space.
+
+    Strictly, any invalid operation rejects the whole delta so the model can repair it. With
+    `lenient`, each invalid operation is dropped on its own and the valid ones still apply;
+    the returned errors then name what was dropped.
+    """
     names = {business["domain"]: business["name"] for business in catalog["businesses"]}
     domains = set(names)
-    prompt = [*messages, {"role": "system", "content": PLAN_PROMPT + (
-        "上一版任务图：" + json.dumps(_as_draft(previous), ensure_ascii=False) if previous else "当前没有上一版任务图。")}]
-    for _ in range(2):
+    errors: list[str] = []
+    if delta.clarification:
+        if delta.continue_graphs or delta.node_updates or delta.new_nodes:
+            errors.append("填写 clarification 时不得同时修改任务空间")
+        return None, errors
+    if not (delta.continue_graphs or delta.node_updates or delta.new_nodes):
+        return None, ["本轮没有任何更新；请继续已有任务图、更新节点、新增节点或提出澄清问题"]
+    updated = deepcopy(space)
+    for graph in updated['graphs']:
+        graph.pop('state', None)
+        graph.pop('card_states', None)
+    updated['baseline'] = {_key(graph['graph_id'], node['id']): node.get('status')
+                           for graph in updated['graphs'] for node in graph['nodes']}
+    touched: list[str] = []
+    changed: set[str] = set()
+
+    def touch(graph_id: str) -> None:
+        if graph_id not in touched:
+            touched.append(graph_id)
+
+    def editable(graph_id: str, purpose: str) -> dict | None:
+        graph = graph_of(updated, graph_id)
+        if graph is None:
+            errors.append(f"任务图 {graph_id} 不存在，{purpose}只能引用任务空间中的 graph_id")
+        elif graph.get('execution_mode') != 'bound':
+            errors.append(f"任务图 {graph_id} 是只读的历史记录，请新建任务图")
+        elif closed_by_cancellation(graph):
+            errors.append(f"任务图 {graph_id} 已因取消而结束，不能续接；请新建任务图")
+        else:
+            return graph
+        return None
+
+    for graph_id in dict.fromkeys(delta.continue_graphs):
+        graph = editable(graph_id, '继续任务')
+        if graph is None:
+            continue
+        if not resumable(graph):
+            errors.append(f"任务图 {graph_id} 没有可继续的节点")
+            continue
+        for node in graph['nodes']:
+            _reopen(node)
+        touch(graph_id)
+
+    for item in delta.node_updates:
+        graph = editable(item.graph_id, '节点更新')
+        if graph is None:
+            continue
+        node = next((node for node in graph['nodes'] if node['id'] == item.node_id), None)
+        if node is None:
+            errors.append(f"任务图 {item.graph_id} 中不存在节点 {item.node_id}")
+            continue
+        if node.get('task_ids') or node.get('status') in {'done', 'cancelled'}:
+            errors.append(f"{item.graph_id} 的节点 {item.node_id} 已完成、已关联任务卡或已取消，不能{item.action}。"
+                          "已关联任务卡的节点跟随卡片的实时状态：要修改或撤销卡片，在该图中新增 prepare 节点"
+                          "调用对应业务工具即可，不要再更新这个节点")
+            continue
+        if item.action == 'cancel':
+            node['status'] = 'cancelled'
+        else:
+            if item.action == 'revise':
+                if not (item.goal or item.done_when or item.domains is not None):
+                    errors.append(f"revise {item.graph_id}/{item.node_id} 时需要给出新的目标、完成标准或业务域")
+                    continue
+                node.update({key: value for key, value in (('goal', item.goal), ('done_when', item.done_when),
+                             ('domains', item.domains)) if value is not None})
+            node['status'] = 'planned'
+            node.pop('reply', None)
+        changed.add(_key(item.graph_id, item.node_id))
+        touch(item.graph_id)
+
+    groups: dict[str, list[SpaceNode]] = {}
+    for item in delta.new_nodes:
+        groups.setdefault(item.graph, []).append(item)
+    for label, items in groups.items():
+        existing = graph_of(updated, label)
+        if existing is None and label.startswith('TG-'):
+            errors.append(f"任务图 {label} 不存在；新建任务图请使用临时标签，加入旧图请使用其 graph_id")
+            continue
+        if existing is not None and editable(label, '新增节点') is None:
+            continue
+        current = existing['nodes'] if existing else []
+        candidates = [*[_as_task_node(node) for node in current],
+                      *[TaskNode.model_validate(item.model_dump(exclude={'graph'})) for item in items]]
+        if len(candidates) > MAX_GRAPH_NODES:
+            errors.append(f"任务图 {label} 节点过多，请新建任务图")
+            continue
+        clashes = {item.id for item in items} & {node['id'] for node in current}
+        if clashes:
+            errors.append(f"任务图 {label} 已有节点 {sorted(clashes)}，新增节点请使用新的编号")
+            continue
+        # Earlier nodes keep the domains they were planned with; only new nodes must use current ones.
+        checked, graph_errors = check(candidates, domains | {domain for node in current for domain in node['domains']})
+        if graph_errors:
+            prefix = f"任务图 {label}：" if existing else f"新任务图 {label}："
+            errors.extend(prefix + error for error in graph_errors)
+            continue
+        new_ids = {item.id for item in items}
+        if existing is None:
+            existing = {'graph_id': 'TG-' + uuid4().hex[:16], 'version': 0, 'rationale': delta.rationale,
+                        'nodes': [], 'execution_mode': 'bound', 'node_results': []}
+            updated['graphs'].append(existing)
+        existing['nodes'].extend({**node, 'status': 'planned'} for node in checked if node['id'] in new_ids)
+        changed.update(_key(existing['graph_id'], node_id) for node_id in new_ids)
+        touch(existing['graph_id'])
+
+    if errors and not (lenient and touched):
+        return None, errors
+    for graph_id in touched:
+        graph = graph_of(updated, graph_id)
+        if _domain_errors([node for node in graph['nodes'] if _key(graph_id, node['id']) in changed], domains):
+            return None, [f"任务图 {graph_id} 包含未知业务域"]
         try:
-            draft = (await client.generate_structured(messages=prompt, schema=TaskGraphDraft,
-                                                      max_tokens=1500)).data
+            if _topological([_as_task_node(node) for node in graph['nodes']]) is None:
+                return None, [f"任务图 {graph_id} 的依赖关系存在环"]
+        except ValidationError:
+            return None, [f"任务图 {graph_id} 含有无法继续的旧节点，请新建任务图"]
+        depth = levels(graph['nodes'])
+        for node in graph['nodes']:
+            node.update(level=depth[node['id']], status=node.get('status', 'planned'),
+                        domain_names=[names.get(domain, domain) for domain in node['domains']])
+        replanned = any(key.startswith(graph_id + '/') for key in changed)
+        graph.update(version=graph['version'] + (1 if replanned else 0), request_id=request_id, outcome='planned',
+                     complex=is_complex(depth), execution_mode='bound')
+        graph.setdefault('node_results', [])
+    updated.update(kind='space', version=updated.get('version', 0) + 1, request_id=request_id,
+                   rationale=delta.rationale, touched=touched, updated=sorted(changed), dropped=errors)
+    return updated, []
+
+
+def _graph_context(graph: dict) -> dict:
+    fields = set(TaskNode.model_fields)
+    return {'graph_id': graph['graph_id'], 'version': graph['version'], 'rationale': graph.get('rationale', ''),
+            'state': graph.get('state'), 'resumable': resumable(graph),
+            'nodes': [{**{key: value for key, value in node.items() if key in fields},
+                       'status': node.get('status'), 'task_ids': node.get('task_ids', [])}
+                      for node in graph['nodes']],
+            'card_states': graph.get('card_states', {})}
+
+
+def space_context(space: dict) -> list[dict]:
+    """Open graphs in full plus a few recent closed ones, as trusted planning context."""
+    graphs = list(reversed(space['graphs']))  # most recent first
+    open_graphs = [graph for graph in graphs if resumable(graph)]
+    closed = [graph for graph in graphs if not resumable(graph)][:CONTEXT_CLOSED_GRAPHS]
+    return [_graph_context(graph) for graph in [*open_graphs, *closed]]
+
+
+async def update(client, messages: list[dict], catalog: dict, space: dict,
+                 request_id: str | None) -> tuple[dict | None, str | None]:
+    """One structured delta call plus one repair round. Returns (space, clarification)."""
+    prompt = [*messages, {"role": "system", "content": SPACE_PROMPT + (
+        "任务空间（可信执行状态，最近的在前）：" + json.dumps(space_context(space), ensure_ascii=False)
+        if space['graphs'] else "任务空间目前为空，本轮只能新建任务图。")}]
+    for attempt in range(2):
+        try:
+            delta = (await client.generate_structured(messages=prompt, schema=SpaceDelta,
+                                                      max_tokens=1800)).data
         except (LLMError, ValidationError, TypeError, ValueError) as error:
             code = getattr(error, "code", type(error).__name__)
-            logger.warning("NOVA task graph unavailable: %s", code)
-            debug_trace.record("task_graph_error", {"error": code})
+            logger.warning("NOVA task space update unavailable: %s", code)
+            debug_trace.record("task_space_error", {"error": code})
             if code != "MODEL_SCHEMA_INVALID":
-                return None
-            prompt = [*prompt, {"role": "system", "content": "任务图不符合输出格式，请严格按 schema 重新输出，不要添加额外字段。"}]
+                return None, None
+            prompt = [*prompt, {"role": "system", "content": "任务空间更新不符合输出格式，请严格按 schema 重新输出，不要添加额外字段。"}]
             continue
-        if not isinstance(draft, TaskGraphDraft):
-            return None
-        nodes, errors = check(draft, domains)
-        debug_trace.record("task_graph_draft", {**draft.model_dump(mode="json"), "errors": errors})
+        if not isinstance(delta, SpaceDelta):
+            return None, None
+        updated, errors = apply(space, delta, catalog, request_id)
+        debug_trace.record("task_space_delta", {**delta.model_dump(mode="json"), "errors": errors})
         if not errors:
-            break
-        prompt = [*prompt, {"role": "system", "content": "任务图结构不合法，请修正后重新输出：" +
+            return updated, delta.clarification if updated is None else None
+        if attempt == 1:
+            # After the repair round, keep the valid operations and drop only the invalid ones.
+            updated, _ = apply(space, delta, catalog, request_id, lenient=True)
+            if updated is not None:
+                debug_trace.record("task_space_partial", {"dropped": updated['dropped']})
+                return updated, None
+            return None, None
+        prompt = [*prompt, {"role": "system", "content": "任务空间更新不合法，请修正后重新输出：" +
                             json.dumps(errors, ensure_ascii=False)}]
-    else:
-        return None
-    revises = draft.revises_previous and previous is not None
-    depth = levels(nodes)
-    for node in nodes:
-        node.update(level=depth[node["id"]], status="planned",
-                    domain_names=[names[domain] for domain in node["domains"]])
-    return {"graph_id": previous["graph_id"] if revises else "TG-" + uuid4().hex[:16],
-            "version": previous["version"] + 1 if revises else 1,
-            "request_id": request_id, "rationale": draft.rationale,
-            "nodes": nodes, "complex": is_complex(depth), "outcome": "planned"}
-
-
-def _as_draft(graph: dict) -> dict:
-    """The previous graph in the planner's own output shape, so it is not copied back with display fields."""
-    fields = set(TaskNode.model_fields)
-    return {"rationale": graph["rationale"],
-            "nodes": [{key: value for key, value in node.items() if key in fields} for node in graph["nodes"]]}
-
-
-def settle(graph: dict | None, outcome: str) -> dict | None:
-    """Phase one does not run per node, so only the turn outcome is recorded."""
-    if graph is None:
-        return None
-    return {**graph, "outcome": {"tool_failed": "failed"}.get(outcome, outcome)}
+    return None, None
 
 
 def public(graph: dict | None) -> dict | None:
     if graph is None:
         return None
-    return {key: graph[key] for key in ("graph_id", "version", "request_id", "rationale", "nodes", "complex", "outcome")}
+    return {key: graph[key] for key in ("graph_id", "version", "request_id", "rationale", "nodes", "complex", "outcome", "execution_mode")
+            if key in graph}
+
+
+def turn_graphs(space: dict) -> list[dict]:
+    """The graphs a turn touched, with the nodes it added, updated or moved marked as changed."""
+    baseline, updated = space.get('baseline', {}), set(space.get('updated', []))
+    graphs = []
+    for graph_id in space.get('touched', []):
+        graph = graph_of(space, graph_id)
+        if graph is None:
+            continue
+        view = public(graph)
+        view['request_id'] = space.get('request_id')
+        view['nodes'] = [{**node, 'changed': (key := _key(graph_id, node['id'])) in updated
+                          or baseline.get(key) != node.get('status')} for node in graph['nodes']]
+        graphs.append(view)
+    return graphs

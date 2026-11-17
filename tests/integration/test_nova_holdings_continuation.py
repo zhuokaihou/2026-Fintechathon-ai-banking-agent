@@ -91,8 +91,8 @@ async def test_serial_holdings_then_redemption_waits_in_same_task_when_no_select
             return {**result,'tool_calls':[{'name':'manage_wealth_positions','result':{'reply':result['reply']}}]}
         monkeypatch.setattr(nova,'chat',run)
         plan={'execution_mode':'sequential','goals':[
-            {'goal_id':'positions','objective':'持仓','source_text':'先查看持仓','completion_condition':'查询返回','completion':'result'},
-            {'goal_id':'redeem','objective':'赎回','source_text':'赎回已选持仓','completion_condition':'实际赎回','completion':'settled','depends_on':['positions']}]}
+            {'goal_id':'positions','objective':'先查看持仓','completion_condition':'查询返回','completion':'result'},
+            {'goal_id':'redeem','objective':'赎回已选持仓','completion_condition':'实际赎回','completion':'settled','depends_on':['positions']}]}
         result=await queue.start(ctx,plan)
         assert [s['status'] for s in result['execution_queue']['steps']]==['completed','waiting']
         assert len(result['wealth_cards'])==1 and result['wealth_cards'][0]['task_id']=='NW-holdings'

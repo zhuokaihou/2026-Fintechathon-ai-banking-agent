@@ -56,6 +56,12 @@ def _digest(value: object) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
+def _bank_request_id(prefix: str, request_id: str, suffix: str = "") -> str:
+    """Keep bank operation IDs within the 64-character database limit."""
+    value = f"{prefix}{request_id}{suffix}"
+    return value if len(value) <= 64 else prefix + hashlib.sha256(value.encode()).hexdigest()[:64 - len(prefix)]
+
+
 def _masked_message(message: str) -> str:
     return re.sub(PHONE, "<手机号>", re.sub(CARD, "<银行卡号>", message))
 
@@ -220,11 +226,12 @@ async def change_task_form(db: AsyncSession, bank: BankApi, *, user_id: str, ses
     if target["missing_fields"] and target.get("transfer_task_id"):
         current = await task_snapshot(db, target["transfer_task_id"], user_id)
         await cancel_task(db, bank, task_id=current["task_id"], user_id=user_id,
-                          request_id=f"NOVA-CANCEL-{request_id}", state_version=current["state_version"])
+                          request_id=_bank_request_id("NOVA-CANCEL-", request_id), state_version=current["state_version"])
         target.pop("transfer_task_id", None)
     if not target["missing_fields"] and slots.get("to_account") and slots.get("from_account"):
-        params = dict(user_id=user_id, request_id=f"NOVA-FORM-{request_id}",
-                      operation_id=f"NOVA-FORM-{request_id}",
+        form_id = _bank_request_id("NOVA-FORM-", request_id)
+        params = dict(user_id=user_id, request_id=form_id,
+                      operation_id=form_id,
                       from_account=slots["from_account"], to_account=slots["to_account"],
                       amount=Decimal(slots["amount_fen"]) / 100, note=slots.get("note"),
                       note_source=("manual" if slots.get("note") else
@@ -270,7 +277,7 @@ async def cancel_chat_task(db: AsyncSession, bank: BankApi, *, user_id: str, ses
         if "cancel" not in current["allowed_actions"]:
             raise ManagerError("当前任务无法取消", "TASK_NOT_CANCELLABLE", 409)
         result = await cancel_task(db, bank, task_id=current["task_id"], user_id=user_id,
-                                   request_id=f"NOVA-CANCEL-{request_id}", state_version=current["state_version"])
+                                   request_id=_bank_request_id("NOVA-CANCEL-", request_id), state_version=current["state_version"])
         if result["outcome"] != "CANCELLED":
             raise ManagerError("取消请求已提交，请稍后查看任务状态", "CANCEL_PENDING", 409)
     changed = await db.execute(update(NovaSessionORM).where(
@@ -785,8 +792,9 @@ async def process_message(db: AsyncSession, bank: BankApi, nlu: NLUEngine, *, us
             if not target["missing_fields"]:
                 target["status"] = "READY_FOR_REVIEW"
         if not target["missing_fields"] and slots.get("to_account") and slots.get("from_account"):
-            params = dict(user_id=user_id, request_id=f"NOVA-{request_id}-{index}",
-                          operation_id=f"NOVA-{request_id}-{index}",
+            operation_id = _bank_request_id("NOVA-", request_id, f"-{index}")
+            params = dict(user_id=user_id, request_id=operation_id,
+                          operation_id=operation_id,
                           from_account=slots["from_account"], to_account=slots["to_account"],
                           amount=Decimal(slots["amount_fen"]) / 100,
                           note=slots.get("note"),

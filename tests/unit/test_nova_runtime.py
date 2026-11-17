@@ -5,6 +5,7 @@ import json
 
 import pytest
 import pytest_asyncio
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from backend.app.models import Base
@@ -42,11 +43,6 @@ class FakeModel:
     async def generate_structured(self, **kwargs):
         schema = kwargs["schema"]
         self.schemas.append(schema)
-        if schema is nova_runtime.DependencyDecision:
-            message=json.loads(kwargs['messages'][1]['content'])['message']
-            planning=any(c.name=='plan_wealth' and c.arguments.get('kind','planning')=='planning' for c in self.calls)
-            return SimpleNamespace(data=schema(depends_on_prior_task=self.dependent, reason="context",
-                planning_mode='start' if planning else 'none', start_quote=message if planning else None))
         if schema is planning_knowledge.KnowledgeAnswer:
             return SimpleNamespace(data=schema(covered=True,parts=[{'text':'本项目将资产配置组织为活钱、稳健、进取三个板块。','evidence':[{'source':'knowledge','quote':'本项目将资产配置组织为活钱、稳健、进取三个板块。'}]}]))
         if schema is nova_runtime.ToolSelection:
@@ -59,6 +55,23 @@ class FakeModel:
             await kwargs['on_delta'](reply[:6])
             await kwargs['on_delta'](reply[6:])
         return SimpleNamespace(data=reply)
+
+
+def test_tool_selection_has_no_collection_action_signal():
+    with pytest.raises(ValidationError):
+        nova_runtime.ToolSelection.model_validate({
+            'tool_names': ['manage_collection_request'], 'collection_action': 'create'})
+
+
+def test_legacy_wealth_excerpts_are_not_returned_in_cards():
+    legacy = {'nova_session_id': 'test-session', 'command': {
+        'kind': 'planning', 'cash_yuan': '100', 'cash_quote': '投入100元',
+        'name_query_quote': '某产品', 'amount_quotes': ['100元'],
+        'redemption_quote': '赎回一半', 'advance_quote': '继续'}}
+    row = SimpleNamespace(session_id='NW-legacy', version=1, data=legacy)
+    card = wealth_agent.view(row)
+    assert card['command'] == {'kind': 'planning', 'cash_yuan': '100'}
+    assert legacy['command']['cash_quote'] == '投入100元'
 
 
 @pytest.mark.asyncio
@@ -97,6 +110,29 @@ async def test_inspect_active_tasks_reuses_session_view(context, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_saved_task_card_draft_is_visible_in_next_model_status(context, monkeypatch):
+    await task_flow.save(context, None, {'input_drafts': {
+        'collection:collection-1': {'selected': ['u2'], 'amount': '100 ',
+                                    'phone': '13800000000', 'card': '1234567890123456'},
+    }})
+
+    async def session_view(*_args):
+        return {'collection_cards': [{
+            'collection_id': 'collection-1', 'status': 'DRAFT',
+            'requested_names': [], 'selected_payer_user_ids': [], 'amount_fen': None,
+            'contacts': [{'user_id': 'u2', 'label': '李四', 'name': '李四'}],
+        }]}
+
+    monkeypatch.setattr(nova_runtime, 'get_session', session_view)
+    active = await nova_runtime.inspect_active_tasks(context)
+    description = active['unfinished_execute_tasks'][0]['description']
+    assert description['unsubmitted_form'] == {
+        'selected': ['u2'], 'amount': '100 ', 'selected_payer_labels': ['李四'],
+        'phone_entered': True, 'card_entered': True,
+    }
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('status,outcome,phase,balance_fen', [
     ('SUCCEEDED', 'SUCCEEDED', 'FINISHED', 7300),
     ('WAITING_CONFIRMATION', 'NONE', 'WAITING_CONFIRMATION', 8200),
@@ -126,7 +162,7 @@ async def test_transfer_bank_facts_are_not_injected_into_model_context(
 
     class ObservingModel(FakeModel):
         async def generate_structured(self, **kwargs):
-            if kwargs['schema'] is nova_runtime.DependencyDecision:
+            if kwargs['schema'] is nova_runtime.ToolSelection:
                 supplied = json.loads(kwargs['messages'][1]['content'])['system_status']
                 assert 'current_transfer_tasks' not in supplied
             return await super().generate_structured(**kwargs)
@@ -150,12 +186,12 @@ async def test_transfer_bank_facts_are_not_injected_into_model_context(
 
 
 def test_wealth_tools_expose_structured_main_model_arguments():
-    assert set(wealth_tools())=={'assess_wealth_risk','plan_wealth','manage_wealth_positions','show_wealth_returns'}
+    assert set(wealth_tools())=={'discuss_wealth_planning','assess_wealth_risk','plan_wealth','manage_wealth_positions','show_wealth_returns'}
     definition=wealth_tools()['plan_wealth']['schema']['function']
     assert '理财子模型' not in definition['description']
     assert {'kind','product_queries','candidate_indices','cash_yuan','advance'} <= set(definition['parameters']['properties'])
     assert definition['parameters']['additionalProperties'] is False
-    assert '当前可见候选' in definition['description']
+    assert '当前可见列表' in definition['description']
 
 
 @pytest.mark.asyncio
@@ -211,7 +247,7 @@ async def test_wealth_tool_is_selected_and_registered_as_pending_card(context, m
         name='plan_wealth', arguments={})])
     await nova_runtime.chat('继续这个理财规划', [], model=followup,
                             context=replace(context, request_id='r2', original_message='继续这个理财规划'))
-    assert observed == ['NW-TEST-WEALTH']
+    assert observed == [None]
 
 
 @pytest.mark.asyncio
@@ -248,8 +284,7 @@ async def test_trusted_planning_reply_skips_freeform_final_generation(context, m
         raise AssertionError('理财规划回复不应再由主 Agent 自由生成')
     model.generate_text=unexpected_final
     result=await nova_runtime.chat('帮我做理财规划',[],model=model,context=context)
-    assert '本项目将资产配置组织为活钱、稳健、进取三个板块。' in result['reply']
-    assert '受控的投资模型介绍。' not in result['reply']
+    assert result['reply'] == '受控的投资模型介绍。'
 
 
 @pytest.mark.asyncio
@@ -284,8 +319,6 @@ async def test_calendar_query_skill_replans_after_search_and_list(context, monke
 
         async def generate_structured(self, **kwargs):
             schema = kwargs['schema']
-            if schema is nova_runtime.DependencyDecision:
-                return SimpleNamespace(data=schema(depends_on_prior_task=False, reason='calendar query'))
             if schema is nova_runtime.ToolSelection:
                 name = ('search_calendar_events', 'list_calendar_events', 'get_calendar_event')[self.round]
                 self.round += 1
@@ -485,39 +518,28 @@ async def test_collection_tool_is_available_without_inspection_call(context, mon
     assert any(t["name"] == "manage_collection_request" and
                t["result"].get("error") == "INVALID_ARGUMENTS" for t in result["tool_calls"])
     assert all(t["name"] != "inspect_collection_request" for t in result["tool_calls"])
-    assert model.schemas[:3] == [nova_runtime.DependencyDecision,
-                                 nova_runtime.ToolSelection, nova_runtime.ToolPlan]
+    assert model.schemas[:2] == [nova_runtime.ToolSelection, nova_runtime.ToolPlan]
 
 
 @pytest.mark.asyncio
-async def test_collection_create_opens_draft_after_contact_reads_exhaust_planning(context, monkeypatch):
+async def test_collection_selection_does_not_create_draft_when_planning_only_reads(context, monkeypatch):
     async def bank(*args):
         raise nova_runtime.ManagerError("missing", "SESSION_NOT_FOUND")
 
     calls = []
 
-    async def execute(call, tool_context):
+    async def execute(call, _tool_context):
         name = call["function"]["name"]
         calls.append(name)
-        if name == "list_contacts":
-            return {"data": {"items": [{"name": "李四"}]}}
-        assert call["function"]["arguments"] == '{"action": "create"}'
-        tool_context.db.add(NovaSessionORM(session_id=tool_context.session_id,
-            user_id=tool_context.user_id, version=0, state={"collection_cards": [{
-                "collection_id": "collection-1", "status": "DRAFT",
-                "requested_names": [], "selected_payer_user_ids": [],
-                "amount_fen": None, "split_equally": False,
-            }]}))
-        await tool_context.db.commit()
-        return {"collection_cards": [{"collection_id": "collection-1"}],
-                "reply": "收款草稿已生成"}
+        assert name == "list_contacts"
+        return {"data": {"items": [{"name": "李四"}]}}
 
     class ReadOnlyPlanner(FakeModel):
         async def generate_structured(self, **kwargs):
             schema = kwargs["schema"]
             if schema is nova_runtime.ToolSelection:
                 return SimpleNamespace(data=schema(
-                    tool_names=["list_contacts"], collection_action="create"))
+                    tool_names=["list_contacts", "manage_collection_request"]))
             if schema is nova_runtime.ToolPlan:
                 return SimpleNamespace(data=schema(calls=[nova_runtime.PlannedCall(
                     name="list_contacts", arguments={})]))
@@ -526,9 +548,9 @@ async def test_collection_create_opens_draft_after_contact_reads_exhaust_plannin
     monkeypatch.setattr(nova_runtime, "get_session", bank)
     monkeypatch.setattr(nova, "execute_tool", execute)
     result = await nova_runtime.chat("向联系人发起收款", [], model=ReadOnlyPlanner(False, [], []), context=context)
-    assert calls == ["list_contacts"] * 3 + ["manage_collection_request"]
-    assert result["collection_cards"] == [{"collection_id": "collection-1"}]
-    assert result["tool_calls"][-1]["result"]["outcome"] == "waiting_user"
+    assert calls == ["list_contacts"] * 3
+    assert "collection_cards" not in result
+    assert result["tool_calls"][-1]["result"]["outcome"] == "tool_failed"
 
 
 @pytest.mark.asyncio
@@ -700,8 +722,7 @@ async def test_dependent_turn_inspects_pending_cards_and_records_wait(context, m
     await nova_runtime.llm_finish_tool(context, [])
     model = FakeModel(True, [], [])
     result = await nova_runtime.chat("把这笔改一下", [], model=model, context=context)
-    assert [t["name"] for t in result["tool_calls"]][:2] == [
-        "describe_bank_capabilities", "inspect_active_tasks"]
+    assert result['tool_calls'][0]['name'] == 'describe_bank_capabilities'
     assert result["tool_calls"][-1]["result"]["outcome"] == "waiting_user"
 
 
@@ -740,6 +761,6 @@ async def test_debug_mode_records_runtime_decisions_and_results(context, monkeyp
     import json
     trace = json.loads(debug_trace.read("u1", "debug-runtime-1"))
     stages = [event["stage"] for event in trace["events"]]
-    assert {"runtime_context", "dependency_decision", "tool_selection", "tool_injection",
+    assert {"runtime_context", "tool_selection", "tool_injection",
             "tool_plan", "tool_call", "runtime_finish"} <= set(stages)
     assert debug_trace.list_recent("u1", context.session_id)[0]["request_id"] == "debug-runtime-1"

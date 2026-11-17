@@ -23,7 +23,7 @@ from ..bank.nova_conversations import redact
 from . import wealth_steps
 from .parameter_grounding import require_value, require_cash_role
 from .grounding import money
-from .semantic_bindings import card_frame,canonical_text,product_name_key,object_mentioned,resolve_object,require_object_binding
+from .semantic_bindings import card_frame,canonical_text,product_name_key,object_mentioned,resolve_object
 
 
 CATEGORY_NAMES = {'债券基金':'bond_fund','混合基金':'mixed_fund','股票基金':'equity_fund',
@@ -53,9 +53,7 @@ class WealthIntent(EmptyArguments):
     product_queries: list[str] = Field(default_factory=list, max_length=4,
         description='已选候选、已有卡片的具体产品引用或详情/比较/赎回对象。新对话要买或投资某名称但尚未选择候选时用name_query搜索，不在这里把名称当作已选产品。')
     name_query: str | None = Field(default=None, min_length=1, max_length=120,
-        description='目标产品名称搜索：按语义摘出用户原文中有识别作用的名称核心关键词/简称或代码，区分专有名称、办理动作和泛称类别，不把泛称类别并入名称，不补全、不猜产品。多个名称关键词用空格分隔，每个词都逐字来自name_query_quote。新对话指名要投资/买产品时用kind=recommend，展示候选供本人选择。与product_queries、candidate_indices、category互斥。')
-    name_query_quote: str | None = Field(default=None, min_length=1, max_length=200,
-        description='支撑name_query的本轮连续原文，包含每个名称关键词；不引用历史或模型猜测。')
+        description='目标产品名称搜索：按语义提取名称核心关键词、简称或代码，不把泛称类别并入名称，不补全、不猜产品。多个关键词用空格分隔；展示候选供本人选择。与product_queries、candidate_indices、category互斥。')
     candidate_indices: list[int] = Field(default_factory=list, max_length=4,
         description='用户所指卡片的候选序号，从1开始：第一个填[1]，第二个填[2]。不是从0开始的数组下标。')
     category: Literal['quick_redeem','bank_wealth','bond_fund','mixed_fund','equity_fund'] | None = Field(
@@ -63,24 +61,19 @@ class WealthIntent(EmptyArguments):
     cash_field: Literal['reserve','invest','total'] | None = Field(default=None,
         description='规划预算含义：reserve 保留现金、invest 本次新增投资、total 总投资；不明确时留空。')
     cash_yuan: str | None = Field(default=None, max_length=24, pattern=r'^\d+(\.\d{1,2})?$',
-        description='用户本轮明确给出的规划预算，人民币元；同时提供 cash_quote。')
+        description='用户本轮明确给出的规划预算，人民币元。')
     amounts_yuan: list[str | None] = Field(default_factory=list, max_length=4,
-        description='按 product_queries 或已选产品顺序填写本轮明确的单产品申购金额，人民币元；逐项提供 amount_quotes。')
+        description='按 product_queries 或已选产品顺序填写本轮明确的单产品申购金额，人民币元。')
     redemption_input: Literal['units','market_value','holding_ratio'] = 'units'
     redemption_value: str | None = Field(default=None, max_length=24, pattern=r'^\d+(\.\d{1,6})?$',
-        description='本轮明确给出的赎回份额、金额或比例，含义由 redemption_input 指定；同时提供 redemption_quote。')
+        description='本轮明确给出的赎回份额、金额或比例，含义由 redemption_input 指定。')
     redemption_mode: Literal['standard','quick'] = 'standard'
     period: Literal['day','month','year','cumulative'] = Field(default='day',
         description='整体理财收益周期：day 昨日、month 近一月、year 近一年、cumulative 累计；未指定时为 day。')
     anchor_date: str | None = Field(default=None, pattern=r'^\d{4}-\d{2}-\d{2}$')
     question: str = Field(default='', max_length=400)
-    cash_quote: str | None = Field(default=None, max_length=200)
-    amount_quotes: list[str] = Field(default_factory=list, max_length=4)
-    redemption_quote: str | None = Field(default=None, max_length=200)
     advance: Literal['none','continue','prepare','confirm','next_batch'] = Field(default='none',
-        description='用户明确要求推进现有表单步骤或换批时填写，并给出 advance_quote；纯询问、否定或新建卡片时用 none。确认交易仅提示本人在卡片操作。')
-    advance_quote: str | None = Field(default=None,max_length=200,
-        description='请求推进或换批时，逐字引用本轮用户要求继续或换批的连续原文；纯询问或否定不得填写。')
+        description='用户明确要求推进现有表单步骤或换批时填写；纯询问、否定或新建卡片时用 none。确认交易仅提示本人在卡片操作。')
     stage: str | None = Field(default=None,max_length=64,pattern=r'^[a-z_]+$',
         description='推进已有卡片时根据本轮表述及该卡片已保存状态选择当前步骤，如 match、candidates、cash_management、selected、budget、allocation、details、redemption_input；无法确定时留空。')
     selection_operation: Literal['keep','add','replace','remove'] = 'keep'
@@ -102,6 +95,19 @@ class WealthPlanningArguments(WealthIntent):
     kind: Literal['planning','recommend','purchase','detail','compare'] = 'planning'
 
 
+class WealthPlanningDiscussionArguments(EmptyArguments):
+    mode: Literal['explain', 'offer'] = Field(
+        description='explain 回答规划知识问题；offer 仅在现有理财功能均无法承接明确的投资办理需求时介绍规划并邀请进入。')
+
+
+async def discuss_planning(arguments: WealthPlanningDiscussionArguments, context):
+    from .planning_knowledge import explain
+    local_data = {'active_wealth_tasks': await task_records(context)}
+    reply = await explain(llm, context.original_message, context.conversation_history or [],
+                          offer=arguments.mode == 'offer', local_data=local_data)
+    return {'reply': reply, 'trusted_reply': reply}
+
+
 class WealthPositionsArguments(WealthIntent):
     kind: Literal['positions','redeem'] = Field(
         description='查询或筛选持仓用 positions；用户明确要赎回或调整持仓时用 redeem。')
@@ -111,21 +117,15 @@ class WealthReturnsArguments(WealthIntent):
     kind: Literal['returns'] = 'returns'
 
 
-class RiskAnswerEvidence(EmptyArguments):
-    question_quote: str = Field(min_length=1,max_length=200)
-    option_quote: str = Field(min_length=1,max_length=200)
-
-
 class WealthRiskArguments(EmptyArguments):
     action: Literal['open','reassess','answer','submit','confirm'] = 'open'
     task_id: str | None = Field(default=None,max_length=64)
     answers: dict[str,int] = Field(default_factory=dict,max_length=9,
         description='本人本轮明确回答的问卷题目 ID 到选项编号（0至3）的映射；未回答的题目不要猜。')
-    answer_evidence: dict[str,RiskAnswerEvidence] = Field(default_factory=dict,max_length=9)
-    adult_quote: str | None = Field(default=None,max_length=200,
-        description='提交时逐字引用本人明确声明成年且具有完全民事行为能力的原文。')
-    confirm_quote: str | None = Field(default=None,max_length=200,
-        description='确认最新评估结果时逐字引用本人明确确认评估结果的原文。')
+    adult_declared: bool = Field(default=False,
+        description='仅提交时，本人本轮明确声明成年且具有完全民事行为能力才为 true。')
+    confirm_requested: bool = Field(default=False,
+        description='仅本人本轮明确要求确认最新风险评估结果才为 true。')
 
 
 class AssessmentGateIntent(EmptyArguments):
@@ -134,12 +134,9 @@ class AssessmentGateIntent(EmptyArguments):
         description='用户希望在完成本人风险评估后办理的理财类型；笼统的理财规划需求归为planning。')
 
 
-def verified_name_query(intent, message):
-    """Verify model-supplied evidence; never infer or expand a product name."""
-    query = intent.name_query
-    quote = intent.name_query_quote
-    terms = query.split() if query else []
-    return query if terms and quote and all(term in quote for term in terms) and quote in message else None
+def validated_name_query(intent):
+    """Keep a product name search separate from a selected product."""
+    return intent.name_query.strip() if intent.name_query else None
 
 
 def reject(message, code='WEALTH_AGENT_CONFLICT', status=409):
@@ -158,6 +155,39 @@ async def cards(db, user, session):
         WealthConversationORM.user_id == user,
         WealthConversationORM.session_id.like('NW%')))).all()
     return [view(row) for row in rows if row.data.get('nova_session_id') == session]
+
+
+async def task_records(context) -> list[dict]:
+    """Project wealth cards into the common conversation task shape."""
+    from .wealth_steps import sequence, effective_kind
+    from .execution_queue import wealth_state
+    current = await cards(context.db, context.user_id, context.session_id)
+    active_kinds = {'planning', 'recommend', 'purchase', 'positions', 'redeem', 'assessment', 'clarify'}
+    records = []
+    for card in current:
+        if card.get('parent_task_id') or (card.get('command') or {}).get('kind') not in active_kinds:
+            continue
+        completed = bool(card.get('closed'))
+        if not completed and (card.get('execution_plan_id') or card['command']['kind'] == 'assessment'):
+            completed = await wealth_state(context, card['task_id'], 'settled') == 'completed'
+        view_context = card.get('view_context') or {}
+        completed_stages = view_context.get('completed_stages', [])
+        stage = next((item for item in sequence(effective_kind(card)) if item not in completed_stages), 'trade')
+        records.append({'id': card['task_id'], 'type': 'wealth',
+                        'status': 'PAUSED' if card.get('paused') else 'COMPLETED' if completed else 'OPEN',
+                        'completed': completed,
+                        'description': {'kind': card['command']['kind'],
+                                        'stage': stage,
+                                        'completed_stages': completed_stages,
+                                        'visible_products': view_context.get('visible_products', [])[:60],
+                                        'selected_products': view_context.get('selected_products', [])[:160],
+                                        'cash_field': view_context.get('cash_field'),
+                                        'cash_yuan': view_context.get('cash_yuan'),
+                                        'amounts_yuan': view_context.get('amounts_yuan', {}),
+                                        'risk_answered_questions': list((view_context.get('risk_answers') or {}).keys()),
+                                        'assessment_pending': bool(card.get('assessment_pending')),
+                                        'paused': bool(card.get('paused'))}})
+    return records
 
 
 async def require_card(db, user, task_id):
@@ -189,7 +219,12 @@ async def link_plan(db, user, task_id, plan_id):
 
 
 def view(row):
-    return dict(task_id=row.session_id, version=row.version, **deepcopy(row.data))
+    data = deepcopy(row.data)
+    command = data.get('command')
+    if isinstance(command, dict):
+        for key in ('name_query_quote', 'cash_quote', 'amount_quotes', 'redemption_quote', 'advance_quote'):
+            command.pop(key, None)
+    return dict(task_id=row.session_id, version=row.version, **data)
 
 
 @audited("wealth")
@@ -337,7 +372,7 @@ async def manage(arguments, context):
                     'trusted_reply':repeated.response.get('trusted_reply'),
                     'wealth_cards':await cards(db,user,session)}
         kind=gated.data.kind
-        name_query=verified_name_query(arguments,context.original_message) if isinstance(arguments,WealthIntent) else None
+        name_query=validated_name_query(arguments) if isinstance(arguments,WealthIntent) else None
         existing=next((c for c in current if c.get('assessment_pending') and not c.get('closed')
                        and not c.get('execution_plan_id') and c.get('command',{}).get('kind')==kind
                        and (not name_query or c.get('command',{}).get('name_query')==name_query)),None)
@@ -345,7 +380,7 @@ async def manage(arguments, context):
             task_id='NW'+hashlib.sha256(f'{user}:{session}:{context.request_id}:assessment'.encode()).hexdigest()[:40]
             command=WealthIntent(kind=kind).model_dump(mode='json')
             if name_query:
-                command.update(name_query=name_query,name_query_quote=arguments.name_query_quote)
+                command.update(name_query=name_query)
             command['products']=[]
             db.add(WealthConversationORM(session_id=task_id,user_id=user,version=1,data={
                 'nova_session_id':session,'request_id':context.request_id,'context_id':facts['context_id'],
@@ -356,10 +391,8 @@ async def manage(arguments, context):
         await db.commit()
         return {'reply':reply,'trusted_reply':reply,'wealth_cards':await cards(db,user,session)}
     result = SimpleNamespace(data=IntentBatch(intents=[arguments.model_copy(deep=True)])) if isinstance(arguments,WealthIntent) else await llm.generate_structured(messages=[
-        {'role':'system','content':load_skill('wealth') + '\n金额和份额只能来自本轮原文。'
-         'cash_yuan提供cash_quote；amounts_yuan逐项提供amount_quotes；redemption_value提供redemption_quote。'
-         'quote必须是本轮连续原文并包含数值和单位，多产品金额quote还须包含该产品名、代码或明确序号。'
-         '先根据语义识别字段，不限固定措辞；cash_quote应包含支撑字段含义的原文。'
+        {'role':'system','content':load_skill('wealth') + '\n金额和份额只能来自本轮用户表达。'
+         '先根据语义识别字段和每笔金额对应的产品，不限固定措辞。'
          '修改已有任务时根据用户本轮原话、历史和未关闭任务列表选择准确的task_id；无法唯一确定时输出kind=clarify并在question中询问目标卡片，不猜任务ID或新建卡片。只提取本轮修改值，保留值留空由服务端继承。'
          '中文或数字序号都转成从1起始的candidate_indices；不同候选池不可混用。'
          '不确定则留空，不能从产品代码、历史回答或余额补造用户金额。'},
@@ -371,9 +404,9 @@ async def manage(arguments, context):
     result.data.intents=[category_intent(i) for i in result.data.intents]
     name_notices=[]
     for intent in result.data.intents:
-        if intent.name_query and not verified_name_query(intent,context.original_message):
-            intent.name_query=None;intent.name_query_quote=None
-            name_notices.append('产品名称片段未能从本轮原文核实，请在目标产品推荐中填写名称或代码。')
+        if intent.name_query and not validated_name_query(intent):
+            intent.name_query=None
+            name_notices.append('请在目标产品推荐中填写名称或代码。')
         if intent.task_id and intent.task_id not in editable_ids:
             if editable:
                 intent.kind='clarify'
@@ -399,32 +432,18 @@ async def manage(arguments, context):
     try:
         for intent in result.data.intents:
             focused=next((c for c in current if c['task_id']==intent.task_id),None)
-            require_value(intent.cash_yuan, context.original_message, quote=intent.cash_quote)
+            require_value(intent.cash_yuan, context.original_message)
             focused = next((card for card in current if card['task_id'] == intent.task_id), {})
             frame=card_frame(focused) if focused else None
             intent.cash_field=require_cash_role(intent.cash_field, intent.cash_yuan, context.original_message,
-                              frame.focused_field if frame else None,quote=intent.cash_quote)
-            visible=(focused.get('view_context') or {}).get('visible_products',[])
+                              frame.focused_field if frame else None)
             if any(not object_mentioned(context.original_message,ordinal=i) for i in intent.candidate_indices):
                 raise ValueError('REFERENCE_NOT_GROUNDED')
-            for index, value in enumerate(intent.amounts_yuan):
-                quote = intent.amount_quotes[index] if index < len(intent.amount_quotes) else None
-                require_value(value, context.original_message, quote=quote)
-                if value is not None and len(intent.amounts_yuan) > 1:
-                    reference=intent.product_queries[index] if index<len(intent.product_queries) else None
-                    rank=intent.candidate_indices[index] if index<len(intent.candidate_indices) else None
-                    aliases=[reference] if reference else []
-                    if reference:
-                        for p in [*visible,*((focused.get('view_context') or {}).get('selected_products',[]))]:
-                            if canonical_text(reference) in {canonical_text(p['product_id']),canonical_text(p.get('name',''))}:
-                                aliases.extend([p['product_id'],p.get('name','')])
-                    if quote is None:raise ValueError('AMOUNT_OBJECT_NOT_GROUNDED')
-                    require_object_binding(quote,aliases=aliases,ordinal=rank,
-                        other_aliases=[q for j,q in enumerate(intent.product_queries) if j!=index])
+            for value in intent.amounts_yuan:
+                require_value(value, context.original_message)
             require_value(intent.redemption_value, context.original_message,
                           unit='money' if intent.redemption_input == 'market_value' else
-                               'percent' if intent.redemption_input == 'holding_ratio' else 'units',
-                          quote=intent.redemption_quote)
+                               'percent' if intent.redemption_input == 'holding_ratio' else 'units')
             # 自由问题不能作为事实正文进入可信任务卡。
             intent.question = '请补充具体产品、金额或要处理的任务，或在卡片中选择。'
     except ValueError:
@@ -450,7 +469,6 @@ async def manage(arguments, context):
         await db.rollback()
         return {'reply':'已恢复本次理财任务，请核对卡片。','wealth_cards':await cards(db,user,session)}
     replies=list(name_notices)
-    planning_opened=False
     for index, intent in enumerate(result.data.intents):
         if intent.kind=='clarify' and not intent.task_id and editable:
             replies.append('请在对话中说明要继续哪张理财卡片，可以说卡片编号或规划内容。')
@@ -493,9 +511,6 @@ async def manage(arguments, context):
             if row.data.get('nova_session_id')!=session:reject('理财补充对象不属于此对话','NOT_FOUND',404)
             # A model cannot invent authority from a question/negation. Only a
             # direct user instruction advances UI; consent remains a manual checkbox.
-            if not intent.advance_quote or intent.advance_quote not in context.original_message:
-                replies.append('继续或换批的原文依据未能确认；请在当前卡片核对，或再次明确说明要继续的步骤。')
-                continue
             pending_advance={'id':context.request_id,'action':intent.advance,
                              'stage':intent.stage}
             if not (intent.product_queries or intent.candidate_indices or intent.cash_yuan is not None
@@ -659,7 +674,6 @@ async def manage(arguments, context):
         else:
             db.add(WealthConversationORM(session_id=task_id,user_id=user,version=1,data=data))
         if command['kind']=='planning':
-            planning_opened=True
             replies.append('已打开理财规划卡片，请在卡片中继续选择和核对。')
     trusted_reply=None
     db.add(WealthChatRequestORM(request_key=request_key,user_id=user,digest=request_digest,status='COMPLETED',
@@ -678,21 +692,13 @@ async def manage_risk(arguments: WealthRiskArguments, context):
     from ...integrations.wealth_authorization import latest_assessment,aware,submit_assessment,confirm_assessment
     from ...schemas.wealth import AssessmentSubmission
     from ...domain.wealth_risk import QUESTIONS,QUESTIONNAIRE_VERSION
-    from .semantic_bindings import quote_in_message
     question_map={key:(index,title,options) for index,(key,title,options) in enumerate(QUESTIONS,1)}
     for key,value in arguments.answers.items():
-        evidence=arguments.answer_evidence.get(key)
-        if key not in question_map or type(value) is not int or not 0<=value<=3 or evidence is None:
-            reject('风险问卷答案缺少题目或选项依据','ASSESSMENT_ANSWER_UNGROUNDED',422)
-        index,title,options=question_map[key]
-        if (not quote_in_message(evidence.question_quote,context.original_message or '')
-                or not quote_in_message(evidence.option_quote,context.original_message or '')
-                or not object_mentioned(evidence.question_quote,aliases=(key,title),ordinal=index)
-                or not object_mentioned(evidence.option_quote,aliases=(options[value],),ordinal=value+1)):
-            reject('风险问卷答案缺少题目或选项依据','ASSESSMENT_ANSWER_UNGROUNDED',422)
-    if arguments.action=='submit' and not quote_in_message(arguments.adult_quote or '',context.original_message or ''):
+        if key not in question_map or type(value) is not int or not 0<=value<=3:
+            reject('风险问卷题目或选项无效','ASSESSMENT_ANSWER_INVALID',422)
+    if arguments.action=='submit' and not arguments.adult_declared:
         reject('请本人明确声明成年且具有完全民事行为能力','ASSESSMENT_DECLARATION_REQUIRED',422)
-    if arguments.action=='confirm' and not quote_in_message(arguments.confirm_quote or '',context.original_message or ''):
+    if arguments.action=='confirm' and not arguments.confirm_requested:
         reject('请本人明确确认风险评估结果','ASSESSMENT_CONFIRMATION_REQUIRED',422)
     assessment=await latest_assessment(db,user)
     valid=bool(assessment and assessment.confirmed_at and aware(assessment.expires_at)>utc_now())
@@ -790,17 +796,19 @@ async def manage_risk(arguments: WealthRiskArguments, context):
 
 def wealth_tools():
     definitions={
+        'discuss_wealth_planning':(WealthPlanningDiscussionArguments,discuss_planning,
+            '只读说明理财规划的理论、作用或方法；用户明确有投资办理需求、且推荐、产品查询、申购、持仓、赎回等现有功能均无法承接时，才介绍规划并邀请进入。不创建任务卡。'),
         'assess_wealth_risk':(WealthRiskArguments,manage_risk,
             '打开或操作本人风险评估卡。action=open 查询当前等级并显示是否重新评估的按钮；reassess 打开问卷；answer 将本轮明确回答的题目填入卡片；submit 在九题完整且本人明确声明成年完全民事行为能力后提交；confirm 须本人明确确认最新结果。'
-            'answers 是题目 ID 到从0开始的选项编号，answer_evidence 每题分别逐字引用本轮题目和选项原文。不得猜答案或代用户声明；未回答的题目留空。'),
+            'answers 是题目 ID 到从0开始的选项编号；未回答的题目留空。submit 仅在本人明确声明成年且具有完全民事行为能力时设置 adult_declared；confirm 仅在本人明确要求确认结果时设置 confirm_requested。不得猜答案或代用户声明。'),
         'plan_wealth':(WealthPlanningArguments,manage,
             '打开或更新规划与推荐表单。kind=planning 为整体配置规划，仅本人明确要求或确认启动规划时选 planning；kind=recommend 为目标产品推荐，kind=purchase 为申购草稿，detail/compare 为产品资料查看。'
-            '新对话指名要买/投资某产品而尚未选择候选时，使用kind=recommend、name_query及name_query_quote，保留原文名称片段供名称包含匹配，不补全、不将匹配结果视为已选产品；无匹配仍保留搜索表单。'
+            '新对话指名要买/投资某产品而尚未选择候选时，使用kind=recommend和name_query进行名称搜索，不补全、不将匹配结果视为已选产品；无匹配仍保留搜索表单。'
             '把用户明确给出的产品、类别、预算和操作填入字段；缺失字段留空仍打开卡片。更新已有卡时传可信 task_id。'
-            '用户通过聊天选择产品、调整预算、换批或继续时，用 candidate_indices、selection_operation、cash_field/cash_yuan、advance、target_stage 表达；引用须来自当前可见候选和用户原文。'),
+            '用户通过聊天选择产品、调整预算、换批或继续时，用 candidate_indices、selection_operation、cash_field/cash_yuan、advance、target_stage 表达；候选须来自当前可见列表。'),
         'manage_wealth_positions':(WealthPositionsArguments,manage,
             '打开或更新本人持仓查询与调整表单。kind=positions 查询持仓；kind=redeem 在持仓卡勾选并准备赎回。'
-            '已说要赎回时选 redeem；具体产品、份额、金额或比例填入 product_queries、redemption_input、redemption_value，并提供原文引用。'
+            '已说要赎回时选 redeem；具体产品、份额、金额或比例填入 product_queries、redemption_input、redemption_value。'
             '缺失输入留空，供用户在卡片或后续聊天补充；修改现有卡传可信 task_id。'),
         'show_wealth_returns':(WealthReturnsArguments,manage,
             '打开本人整体理财收益表单并查询收益。period 可选 day、month、year、cumulative，缺省为 day；可在后续聊天调整周期。'),

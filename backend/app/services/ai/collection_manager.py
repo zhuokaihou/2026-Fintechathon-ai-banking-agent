@@ -46,11 +46,20 @@ class ManageCollectionRequestArguments(BaseModel):
     """One explicit collection card action, interpreted by the calling model."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
-    action: Literal["create", "update", "cancel"]
-    target_card_id: str | None = Field(default=None, max_length=64)
+    action: Literal["create", "update", "cancel"] = Field(description=(
+        "create 新建收款卡；update 修改已有收款卡的部分字段；cancel 撤销整张收款卡。"
+        "只有用户不再需要这张收款单本身时才用 cancel；用户去掉或改变卡上的某项设置"
+        "（例如不再均分、去掉某位付款人、清空备注）属于 update，只改对应字段，卡片保留。"))
+    target_card_id: str | None = Field(default=None, max_length=64,
+                                       description="update/cancel 时填写已有收款卡 ID；create 时留空")
     payers: PayerEdit | None = None
-    amount_fen: int | None = Field(default=None, ge=1)
-    split_equally: bool | None = None
+    amount_fen: int | None = Field(default=None, ge=1, description=(
+        "整数分。含义由 split_equally 决定：true 时是全部付款人合计的总额，false 时是每位付款人各付的金额。"
+        "一张卡只能有一个金额；付款人各自金额不同时，按金额分成多张收款卡分别创建或修改。"))
+    split_equally: bool | None = Field(default=None, description=(
+        "收款方式。true：amount_fen 是总额，由全部付款人平均分摊（AA 均分）；"
+        "false：每位付款人各付 amount_fen。用户表达由大家平摊一个总额时必须显式填 true，"
+        "表达不再平摊、改为各付各的时填 false；用户没有提到方式时省略，修改时省略表示保持原方式。"))
     note: str | None = Field(default=None, max_length=256)
     clear_note: bool = False
     receive_account_id: str | None = Field(default=None, max_length=32)
@@ -157,6 +166,14 @@ def _changes(before: dict, after: dict, contacts: list[dict], accounts: list[dic
     return lines
 
 
+def _mode_line(card: dict) -> str:
+    """The amount and split mode actually written, so replies describe the card, not the request."""
+    amount = card.get("amount_fen")
+    if card.get("split_equally"):
+        return f"当前方式：AA 均分总额{_yuan(amount)}。" if amount else "当前方式：AA 均分，总额待填写。"
+    return f"当前方式：每人各付{_yuan(amount)}。" if amount else "当前方式：按每人金额，金额待填写。"
+
+
 def _rejected_notice(rejected: list[str]) -> str:
     if not rejected:
         return ""
@@ -242,7 +259,8 @@ async def create_collection_draft(context, *, decision: ManageCollectionRequestA
         row.state, row.version = state, context.session_version + 1
         await context.db.commit()
         reply = ("已撤销这张收款草稿，尚未发出的申请不会发送。" if decision.action == "cancel"
-                 else "已更新这张收款草稿：" + "；".join(changes) + "。请在卡片中核对付款人、金额和收款账户。")
+                 else "已更新这张收款草稿：" + "；".join(changes) + "。" + _mode_line(card)
+                 + "请在卡片中核对付款人、金额和收款账户。")
         return {"reply": reply + notice, "session_id": row.session_id, "session_version": row.version,
                 "collection_cards": await collection_cards(context.db, context.user_id, row.session_id)}
     card = {"collection_id": uuid4().hex, "origin_request_id": context.request_id, "status": "DRAFT",
@@ -273,7 +291,7 @@ async def create_collection_draft(context, *, decision: ManageCollectionRequestA
     row.state, row.version = state, context.session_version + 1
     await context.db.commit()
     return {"reply": ("请先补全未保存的联系人，再在收款卡片中核对并发出申请。" if missing else
-                      "收款草稿已生成，请在卡片中核对付款人、金额和收款账户后发出申请。") + notice,
+                      "收款草稿已生成，请在卡片中核对付款人、金额和收款账户后发出申请。") + _mode_line(card) + notice,
             "session_id": row.session_id, "session_version": row.version,
             "collection_cards": await collection_cards(context.db, context.user_id, row.session_id)}
 

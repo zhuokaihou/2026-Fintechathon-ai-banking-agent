@@ -2,7 +2,6 @@
 import asyncio
 import json
 from dataclasses import replace
-from typing import Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -16,32 +15,7 @@ from .nova_tools import ToolContext
 from .transfer_manager import ManagerError
 from .nova_session_view import get_session
 from .skill_registry import load_skill
-from . import debug_trace, task_graph, task_graph_status, planning_knowledge
-
-
-class DependencyDecision(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    depends_on_prior_task: bool
-    reason: str = Field(max_length=200)
-    planning_mode: Literal['none', 'offer', 'explain', 'start'] = Field(default='none',
-        description='none其他具体功能；offer确有办理投资意图且全部现有具体功能均无法匹配；explain规划或配置模型问答；start本人明确要求或确认开始规划。')
-    start_quote: str | None = Field(default=None, max_length=300,
-        description='start时逐字引用本轮用户明确要求开始或确认进入规划的原文，不能引用助手或历史消息。')
-    investment_function: Literal['none','category_recommendation','name_recommendation','purchase',
-        'redemption','positions','returns','assessment','detail','compare','planning'] = Field(default='none',
-        description='逐项核对能力目录后，本轮投资需求可由哪个现有功能承接。类别即使尚未选定产品仍用category_recommendation，不能判为none。')
-    investment_category: Literal['quick_redeem','bank_wealth','bond_fund','mixed_fund','equity_fund'] | None = None
-    investment_action_quote: str | None = Field(default=None,max_length=300,
-        description='仅当确认本人本轮希望实际办理投资操作时，逐字引用该意图原文；纯知识、假设、犹豫或否定留空。')
-    unmatched_investment_reason: str | None = Field(default=None,max_length=300,
-        description='仅investment_function=none且确有办理投资的意图时，解释为何全部已开放投资功能都不能匹配。信息缺失不等于功能不匹配。')
-
-
-def may_offer_planning(decision: DependencyDecision, message: str) -> bool:
-    """Require model-assessed action intent and no supported investment operation."""
-    return bool(decision.planning_mode == 'offer' and decision.investment_function == 'none'
-                and decision.unmatched_investment_reason and decision.investment_action_quote
-                and decision.investment_action_quote in message)
+from . import debug_trace, task_graph, task_graph_status
 
 
 class PlannedCall(BaseModel):
@@ -53,8 +27,6 @@ class PlannedCall(BaseModel):
 class ToolSelection(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     tool_names: list[str] = Field(default_factory=list, max_length=12)
-    collection_action: Literal["create", "update", "cancel"] | None = Field(
-        default=None, description="本轮若要新建、修改或撤销向别人收款的草稿，填写对应动作；查看已有收款申请时留空")
 
 
 class ToolPlan(BaseModel):
@@ -65,16 +37,73 @@ class ToolPlan(BaseModel):
 
 WEALTH_TOOLS = {'assess_wealth_risk','plan_wealth','manage_wealth_positions','show_wealth_returns'}
 
+CALENDAR_READ_TOOLS = {'search_calendar_events', 'list_calendar_events', 'get_calendar_event'}
+SKILL_CONTEXTS = (
+    ('collection', '收款业务规则', {'manage_collection_request', 'manage_payment_requests'}),
+    ('transfer', '转账业务规则', {'manage_transfer_task'}),
+    ('wealth', '理财业务规则', WEALTH_TOOLS),
+    ('bills', '账单业务规则', {'get_bill_analysis', 'get_bill_catalog', 'list_bill_anomalies',
+                            'preview_bill_merchant_change', 'prepare_bill_change', 'get_budget_status',
+                            'list_forecast_reviews', 'list_recurring_records', 'project_cashflow'}),
+    ('card', '卡片业务规则', {'preview_card_operation'}),
+    ('subscription', '订阅业务规则', {'manage_subscription_task'}),
+    ('calendar', '日历业务规则', {'manipulate_calender_event'}),
+    ('shop', '店铺业务规则', {'prepare_shop_purchase'}),
+    ('scheduled', '定时任务业务规则', {'manage_scheduled_task', 'list_scheduled_tasks'}),
+    ('calendar_query', '日历信息查询规则', CALENDAR_READ_TOOLS),
+)
+
+
+def augment_tools(selected: set[str], selection: ToolSelection, allowed: set[str]) -> set[str]:
+    """Merge this model selection with the tools needed by existing runtime rules."""
+    # 每一轮选出来的都加进selected
+    augmented = selected | (set(selection.tool_names) & allowed)
+    if 'preview_card_operation' in augmented:
+        augmented.add('list_cards')
+    if 'prepare_shop_purchase' in augmented:
+        augmented.add('list_shop_products')
+    if augmented & CALENDAR_READ_TOOLS:
+        augmented.update(CALENDAR_READ_TOOLS & allowed)
+    return augmented
+
+
+def append_tool_skills(messages: list[dict], selected: set[str], loaded: set[str]) -> None:
+    """Add each relevant business Skill to the conversation once."""
+    for skill, title, tools in SKILL_CONTEXTS:
+        if skill in loaded or not selected & tools:
+            continue
+        messages.append({'role': 'system', 'content': title + '：' + load_skill(skill)})
+        loaded.add(skill)
+
 
 SYSTEM_PROMPT = """## 
 你是Nova银行智能体。
 1. 请先调用 `describe_bank_capabilities` 查看当前业务能力。
-2. 判断本轮用户消息是独立请求，还是依赖先前交互的非独立请求。涉及已有 task 的指代、修改或删除等，属于非独立请求；明确新建另一张任务卡时，即使当前有未完成任务，也属于独立请求。独立请求直接进入第 4 步。
-3. 对非独立请求，调用调度工具取得所有未完成的 execute task 及 target execute task，并将其详情加入上下文。模糊指代默认关联 target；目标仍无法确定时向用户询问。
-4. 根据能力目录和用户目标选择所需工具，调用动态工具提供器，将这些工具加入后续 LLM 调用的可选工具集合。
-5. 根据4中所选用的工具，以及用户目标，生成工具使用计划并按计划执行；执行过程中发现计划需要调整时，重新生成计划，再继续执行。
-6. 本轮处理结束时调用 `llm_finish_tool`，记录最终任务状态并完成收尾。"""
+2. 使用当前可信任务摘要理解指代、修改或删除；明确新建另一张任务卡时保留已有任务。目标无法唯一确定时向用户询问。
+3. 根据能力目录和用户目标选择所需工具，调用动态工具提供器，将这些工具加入后续 LLM 调用的可选工具集合。
+4. 根据所选工具和用户目标生成工具使用计划并执行；执行过程中发现计划需要调整时重新生成计划。
+5. 本轮处理结束时调用 `llm_finish_tool`，记录最终任务状态并完成收尾。"""
 SYSTEM_PROMPT += "\n未完成任务卡可以同时保留，包括同一业务的多张卡。用户明确新建另一项操作时调用对应工具，不结束先前任务；修改或取消旧卡时用可信任务状态确定目标。引用先前卡片的日期或时间时先读取可信任务状态。"
+
+GRAPH_SYSTEM_PROMPT = (
+    "你是 NOVA 银行智能体。系统会提供业务能力目录和当前对话中的任务图状态。"
+    "整个对话共享一个任务空间，每一轮都是对它的增量更新：继续已有任务图、更新已有节点、在旧图中新增节点或新建任务图；目标不明确时追问。"
+    "继续旧任务时保留原图和已执行结果，只运行尚未完成的节点。"
+    "每个节点只使用该节点允许的工具，读取真实工具结果后再决定下一步；本人确认、验证和付款只能由用户完成。"
+    "未完成任务卡可以同时保留，包括同一业务的多张卡；引用旧卡时依据可信任务状态确认目标。")
+
+TOOL_SELECTION_PROMPT = """依据能力目录选择本轮需要的业务工具名称。
+用户明确要办理转账时选择 manage_transfer_task；收款人、金额等尚未提供也可打开空白转账草稿。
+理财规划知识问答或规划邀请选 discuss_wealth_planning；理财风险评估选 assess_wealth_risk；本人明确启动的规划、目标产品推荐、产品详情或申购选 plan_wealth；持仓查询、调整或赎回选 manage_wealth_positions；整体理财收益选 show_wealth_returns。
+宽泛投资愿望不等于启动规划；未选产品或缺金额仍可由推荐、申购等现有功能承接。
+查看或处理现有收款申请使用 manage_payment_requests；新建、修改或撤销向别人收款的草稿时选择 manage_collection_request，查联系人后本轮仍须调用该办理工具。
+仅查看或处理已发出的收款申请使用 manage_payment_requests。
+打开或修改银行卡片任务时同时选择 list_cards 和 preview_card_operation；取消已有卡片任务可直接使用 preview_card_operation。
+用户要添加、修改或删除日程时必须选择 manipulate_calender_event；字段不全也可打开任务卡，不要只选择 get_current_time。
+用户要让 NOVA 到某个时间再办理一件事，或要为这类任务锁定、预留资金时选择 manage_scheduled_task；查看定时任务选择 list_scheduled_tasks；只在日历记一条安排才用日历工具，到时自动转账用 manage_transfer_task。
+用户要在花店或蛋糕店购买商品时选择 prepare_shop_purchase；商品或数量未确定也可打开订单表单，不要查完商品就结束。
+日历事件搜索无结果时继续选择 list_calendar_events 查看相关日期的活动。
+可选："""
 
 
 def _phase_tools(registry: dict) -> set[str]:
@@ -243,36 +272,8 @@ async def _payment_request_records(context: ToolContext, cards: list[dict] | Non
 
 
 async def _wealth_records(context: ToolContext) -> list[dict]:
-    from .wealth_agent import cards
-    from .wealth_steps import sequence,effective_kind
-    from .execution_queue import wealth_state
-    current = await cards(context.db, context.user_id, context.session_id)
-    active_kinds = {'planning', 'recommend', 'purchase', 'positions', 'redeem', 'assessment', 'clarify'}
-    records = []
-    for card in current:
-        if card.get('parent_task_id') or (card.get('command') or {}).get('kind') not in active_kinds:
-            continue
-        completed = bool(card.get('closed'))
-        if not completed and (card.get('execution_plan_id') or card['command']['kind']=='assessment'):
-            completed = await wealth_state(context, card['task_id'], 'settled') == 'completed'
-        view=card.get('view_context') or {}
-        completed_stages=view.get('completed_stages',[])
-        stage=next((item for item in sequence(effective_kind(card)) if item not in completed_stages),'trade')
-        records.append({'id': card['task_id'], 'type': 'wealth',
-                        'status': 'PAUSED' if card.get('paused') else 'COMPLETED' if completed else 'OPEN',
-                        'completed': completed,
-                        'description': {'kind': card['command']['kind'],
-                                        'stage': stage,
-                                        'completed_stages': completed_stages,
-                                        'visible_products': view.get('visible_products',[])[:60],
-                                        'selected_products': view.get('selected_products',[])[:160],
-                                        'cash_field': view.get('cash_field'),
-                                        'cash_yuan': view.get('cash_yuan'),
-                                        'amounts_yuan': view.get('amounts_yuan',{}),
-                                        'risk_answered_questions': list((view.get('risk_answers') or {}).keys()),
-                                        'assessment_pending': bool(card.get('assessment_pending')),
-                                        'paused': bool(card.get('paused'))}})
-    return records
+    from .wealth_agent import task_records
+    return await task_records(context)
 
 
 async def _load(context: ToolContext) -> tuple[NovaAgentRuntimeORM | None, dict]:
@@ -319,9 +320,34 @@ async def inspect_active_tasks(context: ToolContext) -> dict:
         await _payment_request_records(context, session_view.get("payment_request_tasks")),
         await _wealth_records(context),
     )
+    from .task_flow import load as load_task_flow
+    _, task_flow_state = await load_task_flow(context)
+    saved_drafts = task_flow_state.get('input_drafts') or {}
+    collection_by_id = {card['collection_id']: card for card in session_view.get('collection_cards', [])}
+    draft_prefix = {'execute': 'transfer', 'collection': 'collection',
+                    'card': 'card', 'subscription': 'subscription',
+                    'calendar': 'calendar', 'shop': 'shop',
+                    'payment_request': 'payment_request', 'wealth': 'wealth'}
     # unfinished，现在存放着所有业务的未完成任务卡
     unfinished = [{key: record[key] for key in ("id", "type", "status", "description")}
                   for records in sources for record in records if not record["completed"]]
+    for task in unfinished:
+        prefix = draft_prefix.get(task['type'])
+        draft = saved_drafts.get(f"{prefix}:{task['id']}") if prefix else None
+        if isinstance(draft, dict):
+            # Full recipient identifiers stay inside the bank application.
+            visible = {key: value for key, value in draft.items() if key not in {'phone', 'card'}}
+            for field in ('phone', 'card'):
+                if draft.get(field):
+                    visible[field + '_entered'] = True
+            if task['type'] == 'collection' and isinstance(draft.get('selected'), list):
+                card = collection_by_id.get(task['id'], {})
+                contacts = {person['user_id']: person.get('label') or person.get('name')
+                            for person in card.get('contacts', [])}
+                visible['selected_payer_labels'] = [contacts[user_id] for user_id in draft['selected']
+                                                   if user_id in contacts]
+            if visible:
+                task['description'] = {**task['description'], 'unsubmitted_form': visible}
     ids = {task["id"] for task in unfinished}
     return {"unfinished_execute_tasks": unfinished,
             "target_execute_task_ids": [t for t in state.get("target_execute_task_ids", []) if t in ids]}
@@ -385,46 +411,12 @@ async def llm_finish_tool(context: ToolContext, trace: list[dict], *, waiting_us
             "read_task_count": len(reads), "outcome": state["last_finish"]["outcome"]}
 
 
-async def _save_graph(context: ToolContext, graph: dict) -> dict | None:
-    from ..bank import nova_task_graphs
-    from ..bank.nova_conversations import ConversationError
-    try:
-        saved = await nova_task_graphs.save(context.db, context.user_id, context.session_id,
-                                            context.request_id, graph)
-        await context.db.commit()
-    except ConversationError:
-        return task_graph.public(graph)
-    debug_trace.record("task_graph", saved)
-    return task_graph.public(saved)
-
-
-async def _graph_cards(context: ToolContext) -> dict | None:
-    """The graph is presentation only: a failure to read cards drops it, never the turn."""
-    try:
-        return await task_graph_status.card_states(context)
-    except Exception:
-        task_graph.logger.exception("NOVA task graph card states unavailable")
-        return None
-
-
-async def _finish_graph(context: ToolContext, graph: dict, outcome: str, cards_before: set[str],
-                        result: dict) -> None:
-    states = await _graph_cards(context)
-    if states is None:
-        return
-    try:
-        graph = task_graph_status.link(task_graph.settle(graph, outcome), cards_before, states)
-        saved = await _save_graph(context, graph)
-    except Exception:
-        task_graph.logger.exception("NOVA task graph not saved")
-        return
-    if saved["complex"]:
-        result["task_graph"] = task_graph_status.derive(saved, states)
-
-
 async def chat(message: str, history: list[dict], *, model=None,
                context: ToolContext, on_event=None) -> dict:
     from .nova import TOOL_REGISTRY, execute_tool
+
+    from .execution_queue import focus as queue_focus
+    context = await queue_focus(context)
 
     trace: list[dict] = []
     result: dict = {"reply": "", "mode": "model", "tool_calls": trace}
@@ -443,136 +435,87 @@ async def chat(message: str, history: list[dict], *, model=None,
     debug_trace.record("capability_catalog", catalog)
     active_tasks = await inspect_active_tasks(context)
     status = {"recent_turns": history[-10:],
-              "target_execute_task_ids": active_tasks["target_execute_task_ids"]}
-    messages = [{"role": "system", "content": SYSTEM_PROMPT},
+              "target_execute_task_ids": active_tasks["target_execute_task_ids"],
+              "unfinished_execute_tasks": active_tasks["unfinished_execute_tasks"]}
+    messages = [{"role": "system", "content": GRAPH_SYSTEM_PROMPT if task_graph.enabled() else SYSTEM_PROMPT},
                 {"role": "user", "content": json.dumps({"system_status": status,
                     "message": message, "page_context": context.page.model_dump(mode="json", exclude_none=True)}, ensure_ascii=False)}]
     debug_trace.record("runtime_context", {"system_status": status, "allowed_business_tools": sorted(business_tools),
                                            "page_context": context.page.model_dump(mode="json", exclude_none=True)})
     waiting_user = False
     runtime_failed = False
-    graph = None
-    cards_before: set[str] = set()
+    graph_handled = False
     try:
         async with asyncio.timeout(90):
-            decision = (await client.generate_structured(messages=[
-                *messages, {"role": "system", "content": "判断本轮是否依赖先前未完成的转账、收款、理财、银行卡、订阅、日历或店铺订单任务卡；只输出结构化判断。\n" + planning_knowledge.ROUTING_RULES + '\n当前业务能力目录：' + json.dumps(catalog, ensure_ascii=False)}],
-                schema=DependencyDecision, max_tokens=550)).data
-            debug_trace.record("dependency_decision", decision.model_dump(mode="json"))
-            planning_confirmed = (decision.planning_mode == 'start' and bool(decision.start_quote)
-                                  and decision.start_quote in message)
-            offer_allowed = may_offer_planning(decision, message)
-            if decision.planning_mode == 'explain' or offer_allowed:
-                result['reply'] = await planning_knowledge.explain(client, message, history,
-                    offer=offer_allowed, local_data={'active_tasks': active_tasks})
-                return result
-            if decision.planning_mode == 'start' and not planning_confirmed:
-                result['reply'] = '未能核实本轮开始规划的确认，请明确是否要启动理财规划；目前没有创建规划任务。'
-                return result
-            messages.append({'role':'system','content':'本轮已核验的投资功能匹配：' + json.dumps({
-                'function':decision.investment_function,'category':decision.investment_category,
-                'planning_offer_allowed':offer_allowed,'planning_start_confirmed':planning_confirmed},ensure_ascii=False) +
-                '。已有具体投资功能优先，缺产品或金额仍用相应表单补充；不得把缺参数、未评估或未选产品当成规划引导理由。'
-                'planning_offer_allowed=false时不得主动建议进入规划或输出进入按钮。'
-                '只有planning_start_confirmed=true时可按本人确认调用kind=planning新建规划。'})
-            if decision.depends_on_prior_task:
-                tasks = await inspect_active_tasks(context)
-                trace.append({"name": "inspect_active_tasks", "result": tasks})
-                debug_trace.record("active_tasks", tasks)
-                messages.append({"role": "system", "content": "当前可信任务状态：" + json.dumps(tasks, ensure_ascii=False)})
-                from .task_flow import focus
-                context = await focus(context)
-                if len(tasks["target_execute_task_ids"]) == 1:
-                    target = next((task for task in tasks['unfinished_execute_tasks']
-                                   if task['id'] == tasks['target_execute_task_ids'][0]), None)
-                    if target and target['type'] == 'wealth' and not context.active_entry_id:
-                        context = replace(context, active_entry_type='wealth',active_entry_id=target['id'])
-                    elif target and target['type'] == 'execute' and not context.active_entry_id:
-                        context = replace(context, active_entry_type='transfer', active_entry_id=target['id'])
-                    elif target and target['type'] in {'collection', 'card', 'subscription', 'calendar', 'shop', 'payment_request'}:
-                        context = replace(context, active_entry_type=target['type'], active_entry_id=target['id'])
-            else:
-                context = replace(context, active_entry_type=None, active_entry_id=None)
-            messages.append({"role": "system", "content": "第一阶段业务能力目录：" + json.dumps(catalog, ensure_ascii=False)})
+            messages.append({"role": "system", "content": "业务能力目录：" + json.dumps(catalog, ensure_ascii=False)})
             if task_graph.enabled():
-                # Phase one plans and shows the graph; tool execution below is unchanged.
+                # 整个对话维护一个任务空间：本轮先由模型给出对空间的增量更新并持久化，再由节点调度器执行。
                 from ..bank import nova_task_graphs
-                previous = await nova_task_graphs.latest(context.db, context.user_id, context.session_id)
-                graph = await task_graph.plan(client, messages, catalog, previous, context.request_id)
-                if graph is not None:
-                    before = await _graph_cards(context)
-                    graph, cards_before = (None, set()) if before is None else (graph, set(before))
-                # A single chain is a simple task: kept for revisions, not shown.
-                if graph is not None and graph["complex"] and on_event is not None:
-                    await on_event({"type": "plan", "graph": task_graph_status.derive(task_graph.public(graph), {})})
+                space = await nova_task_graphs.for_request(context.db, context.user_id,
+                                                           context.session_id, context.request_id)
+                if space is None:
+                    space = await nova_task_graphs.space(context.db, context.user_id, context.session_id)
+                    live_states = await task_graph_status.card_states(context) if space['graphs'] else {}
+                    view = {**space, 'graphs': []}
+                    for item in space['graphs']:
+                        derived = {**task_graph_status.derive(task_graph.public(item), live_states),
+                                   'node_results': item.get('node_results', [])}
+                        linked_ids = {card_id for node in derived['nodes'] for card_id in node.get('task_ids', [])}
+                        derived['card_states'] = task_graph_status.public_states({
+                            card_id: live_states.get(card_id, {'state': 'missing'}) for card_id in linked_ids})
+                        view['graphs'].append(derived)
+                    updated, clarification = await task_graph.update(client, messages, catalog, view,
+                                                                     context.request_id)
+                    if clarification:
+                        waiting_user = True
+                        result['reply'] = clarification
+                        return result
+                    if updated is not None:
+                        # Planning reads derived statuses; execution continues from the stored ones.
+                        stored = {item['graph_id']: item for item in space['graphs']}
+                        for graph_view in updated['graphs']:
+                            original = stored.get(graph_view['graph_id'])
+                            if original is None or graph_view['graph_id'] in updated['touched']:
+                                continue
+                            graph_view.clear()
+                            graph_view.update(original)
+                    space = updated
+                    if space is not None and space.get('dropped'):
+                        messages.append({'role': 'system', 'content': '本轮有部分任务更新未被采纳，回答时如实告知用户这些项未能办理：'
+                                         + json.dumps(space['dropped'], ensure_ascii=False)})
+                if space is None:
+                    runtime_failed = True
+                    result['reply'] = '任务空间更新暂时无法完成，尚未执行任何业务操作；请重试。'
+                    return result
+                from .graph_runner import run as run_graph
+                graph_handled = True
+                try:
+                    return await run_graph(context, client, space, catalog, allowed, messages, on_event)
+                except Exception:
+                    graph_handled = False
+                    raise
             selected: set[str] = set()
-            collection_create_requested = False
             transfer_call_index = 0
-            collection_skill_loaded = False
-            transfer_skill_loaded = False
-            card_skill_loaded = False
-            subscription_skill_loaded = False
-            calendar_skill_loaded = False
-            shop_skill_loaded = False
-            scheduled_skill_loaded = False
-            wealth_skill_loaded = False
-            bills_skill_loaded = False
-            calendar_query_skill_loaded = False
+            loaded_skills: set[str] = set()
             calendar_search_empty = False
             calendar_list_after_search = False
             calendar_list_replanned = False
             for _ in range(3):
+                # 输出可能要用的工具名称
                 selection = (await client.generate_structured(messages=[*messages,
-                    {"role": "system", "content": "依据能力目录选择本轮需要的业务工具名称。用户明确要办理转账时选择 manage_transfer_task；收款人、金额等尚未提供也可打开空白转账草稿。理财风险评估选 assess_wealth_risk；规划、推荐、产品详情或申购选 plan_wealth；持仓查询、调整或赎回选 manage_wealth_positions；整体理财收益选 show_wealth_returns。新建理财规划必须已有本轮明确启动确认，宽泛投资愿望先邀请进入。查看或处理现有收款申请使用 manage_payment_requests；新建、修改或撤销向别人收款的草稿时填写 collection_action 并选择 manage_collection_request，查联系人后本轮仍须调用该办理工具。仅查看或处理已发出的收款申请使用 manage_payment_requests。打开或修改银行卡片任务时同时选择 list_cards 和 preview_card_operation；取消已有卡片任务可直接使用 preview_card_operation。用户要添加、修改或删除日程时必须选择 manipulate_calender_event；字段不全也可打开任务卡，不要只选择 get_current_time。用户要让 NOVA 到某个时间再办理一件事，或要为这类任务锁定、预留资金时选择 manage_scheduled_task；查看定时任务选择 list_scheduled_tasks；只在日历记一条安排才用日历工具，到时自动转账用 manage_transfer_task。用户要在花店或蛋糕店购买商品时选择 prepare_shop_purchase；商品或数量未确定也可打开订单表单，不要查完商品就结束。日历事件搜索无结果时继续选择 list_calendar_events 查看相关日期的活动。可选：" + json.dumps(sorted(allowed))}],
+                    {"role": "system", "content": TOOL_SELECTION_PROMPT + json.dumps(sorted(allowed))}],
                     schema=ToolSelection, max_tokens=400)).data
                 debug_trace.record("tool_selection", selection.model_dump(mode="json"))
                 invalid = [n for n in selection.tool_names if n not in allowed]
                 if invalid:
-                    messages.append({"role": "system", "content": "所选工具不在第一阶段开放范围：" + json.dumps(invalid)})
+                    messages.append({"role": "system", "content": "所选工具不在开放范围：" + json.dumps(invalid)})
                     trace.append({"name": "agent_tool_policy", "result": {
-                        "error": "TOOL_NOT_ALLOWED", "message": "第一阶段尚未开放该写入业务，请到对应工作台办理。"}})
-                selected.update(n for n in selection.tool_names if n in allowed)
-                if selection.collection_action is not None:
-                    selected.add("manage_collection_request")
-                    collection_create_requested |= selection.collection_action == "create"
-                if "preview_card_operation" in selected:
-                    selected.add("list_cards")
-                if 'prepare_shop_purchase' in selected:
-                    selected.add('list_shop_products')
-                if selected & {'search_calendar_events', 'list_calendar_events', 'get_calendar_event'}:
-                    selected.update({'search_calendar_events', 'list_calendar_events', 'get_calendar_event'} & allowed)
-                if selected & {"manage_collection_request", "manage_payment_requests"} and not collection_skill_loaded:
-                    messages.append({"role": "system", "content": "收款业务规则：" + load_skill("collection")})
-                    collection_skill_loaded = True
-                if "manage_transfer_task" in selected and not transfer_skill_loaded:
-                    messages.append({"role": "system", "content": "转账业务规则：" + load_skill("transfer")})
-                    transfer_skill_loaded = True
-                if selected & WEALTH_TOOLS and not wealth_skill_loaded:
-                    messages.append({"role": "system", "content": "理财业务规则：" + load_skill("wealth")})
-                    wealth_skill_loaded = True
-                if selected & {"get_bill_analysis", "get_bill_catalog", "list_bill_anomalies", "preview_bill_merchant_change", "prepare_bill_change", "get_budget_status", "list_forecast_reviews", "list_recurring_records", "project_cashflow"} and not bills_skill_loaded:
-                    messages.append({"role": "system", "content": "账单业务规则：" + load_skill("bills")})
-                    bills_skill_loaded = True
-                if "preview_card_operation" in selected and not card_skill_loaded:
-                    messages.append({"role": "system", "content": "卡片业务规则：" + load_skill("card")})
-                    card_skill_loaded = True
-                if "manage_subscription_task" in selected and not subscription_skill_loaded:
-                    messages.append({"role": "system", "content": "订阅业务规则：" + load_skill("subscription")})
-                    subscription_skill_loaded = True
-                if 'manipulate_calender_event' in selected and not calendar_skill_loaded:
-                    messages.append({'role': 'system', 'content': '日历业务规则：' + load_skill('calendar')})
-                    calendar_skill_loaded = True
-                if 'prepare_shop_purchase' in selected and not shop_skill_loaded:
-                    messages.append({'role': 'system', 'content': '店铺业务规则：' + load_skill('shop')})
-                    shop_skill_loaded = True
-                if selected & {'manage_scheduled_task', 'list_scheduled_tasks'} and not scheduled_skill_loaded:
-                    messages.append({'role': 'system', 'content': '定时任务业务规则：' + load_skill('scheduled')})
-                    scheduled_skill_loaded = True
-                if selected & {'search_calendar_events', 'list_calendar_events', 'get_calendar_event'} and not calendar_query_skill_loaded:
-                    messages.append({'role': 'system', 'content': '日历信息查询规则：' + load_skill('calendar_query')})
-                    calendar_query_skill_loaded = True
+                        "error": "TOOL_NOT_ALLOWED", "message": "尚未开放该写入业务，请到对应工作台办理。"}})
+                selected = augment_tools(selected, selection, allowed)
+                append_tool_skills(messages, selected, loaded_skills)
                 trace.append({"name": "inject_agent_tools", "result": {"tool_names": sorted(selected)}})
                 debug_trace.record("tool_injection", {"tool_names": sorted(selected), "rejected": invalid})
+
                 schemas = [TOOL_REGISTRY[n]["schema"] for n in sorted(selected)]
                 plan = (await client.generate_structured(messages=[*messages,
                     {"role": "system", "content": "现在规划工具调用。仅使用已动态提供的工具 Schema：" +
@@ -635,16 +578,6 @@ async def chat(message: str, history: list[dict], *, model=None,
                                   PlannedCall(name='list_shop_products', arguments={'shop': shop_hint}))]
                 failed = False
                 for call in calls:
-                    if (call.name == 'plan_wealth' and call.arguments.get('kind', 'planning') == 'planning'
-                            and not call.arguments.get('task_id')
-                            and not planning_confirmed):
-                        graph = None
-                        value={'error':'PLANNING_START_NOT_CONFIRMED','message':
-                            '用户未确认启动规划。请按已匹配的具体投资功能重新填写工具参数；若需要产品类别/名称推荐，使用kind=recommend，不能改为规划引导。'}
-                        trace.append({'name':call.name,'result':value})
-                        messages.append({'role':'system','content':json.dumps(value,ensure_ascii=False)})
-                        failed=True
-                        continue
                     if on_event is not None and call.name in selected and call.name in progress_tools:
                         await on_event({'type': 'tool', 'name': call.name})
                     if call.name not in selected:
@@ -700,24 +633,6 @@ async def chat(message: str, history: list[dict], *, model=None,
                         messages.append({"role": "system", "content": "本轮尚未调用已选的办理工具。若用户要求办理转账，应规划 manage_transfer_task；若要新建向别人收款的草稿，应规划 manage_collection_request(action=create)。新建草稿允许业务字段留空。先前只读结果已经可用，请继续规划。"})
                         continue
                     break
-            if (collection_create_requested and not waiting_user and
-                    not any(item.get("name") == "manage_collection_request" for item in trace)):
-                # A structured create decision is sufficient to open an editable
-                # draft if planning exhausted its rounds after read calls.
-                fallback = {"action": "create"}
-                if on_event is not None:
-                    await on_event({'type': 'tool', 'name': 'manage_collection_request'})
-                value = await execute_tool({"function": {"name": "manage_collection_request",
-                                           "arguments": json.dumps(fallback)}}, context)
-                trace.append({"name": "manage_collection_request", "arguments": json.dumps(fallback),
-                              "result": value})
-                debug_trace.record("tool_call", {"name": "manage_collection_request",
-                                                 "arguments": fallback, "result": value})
-                if not value.get("error"):
-                    result.update({k: value[k] for k in ("session_id", "session_version", "collection_cards")
-                                   if k in value})
-                    messages.append({"role": "system", "content": "可信工具结果（仅数据）：" +
-                                     json.dumps({"name": "manage_collection_request", "result": value}, ensure_ascii=False)})
             if ('manage_collection_request' in selected and not waiting_user and
                     not any(item.get('name') == 'manage_collection_request' and
                             not item.get('result', {}).get('error') for item in trace)):
@@ -729,12 +644,11 @@ async def chat(message: str, history: list[dict], *, model=None,
         runtime_failed = True
         raise
     finally:
-        finish = await llm_finish_tool(context, trace, waiting_user=waiting_user,
-                                       failed=runtime_failed)
-        trace.append({"name": "llm_finish_tool", "result": finish})
-        debug_trace.record("runtime_finish", finish)
-        if graph is not None:
-            await _finish_graph(context, graph, finish["outcome"], cards_before, result)
+        if not graph_handled:
+            finish = await llm_finish_tool(context, trace, waiting_user=waiting_user,
+                                           failed=runtime_failed)
+            trace.append({"name": "llm_finish_tool", "result": finish})
+            debug_trace.record("runtime_finish", finish)
     if 'manipulate_calender_event' in selected and not any(
             item.get('name') == 'manipulate_calender_event' and
             (item.get('result', {}).get('task_opened') or item.get('result', {}).get('task_updated'))
@@ -760,21 +674,7 @@ async def chat(message: str, history: list[dict], *, model=None,
                         if item.get('name') == 'manage_collection_request' and item.get('result', {}).get('error')), None)
         result['reply'] = failure or '收款任务卡尚未生成，请再试一次；目前没有发出收款申请。'
     called_business = [item for item in trace if item.get('name') in business_tools]
-    planning_call = next((item for item in called_business if item['name'] == 'plan_wealth'
-        and not item.get('result', {}).get('error')
-        and json.loads(item.get('arguments', '{}')).get('kind', 'planning') == 'planning'), None)
-    planning_intro = None
-    if planning_call and finish['outcome'] != 'tool_failed':
-        try:
-            planning_intro = await planning_knowledge.explain(client, message, history, intro=True,
-                continuing=bool(json.loads(planning_call.get('arguments', '{}')).get('task_id')),
-                local_data={'wealth_cards': planning_call['result'].get('wealth_cards', [])})
-        except LLMError:
-            planning_intro = '规划卡片已打开，知识库解释暂时未能生成。你可以在卡片继续核对，或稍后追问。'
-        if len(called_business) == 1:
-            result['reply'] = planning_intro
     if (not result['reply'] and len(called_business) == 1
-            and called_business[0]['name'] in WEALTH_TOOLS
             and finish['outcome'] != 'tool_failed'):
         trusted_reply = called_business[0].get('result', {}).get('trusted_reply')
         if isinstance(trusted_reply, str) and trusted_reply:
@@ -787,10 +687,6 @@ async def chat(message: str, history: list[dict], *, model=None,
             "区分已生成任务卡、待本人确认、已完成和失败，不把预览说成已执行。"
             "不要输出内部卡片 ID、工具参数或 JSON 证据编号。任务收尾状态：" +
             json.dumps(finish, ensure_ascii=False)}]
-        if planning_intro:
-            final_messages.append({'role':'system', 'content':
-                '理财规划和资产配置模型的知识库解释由服务端单独附加。这里只汇总其他业务工具的实际结果，'
-                '不要补充规划或模型的理论、事实、算法说明，也不要使用外部知识。'})
         async def on_delta(chunk: str) -> None:
             if on_event is not None:
                 await on_event({"type": "delta", "text": chunk})
@@ -798,9 +694,4 @@ async def chat(message: str, history: list[dict], *, model=None,
                                               on_delta=on_delta if on_event is not None else None)
         result["reply"] = response.data
         result["_reply_streamed"] = on_event is not None
-    if planning_intro and len(called_business) != 1:
-        result['reply'] = result['reply'] + '\n\n' + planning_intro
-        # A streamed multi-business summary must also deliver the sourced part.
-        if on_event is not None and result.get('_reply_streamed'):
-            await on_event({'type':'delta', 'text':'\n\n' + planning_intro})
     return result

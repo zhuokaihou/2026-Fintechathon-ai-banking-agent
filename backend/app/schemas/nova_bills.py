@@ -78,8 +78,6 @@ BillChange = Annotated[Union[
 
 
 class PrepareBillChange(StrictModel):
-    request_quote: str = Field(min_length=1, max_length=2000,
-        description='本轮用户要求修改的连续原文，逐字引用。查询不生成修改卡；参数不明确时先追问。')
     change: BillChange
 
 

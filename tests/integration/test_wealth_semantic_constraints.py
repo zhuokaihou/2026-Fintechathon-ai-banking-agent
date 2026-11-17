@@ -15,10 +15,10 @@ async def test_unknown_goal_is_conditional_no_loop_and_keeps_explicit_horizon(st
     client,_,_=http_store;monkeypatch.setenv('LLM_MODE','model')
     async with store() as db:await assess(db)
     replies=[Intent(intent='allocate',semantic=SemanticFrame.model_validate({'patches':[
-        {'field':'investment_budget','op':'set','quote':'拨一万元','budget':{'mode':'fixed','amount_fen':1000000}},
-        {'field':'horizon','op':'set','quote':'六个月内不动','horizon':{'unit':'months','count':6,'text':'六个月内不动'}}]})),
+        {'field':'investment_budget','op':'set','budget':{'mode':'fixed','amount_fen':1000000}},
+        {'field':'horizon','op':'set','horizon':{'unit':'months','count':6,'text':'六个月内不动'}}]})),
         Intent(intent='clarify',semantic=SemanticFrame.model_validate({'patches':[
-            {'field':'investment_goal','op':'mark_unknown','quote':'没主意'}]})),
+            {'field':'investment_goal','op':'mark_unknown'}]})),
         Intent(intent='assets',semantic=SemanticFrame())]
     async def recorded(text,context):return replies.pop(0),{'live':False,'provider':'typed-fixture'}
     monkeypatch.setattr(wealth_dialogue,'understand',recorded)
@@ -49,9 +49,9 @@ async def test_member_two_typed_create_and_idempotency_are_scoped(store,http_sto
     request={'context_id':'legacy-v1','request_id':uuid4().hex,'parent_task_id':'parent-2',
         'raw_text':'拨一万元，明年三月一日再用，追求缓慢增长',
         'parsed_intent':{'intent':'allocate','semantic':{'patches':[
-            {'field':'investment_budget','op':'set','quote':'拨一万元','budget':{'mode':'fixed','amount_fen':1000000}},
-            {'field':'horizon','op':'set','quote':'明年三月一日再用','horizon':{'unit':'date','use_date':'2027-03-01','text':'明年三月一日再用'}},
-            {'field':'investment_goal','op':'set','quote':'追求缓慢增长','goal':'growth'}]}}}
+            {'field':'investment_budget','op':'set','budget':{'mode':'fixed','amount_fen':1000000}},
+            {'field':'horizon','op':'set','horizon':{'unit':'date','use_date':'2027-03-01','text':'明年三月一日再用'}},
+            {'field':'investment_goal','op':'set','goal':'growth'}]}}}
     async with store() as db:await assess(db)
     response=await client.post('/api/v1/wealth/subtasks',json=request)
     assert response.status_code==200,response.text
@@ -65,8 +65,8 @@ async def test_member_two_typed_create_and_idempotency_are_scoped(store,http_sto
     patch={'request_id':uuid4().hex,'expected_version':task['version'],
         'raw_text':'额度改为八千，不必排除混合类',
         'parsed_intent':{'intent':'modify','semantic':{'patches':[
-            {'field':'investment_budget','op':'set','quote':'额度改为八千','budget':{'mode':'fixed','amount_fen':800000}},
-            {'field':'excluded_categories','op':'clear','quote':'不必排除混合类'}]}}}
+            {'field':'investment_budget','op':'set','budget':{'mode':'fixed','amount_fen':800000}},
+            {'field':'excluded_categories','op':'clear'}]}}}
     patched=await client.patch('/api/v1/wealth/subtasks/'+created['child_task_id'],json=patch)
     assert patched.status_code==200,patched.text
     replay=await client.patch('/api/v1/wealth/subtasks/'+created['child_task_id'],json=patch)

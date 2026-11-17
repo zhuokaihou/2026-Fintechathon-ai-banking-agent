@@ -102,9 +102,7 @@ async def test_agent_can_open_incoming_request_card_without_paying(context, monk
     class Model:
         async def generate_structured(self, **kwargs):
             schema = kwargs['schema']
-            if schema is nova_runtime.DependencyDecision:
-                value = schema(depends_on_prior_task=False, reason='查看收到的申请')
-            elif schema is nova_runtime.ToolSelection:
+            if schema is nova_runtime.ToolSelection:
                 value = schema(tool_names=['manage_payment_requests'])
             else:
                 value = schema(calls=[nova_runtime.PlannedCall(

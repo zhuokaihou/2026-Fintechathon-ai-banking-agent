@@ -142,8 +142,6 @@ class GoalStep(BaseModel):
     objective: str = Field(min_length=1, max_length=200)
     depends_on: list[str] = Field(default_factory=list, max_length=8)
     completion_condition: str = Field(min_length=1, max_length=200)
-    source_text: str | None = Field(default=None, min_length=1, max_length=2000,
-        description='本目标在用户本轮原文中的连续片段，逐字引用，不补写金额、对象或授权')
     completion: Literal['result', 'selection', 'settled'] = 'result'
 
 
@@ -220,7 +218,7 @@ ROUTER_PROMPT += '''
 current_operation.unsubmitted_form是本人卡片中尚未提交的填写，仅用于理解当前选择和续填，不是银行事实、交易授权或验证码。补充时保留其中不冲突的已填字段；对象、格式和业务资格仍需服务端核验。
 选择产品、填金额/份额/预算、换批、下一步、修改参数属于continue，不要求用户先点补充按钮。查看持仓后赎回、推荐后申购、规划内部先赎后买、缺风险评估先填问卷都属于原任务后续，不是switch。
 例如原任务赎回时“再做理财规划”是new；原任务规划时“总投资金额20000”是continue；“现在几点”是read。新建另一笔转账或卡片变更保留原任务。不要把对话表述当作交易确认或MFA。
-多目标将持久化为串行队列，必须给每个goal填写source_text：逐字引用本轮原文中属于这一目标的连续片段；不能用改写的objective作为执行命令。
+多目标将持久化为串行队列。每个goal只填写简明目标描述；执行时同时提供原始用户请求，不能把目标描述当作用户授权或新增事实。
 completion：查询/查看/单纯推荐使用result；明确要求本人选产品后继续使用selection；申购、赎回、转账、修改卡片等必须使用settled，生成草稿或预览不是完成。
 同一规划内部先赎回再申购仍是一个目标，由理财子DAG完成两次确认和MFA，不能拆掉它的安全屏障。
 自主按依赖排序：查询对象在使用对象之前、资金到账在依赖该资金的支付之前，使用depends_on明确表示；遵守用户明确的先后要求。无依赖时保持原文顺序。
@@ -435,8 +433,11 @@ _CORE_TOOLS = {
                 "payers.names 填用户点名的一个或多个付款人姓名/备注名，change=set/add/remove 表示替换、增加或移除；"
                 "payers.scope=all_saved_contacts 表示全部已保存联系人，范围词不能填成人名。"
                 "amount_fen 是确定的整数分；"
-                "split_equally=true 表示所填总额由付款人 AA 均分，false 表示每人各付所填金额，"
-                "未提及方式时留空。"
+                "split_equally=true 表示所填总额由付款人 AA 均分，false 表示每人各付所填金额；"
+                "用户要求平摊总额时必须显式填 true，未提及方式时留空。"
+                "去掉或改变卡上的某项设置（如不再均分、去掉某人）用 update 修改该字段，"
+                "只有用户不再需要整张收款单时才用 cancel。"
+                "一张卡只有一个金额：付款人各自金额不同时，按金额分成多张卡分别处理。"
                 "工具核对联系人后自动勾选已保存的姓名或备注名；未知姓名生成预填姓名的新增联系人卡，"
                 "手机号、银行卡号和备注名留空。收款账户默认本人第一张可收款银行卡，"
                 "可用 receive_account_id 指定本人其他可用账户；"

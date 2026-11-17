@@ -17,3 +17,5 @@
 .nova-task-graph-node.status-done{background:#f3faf6}.nova-task-graph-node.status-waiting_user{background:#fffaf0}.nova-task-graph-node.status-failed{background:#fdf3f3}
 .nova-task-graph-node.status-cancelled,.nova-task-graph-node.status-skipped{background:#f6f6f8;color:#8a8c99;border-style:dashed}.nova-task-graph-node.status-cancelled span,.nova-task-graph-node.status-skipped span{text-decoration:line-through}
 .nova-task-graph-node.status-blocked,.nova-task-graph-node.status-not_started{background:#fafafc}
+
+.nova-task-graph.has-changes .nova-task-graph-node:not(.is-changed){opacity:.72}.nova-task-graph.has-changes .nova-task-graph-node.is-changed{box-shadow:0 0 0 1px #7b68c9 inset}

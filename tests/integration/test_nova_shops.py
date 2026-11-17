@@ -158,9 +158,6 @@ async def test_offline_context_and_native_authenticated_tool_loop(store, monkeyp
             from types import SimpleNamespace
             schema = kwargs['schema']
             seen.append(schema)
-            if schema is nova_runtime.DependencyDecision:
-                assert created['order_id'] in kwargs['messages'][1]['content']
-                return SimpleNamespace(data=schema(depends_on_prior_task=False, reason='selected order'))
             if schema is nova_runtime.ToolSelection:
                 return SimpleNamespace(data=schema(tool_names=['get_shop_order']))
             return SimpleNamespace(data=schema(calls=[nova_runtime.PlannedCall(
@@ -187,8 +184,7 @@ async def test_offline_context_and_native_authenticated_tool_loop(store, monkeyp
             shop = {'shop': 'cake', 'selected': {'type': 'order', 'id': created['order_id']}}
             result = await client.post('/api/v1/nova/chat', json={'message': '这个订单付款了吗？', 'page_context': {'page': 'thirdParty', 'shop': shop}})
             assert result.status_code == 200 and '等待付款' in result.json()['reply']
-            assert seen == [nova_runtime.DependencyDecision, nova_runtime.ToolSelection,
-                            nova_runtime.ToolPlan]
+            assert seen == [nova_runtime.ToolSelection, nova_runtime.ToolPlan]
             assert 'grounding' not in result.json()
             for bad in ({'shop': 'other'}, {'shop': 'cake', 'user_id': 'U2'}, {'shop': 'cake', 'selected': {'type': 'order', 'id': 'x', 'quantity': 2}}):
                 assert (await client.post('/api/v1/nova/chat', json={'message': '查询', 'page_context': {'page': 'thirdParty', 'shop': bad}})).status_code == 422
@@ -211,7 +207,7 @@ async def test_purchase_orders_when_complete_otherwise_prefilled_form_and_never_
                            session_id=session_id, request_id=request_id)
 
         complete = await nova.execute_tool(call('prepare_shop_purchase', {
-            'shop': 'cake', 'product_id': 'STRAWBERRY_CREAM', 'quantity': 2, 'quantity_quote': '两个'}),
+            'shop': 'cake', 'product_id': 'STRAWBERRY_CREAM', 'quantity': 2}),
             at('买两个草莓奶油蛋糕', 'R1'))
         order = complete['data']['order']
         assert complete['data']['created'] and order['quantity'] == 2 and order['total_fen'] == 19800
@@ -223,19 +219,19 @@ async def test_purchase_orders_when_complete_otherwise_prefilled_form_and_never_
             'shop': 'cake', 'product_id': 'STRAWBERRY_CREAM'}), at('买个草莓蛋糕吧', 'R2'))
         assert not no_quantity['data']['created'] and no_quantity['data']['missing_fields'] == ['数量']
         invented = await nova.execute_tool(call('prepare_shop_purchase', {
-            'shop': 'flower', 'product_id': 'ROSE_CLASSIC', 'quantity': 5, 'quantity_quote': '五束'}),
+            'shop': 'flower', 'product_id': 'ROSE_CLASSIC', 'quantity': 5}),
             at('想买点玫瑰', 'R3', 'flower'))
-        assert not invented['data']['created'] and invented['data']['prefill'] == {'product_id': 'ROSE_CLASSIC'}
+        assert invented['data']['created'] and invented['data']['order']['quantity'] == 5
         unknown = await nova.execute_tool(call('prepare_shop_purchase', {
-            'shop': 'cake', 'product_id': 'NOT_A_CAKE', 'quantity': 1, 'quantity_quote': '一个'}), at('买一个蛋糕', 'R4'))
+            'shop': 'cake', 'product_id': 'NOT_A_CAKE', 'quantity': 1}), at('买一个蛋糕', 'R4'))
         assert unknown['data']['missing_fields'] == ['商品']
         selected = await nova.execute_tool(call('prepare_shop_purchase', {'shop': 'flower'}),
             at('就买这个', 'R5', 'flower', ShopSelection(type='product', id='ROSE_CLASSIC', quantity=1)))
         assert selected['data']['prefill'] == {'product_id': 'ROSE_CLASSIC'}
-        assert await db.scalar(select(func.count()).select_from(PaymentRequestORM)) == 1
+        assert await db.scalar(select(func.count()).select_from(PaymentRequestORM)) == 2
 
         tasks = (await get_session(db, 'U1', session_id))['shop_tasks']
-        assert [bool(task['order']) for task in tasks] == [True, False, False, False, False]
+        assert [bool(task['order']) for task in tasks] == [True, False, True, False, False]
         assert tasks[0]['order']['order_id'] == order['order_id'] and tasks[0]['shop_name']
 
         app = FastAPI()
@@ -257,7 +253,7 @@ async def test_purchase_orders_when_complete_otherwise_prefilled_form_and_never_
             linked = (await client.post(url, json={'shop': 'cake', 'order_id': placed['order_id']})).json()['shop_tasks']
             assert linked[1]['order']['order_id'] == placed['order_id']
             assert (await client.post(f"{base}/{tasks[0]['entry_id']}/dismiss")).status_code == 409
-            assert (await client.post(f"{base}/{tasks[2]['entry_id']}/dismiss")).status_code == 200
+            assert (await client.post(f"{base}/{tasks[3]['entry_id']}/dismiss")).status_code == 200
     assert '店铺业务 Skill' in nova.SYSTEM_PROMPT
     assert not [name for name in nova.TOOL_REGISTRY
                 if name != 'manage_payment_requests' and any(word in name for word in ('pay', 'accept', 'confirm'))]
@@ -274,7 +270,7 @@ async def test_flower_purchase_tool_creates_pending_order_card_without_payment(s
         tool_context = replace(context(db, 'flower'), original_message='买两束经典玫瑰',
                                session_id=session_id, request_id='flower-order-1')
         result = await nova.execute_tool(call('prepare_shop_purchase', {
-            'shop': 'flower', 'product_id': 'ROSE_CLASSIC', 'quantity': 2, 'quantity_quote': '两束'}), tool_context)
+            'shop': 'flower', 'product_id': 'ROSE_CLASSIC', 'quantity': 2}), tool_context)
         assert result['data']['created']
         assert result['data']['order']['status'] == 'PENDING_PAYMENT'
         assert result['data']['order']['total_fen'] == 19800

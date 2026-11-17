@@ -17,12 +17,12 @@ async def test_pending_purchase_does_not_become_planning_dependency(store,http_s
     responses=[Intent(intent='purchase',product_refs=['B017'],amount_fen=100000),
         Intent(intent='allocate',semantic=SemanticFrame()),
         Intent(intent='allocate',semantic=SemanticFrame.model_validate({'patches':[
-            {'field':'investment_budget','op':'set','quote':'投入5成','budget':{'mode':'proportion','ratio':'0.5','base':'available_cash'}}]})),
+            {'field':'investment_budget','op':'set','budget':{'mode':'proportion','ratio':'0.5','base':'available_cash'}}]})),
         Intent(intent='allocate',semantic=SemanticFrame.model_validate({'patches':[
-            {'field':'horizon','op':'set','quote':'半年','horizon':{'unit':'months','count':6,'text':'半年'}},
-            {'field':'investment_goal','op':'set','quote':'兼顾两者','goal':'balanced'}]})),
+            {'field':'horizon','op':'set','horizon':{'unit':'months','count':6,'text':'半年'}},
+            {'field':'investment_goal','op':'set','goal':'balanced'}]})),
         Intent(intent='modify',semantic=SemanticFrame.model_validate({'patches':[
-            {'field':'declared_assets','op':'set','quote':'我有2万','amount_fen':2000000}]})),
+            {'field':'declared_assets','op':'set','amount_fen':2000000}]})),
         Intent(intent='assets')]
     async def recorded(text,context):
         assert 'recent_turns' in context and 'last_question' in context

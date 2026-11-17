@@ -15,7 +15,7 @@ const STATUS: Record<NovaTaskGraphNode['status'], string> = {
 };
 const W = 148, H = 64, GAP_X = 14, GAP_Y = 34, PAD = 8;
 
-/** 只读任务图：按依赖层级自上而下排列，节点是子目标而非工具调用。 */
+/** 只读任务图：对话任务空间中的一张图，按依赖层级自上而下排列；本轮变化的节点加强调。 */
 export default function NovaTaskGraph({ graph, streaming }: { graph: Graph; streaming?: boolean }) {
   const [open, setOpen] = useState(Boolean(streaming));
   const [selected, setSelected] = useState<string | null>(null);
@@ -31,10 +31,11 @@ export default function NovaTaskGraph({ graph, streaming }: { graph: Graph; stre
   }
   const detail = graph.nodes.find(node => node.id === selected);
   const markerId = `nova-graph-arrow-${graph.graph_id}-${graph.version}`;
+  const changed = graph.nodes.filter(node => node.changed).length;
 
-  return <details className="nova-task-graph" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
+  return <details className={`nova-task-graph${changed && changed < graph.nodes.length ? ' has-changes' : ''}`} open={open} onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>
-      <span>任务规划 · {graph.nodes.length} 步{graph.version > 1 ? ` · 第 ${graph.version} 版` : ''}</span>
+      <span>任务规划 · {graph.nodes.length} 步{graph.version > 1 ? ` · 第 ${graph.version} 版` : ''}{changed && changed < graph.nodes.length ? ` · 本轮更新 ${changed} 步` : ''}</span>
       <span className={`nova-task-graph-outcome is-${graph.state}`}>{STATE[graph.state] ?? graph.state}</span>
     </summary>
     {graph.rationale && <p className="nova-task-graph-rationale">{graph.rationale}</p>}
@@ -53,7 +54,7 @@ export default function NovaTaskGraph({ graph, streaming }: { graph: Graph; stre
         </svg>
         {graph.nodes.map(node => {
           const at = place.get(node.id)!;
-          return <button key={node.id} type="button" className={`nova-task-graph-node is-${node.kind} status-${node.status}${selected === node.id ? ' is-selected' : ''}`}
+          return <button key={node.id} type="button" className={`nova-task-graph-node is-${node.kind} status-${node.status}${node.changed ? ' is-changed' : ''}${selected === node.id ? ' is-selected' : ''}`}
             style={{ left: at.x, top: at.y, width: W, height: H }} aria-pressed={selected === node.id}
             onClick={() => setSelected(current => current === node.id ? null : node.id)}>
             <small>{STATUS[node.status] ? `${STATUS[node.status]} · ` : ''}{KIND[node.kind] ?? node.kind}{node.domain_names.length ? ` · ${node.domain_names.join('、')}` : ''}</small>

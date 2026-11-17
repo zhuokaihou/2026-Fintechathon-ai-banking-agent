@@ -84,7 +84,7 @@ async def test_missing_assessment_uses_gate_prompt_and_opens_assessment_first(st
 
 
 @pytest.mark.asyncio
-async def test_planning_tool_leaves_knowledge_intro_to_runtime_and_replays(store,monkeypatch):
+async def test_planning_tool_opens_card_without_knowledge_reply_and_replays(store,monkeypatch):
     model=AsyncMock(return_value=SimpleNamespace(data=agent.IntentBatch(intents=[agent.WealthIntent(kind='planning')])))
     monkeypatch.setattr(agent.llm,'generate_structured',model)
     monkeypatch.setattr(agent,'HttpWealthBankApi',lambda:SimpleNamespace(assets=AsyncMock(return_value={'context_id':'test'})))
@@ -149,9 +149,7 @@ async def test_chat_risk_answer_updates_pending_planning_card(store,monkeypatch)
         await conversation(db,assessed=False)
         opened=await agent.manage(agent.WealthPlanningArguments(),replace(context(db),original_message='开始理财'))
         card=opened['wealth_cards'][0]
-        answer=agent.WealthRiskArguments(action='answer',task_id=card['task_id'],answers={'payment':2},
-            answer_evidence={'payment':agent.RiskAnswerEvidence(
-                question_quote='财务支付能力',option_quote='稳定结余')})
+        answer=agent.WealthRiskArguments(action='answer',task_id=card['task_id'],answers={'payment':2})
         updated=await agent.manage_risk(answer,replace(context(db,'answer-pending'),
             original_message='财务支付能力选稳定结余'))
         assert len(updated['wealth_cards'])==1
@@ -179,13 +177,12 @@ async def test_main_model_can_select_visible_planning_product_and_fill_budget(st
         card=next(c for c in picked['wealth_cards'] if c['task_id']=='NW-direct-plan')
         assert card['command']['products'][0]['product_id']=='B017'
         budget=await agent.manage(agent.WealthPlanningArguments(kind='planning',task_id='NW-direct-plan',
-            cash_field='invest',cash_yuan='1000',cash_quote='本次投资1000元'),
+            cash_field='invest',cash_yuan='1000'),
             replace(context(db,'budget'),original_message='本次投资1000元'))
         card=next(c for c in budget['wealth_cards'] if c['task_id']=='NW-direct-plan')
         assert card['command']['cash_yuan']=='1000' and card['command']['products'][0]['product_id']=='B017'
         advanced=await agent.manage(agent.WealthPlanningArguments(kind='planning',task_id='NW-direct-plan',
-            candidate_indices=[1],selection_operation='add',advance='continue',
-            advance_quote='继续核对'),replace(context(db,'pick-and-continue'),
+            candidate_indices=[1],selection_operation='add',advance='continue'),replace(context(db,'pick-and-continue'),
             original_message='选第一个产品并继续核对'))
         card=next(c for c in advanced['wealth_cards'] if c['task_id']=='NW-direct-plan')
         assert card['command']['products'][0]['product_id']=='B017'
@@ -208,8 +205,7 @@ async def test_main_model_can_prefill_redeem_from_visible_holding(store,monkeypa
                             'selected_products':[],'completed_stages':[]}}))
         await db.commit()
         result=await agent.manage(agent.WealthPositionsArguments(kind='redeem',task_id='NW-direct-holdings',
-            candidate_indices=[1],redemption_input='market_value',redemption_value='100',
-            redemption_quote='赎回100元'),replace(context(db,'redeem'),
+            candidate_indices=[1],redemption_input='market_value',redemption_value='100'),replace(context(db,'redeem'),
             original_message='赎回第一个持仓，赎回100元'))
         card=next(c for c in result['wealth_cards'] if c['task_id']=='NW-direct-holdings')
         assert card['command']['kind']=='redeem'

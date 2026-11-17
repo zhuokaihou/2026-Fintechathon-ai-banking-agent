@@ -33,7 +33,7 @@ export function useNovaBillState({turn,failure,sessionRef}:TurnInput, actions:{
     if (!turn || sessionRef.current !== turn.sessionId) return;
     const {reply,sessionId} = turn;
     if (reply.bill_result_cards) actions.mergeResults(reply.bill_result_cards);
-    if (reply.task_graph) actions.mergeGraphs([reply.task_graph]);
+    if (reply.task_graphs?.length) actions.mergeGraphs(reply.task_graphs);
     else if (actions.hasGraphs) actions.refreshGraphs();
     if (reply.tool_calls.some(call => call.name === 'prepare_bill_change')) {
       void getNovaBillActions(sessionId).then(items => {

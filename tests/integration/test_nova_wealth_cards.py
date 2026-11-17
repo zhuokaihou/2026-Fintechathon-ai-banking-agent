@@ -87,14 +87,13 @@ async def test_risk_tool_opens_form_and_accepts_grounded_partial_answer(store,mo
         opened=await agent.manage_risk(agent.WealthRiskArguments(),context(db))
         card=opened['wealth_cards'][0]
         assert card['command']['kind']=='assessment' and card['assessment_pending']
-        answer=agent.WealthRiskArguments(action='answer',task_id=card['task_id'],answers={'payment':2},
-            answer_evidence={'payment':agent.RiskAnswerEvidence(
-                question_quote='财务支付能力',option_quote='稳定结余')})
+        answer=agent.WealthRiskArguments(action='answer',task_id=card['task_id'],answers={'payment':2})
         continued=await agent.manage_risk(answer,replace(context(db,'risk-answer'),
             original_message='财务支付能力选稳定结余'))
         assert continued['wealth_cards'][0]['view_context']['risk_answers']=={'payment':2}
+        invalid=agent.WealthRiskArguments(action='answer',task_id=card['task_id'],answers={'missing':2})
         with pytest.raises(agent.WealthPolicyError):
-            await agent.manage_risk(answer,replace(context(db,'risk-invalid'),original_message='其他内容'))
+            await agent.manage_risk(invalid,replace(context(db,'risk-invalid'),original_message='其他内容'))
 
 
 @pytest.mark.asyncio
@@ -139,17 +138,15 @@ async def test_risk_answers_can_be_submitted_and_confirmed_from_explicit_chat(st
     answers={key:2 for key,_,_ in QUESTIONS}
     clauses=[f'{title}：{options[2]}' for _,title,options in QUESTIONS]
     message='；'.join(clauses)+'；我是成年人，具有完全民事行为能力。'
-    evidence={key:agent.RiskAnswerEvidence(question_quote=title,option_quote=options[2])
-              for key,title,options in QUESTIONS}
     async with store() as db:
         await conversation(db)
         submitted=await agent.manage_risk(agent.WealthRiskArguments(action='submit',answers=answers,
-            answer_evidence=evidence,adult_quote='我是成年人，具有完全民事行为能力'),
+            adult_declared=True),
             replace(context(db,'risk-submit'),original_message=message))
         assert '请由本人确认' in submitted['reply']
         assert submitted['wealth_cards'][0]['assessment_pending']
         confirmed=await agent.manage_risk(agent.WealthRiskArguments(action='confirm',
-            task_id=submitted['wealth_cards'][0]['task_id'],confirm_quote='确认本次风险评估结果'),
+            task_id=submitted['wealth_cards'][0]['task_id'],confirm_requested=True),
             replace(context(db,'risk-confirm'),original_message='确认本次风险评估结果'))
         assert '已确认风险评估等级' in confirmed['reply']
         assert not confirmed['wealth_cards'][0]['assessment_pending']
@@ -166,7 +163,7 @@ async def test_main_model_can_advance_existing_form_with_grounded_free_phrase(st
             'command':{'kind':'planning','products':[]},'closed':False}))
         await db.commit()
         args=agent.WealthPlanningArguments(kind='planning',task_id='NW-advance',
-            advance='continue',advance_quote='接着核对')
+            advance='continue')
         result=await agent.manage(args.model_copy(update={'stage':'selected'}),replace(context(db,'new-advance'),
             original_message='我们接着核对选择'))
         assert result['wealth_cards'][0]['instruction']['stage']=='selected'
@@ -191,7 +188,7 @@ async def test_assets_and_valid_assessment_are_text_without_card(store,monkeypat
 @pytest.mark.asyncio
 @pytest.mark.parametrize('model_action',['confirm','continue','prepare'])
 async def test_natural_next_keeps_draft_but_cannot_confirm(store,monkeypatch,model_action):
-    fake_model(monkeypatch,agent.WealthIntent(kind='purchase',task_id='NW-focused',stage='purchase_review',advance='prepare',advance_quote='下一步'))
+    fake_model(monkeypatch,agent.WealthIntent(kind='purchase',task_id='NW-focused',stage='purchase_review',advance='prepare'))
     async with store() as db:
         await conversation(db)
         db.add(WealthConversationORM(session_id='NW-focused',user_id='U1',version=1,data={
@@ -204,8 +201,9 @@ async def test_natural_next_keeps_draft_but_cannot_confirm(store,monkeypatch,mod
         fake_model(monkeypatch,agent.WealthIntent(kind='purchase',task_id='NW-focused',stage='trade',advance=model_action))
         result=await agent.manage(agent.EmptyArguments(),replace(ctx,request_id='request-no-auto-consent',original_message='确认'))
         if model_action=='confirm':assert '手动' in result['reply']
-        else:assert '原文依据未能确认' in result['reply']
-        assert result['wealth_cards'][0]['instruction']['id']!= 'request-no-auto-consent'
+        else:assert result['wealth_cards'][0]['instruction']['action']==model_action
+        if model_action == 'confirm':
+            assert result['wealth_cards'][0]['instruction']['id']!= 'request-no-auto-consent'
         assert await db.scalar(select(func.count()).select_from(WealthOrderORM))==0
         assert await db.scalar(select(func.count()).select_from(WealthCashHoldORM))==0
 

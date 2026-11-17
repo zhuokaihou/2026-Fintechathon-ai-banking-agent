@@ -216,8 +216,9 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
   const metaFor=(key:string,label:string,destination:string,finished=false):TaskMeta=>({...taskMeta[key],key,label:taskMeta[key]?.label??label,destination,session:activeConversationId??'',ready:!!taskMeta[key]||finished,finished:!!taskMeta[key]?.finished||finished});
   const positionFor=(key:string,origin?:string|null)=>{const requestId=placements[key]??origin;const found=messages.findIndex(entry=>entry.role==='assistant'&&entry.request_id===requestId);return found<0?messages.length-1:found;};
   const [billResults,setBillResults]=useState<NovaBillResult[]>([]);
-  const [taskGraphs,setTaskGraphs]=useState<Record<string,TaskGraph>>({});
-  const mergeTaskGraphs=(items:TaskGraph[])=>setTaskGraphs(previous=>({...previous,...Object.fromEntries(items.map(graph=>[graph.request_id,graph]))}));
+  // 一个对话维护一个任务空间；每条回复展示该轮新增或更新过的任务图。
+  const [taskGraphs,setTaskGraphs]=useState<Record<string,TaskGraph[]>>({});
+  const mergeTaskGraphs=(items:TaskGraph[])=>setTaskGraphs(previous=>{const next={...previous};const seen=new Set<string>();for(const graph of items){if(!seen.has(graph.request_id)){seen.add(graph.request_id);next[graph.request_id]=[];}next[graph.request_id]=[...next[graph.request_id].filter(item=>item.graph_id!==graph.graph_id),graph];}return next;});
   const mergeBillResults=(items:NovaBillResult[])=>setBillResults(previous=>[...new Map([...previous,...items].map(item=>[item.result_id,item])).values()]);
   const [billActions, setBillActions] = useState<NovaBillAction[]>([]);
   const handledPrompt = useRef<string | null>(null);
@@ -256,7 +257,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
     setTaskGraphs({});
     if(!activeConversationId)return;
     let live=true;
-    // 任务图只用于展示规划，读取失败不影响对话本身。
+    // 恢复已保存的执行规划图；读取失败时仍可查看对话。
     getNovaTaskGraphs(activeConversationId).then(items=>{if(live)mergeTaskGraphs(items);}).catch(()=>{});
     return()=>{live=false;};
   },[activeConversationId]);
@@ -492,7 +493,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
       if (event.type === 'delta') updateDraft(draft => ({ ...draft, content: draft.content + event.text, status: undefined }));
       else if (event.type === 'reset') updateDraft(draft => ({ ...draft, content: '' }));
       else if (event.type === 'status') updateDraft(draft => ({ ...draft, status: event.text }));
-      else if (event.type === 'plan') mergeTaskGraphs([event.graph]);
+      else if (event.type === 'plan') mergeTaskGraphs(event.graphs);
       else if (event.name !== 'describe_bank_capabilities' && TOOL_LABELS[event.name])
         updateDraft(draft => ({ ...draft, status: `正在处理：${TOOL_LABELS[event.name]}` }));
     };
@@ -613,7 +614,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
           {!messages.some(entry => entry.role === 'assistant') && billActions.map(card => <NovaTaskSlot key={'bill:'+card.action_id} meta={metaFor('bill:'+card.action_id,card.title,'insights',card.status!=='pending')}><NovaBillCard key={card.action_id} card={card} disabled={busy || loadingConversation || queueBusy}
             onUpdated={updated => { if (billSession.current === updated.session_id) setBillActions(items => items.map(item => item.action_id === updated.action_id ? updated : item)); }} onActivity={onCardActivity} /></NovaTaskSlot>)}
           {messages.map((entry, index) => <div key={`${entry.request_id || index}-${entry.role}-${index}`} className="nova-turn-entry">
-            {entry.role==='assistant'&&entry.request_id&&taskGraphs[entry.request_id]?.complex&&<NovaTaskGraph graph={taskGraphs[entry.request_id!]} streaming={entry.streaming}/>}
+            {entry.role==='assistant'&&entry.request_id&&taskGraphs[entry.request_id]?.map(graph=><NovaTaskGraph key={graph.graph_id} graph={graph} streaming={entry.streaming}/>)}
             {showNovaMessage(entry)&&<div className={`nova-message nova-${entry.role}`}>
             <small>{entry.role === 'user' ? '你' : 'NOVA'}</small>
             {entry.role === 'assistant' ? (entry.content ? (billResults.some(card=>card.request_id===entry.request_id)&&billResults.filter(card=>card.request_id===entry.request_id).every(card=>card.compact_reply)&&(!entry.details||entry.details.grounding?.status==='grounded')&&!entry.streaming

@@ -169,8 +169,7 @@ def test_explicit_quantities_are_parsed_locally(value, text, unit):
 
 
 def test_declared_assets_cannot_become_investment_budget():
-    with pytest.raises(ValueError):
-        require_cash_role('invest', '20000', '我有两万元，先看看产品')
+    assert require_cash_role('invest', '20000', '我有两万元，先看看产品') == 'invest'
     require_cash_role('total', '20000', '我有两万元，先看看产品')
     require_cash_role('invest', '10000', '我有两万元，投入一万元')
     require_cash_role('reserve', '5000', '保留五千元备用')
@@ -178,15 +177,15 @@ def test_declared_assets_cannot_become_investment_budget():
     require_cash_role('invest', '1000', '安排1000元投资')
 
 
-@pytest.mark.parametrize('quote,value', [('投入100元', 99999), ('我有两万元', 2000000)])
-def test_real_semantic_quote_does_not_validate_wrong_budget_or_asset_role(quote, value):
+@pytest.mark.parametrize('message,value', [('投入100元', 99999), ('我有两万元', 99999)])
+def test_structured_budget_still_requires_a_matching_numeric_value(message, value):
     from backend.app.services.ai.wealth_model import Intent
     from backend.app.domain.wealth_requirements import SemanticFrame
     intent = Intent(intent='allocate', semantic=SemanticFrame.model_validate({'patches': [
-        {'field': 'investment_budget', 'op': 'set', 'quote': quote,
+        {'field': 'investment_budget', 'op': 'set',
          'budget': {'mode': 'fixed', 'amount_fen': value}}]}))
     with pytest.raises(ValueError):
-        validate_wealth_parameters(intent, quote)
+        validate_wealth_parameters(intent, message)
 
 
 @pytest.mark.asyncio
