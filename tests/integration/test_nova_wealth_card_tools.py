@@ -223,23 +223,13 @@ def test_catalog_routes_wanting_to_invest_or_recommend_to_the_recommendation_car
 
 
 @pytest.mark.asyncio
-async def test_update_keeps_the_planning_workflow_the_user_switched_to_on_a_recommendation_card(store, bank):
-    from backend.app.services.ai.wealth_steps import effective_kind
+async def test_recommendation_card_cannot_be_updated_as_a_planning_card(store, bank):
+    """规划卡与推荐卡互不转换：改变办理方式须 cancel 原卡后 create 另一种卡。"""
     async with store() as db:
         await conversation(db)
-        add_card(db, 'NW-switched', 'recommend', workflow='planning', workflow_request_id='prior',
-                 selected_products=[PRODUCT], completed_stages=['match', 'cash_management'])
+        add_card(db, 'NW-recommend', 'recommend', selected_products=[PRODUCT], completed_stages=['match'])
         await db.commit()
-        wrong = await call(context(db), 'wealth_purchase',
-                           {'action': 'update', 'card_id': 'NW-switched', 'items': [{'amount_fen': 100000}]},
-                           '金额1000元', 'r-wrong')
-        assert wrong['error'] == 'WEALTH_TASK_KIND_MISMATCH' and '切换为整体规划' in wrong['message']
         result = await call(context(db), 'wealth_planning',
-                            {'action': 'update', 'card_id': 'NW-switched', 'budget_field': 'invest', 'budget_fen': 100000},
-                            '本次投资1000元', 'r-budget-switched')
-        card = card_of(result, 'NW-switched')
-        assert card['request_id'] == 'r-budget-switched'
-        assert card['view_context']['workflow'] == 'planning'
-        assert card['view_context']['workflow_request_id'] == card['request_id']
-        assert effective_kind(card) == 'planning'
-        assert card['view_context']['completed_stages'] == ['match', 'cash_management']
+                            {'action': 'update', 'card_id': 'NW-recommend', 'budget_field': 'invest', 'budget_fen': 100000},
+                            '本次投资1000元', 'r-budget-mismatch')
+        assert result['error'] == 'WEALTH_TASK_KIND_MISMATCH' and 'wealth_purchase' in result['message']

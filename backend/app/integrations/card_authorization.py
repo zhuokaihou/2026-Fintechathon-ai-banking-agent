@@ -23,7 +23,10 @@ CARD_PERMISSION_LEVELS = {
     "card_set_channels": "red",
     "card_unlock": "red",
     "card_report_lost": "red",
+    # 批量修改的实际级别取其中各项的最高级别（见 permission_level），此处记录可能的最高级别。
+    "card_batch_update": "red",
 }
+LEVEL_ORDER = ("green", "yellow", "red")
 CARD_RISK_REDUCING_ACTIONS = {"card_set_transaction_limits", "card_adjust_credit_limit", "card_set_channels"}
 
 CONFIRMATION_TTL = timedelta(minutes=10)
@@ -59,15 +62,26 @@ def operation_digest(*, action: str, card_id: str | None, card_state_version: in
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
-def permission_level(action: str, *, raises_risk: bool) -> str:
-    """服务端定级；未列出的动作按最高级别处理，降低风险的方向型变更只需本人确认。"""
+def _item_level(action: str, raises_risk: bool) -> str:
     level = CARD_PERMISSION_LEVELS.get(action, "red")
     if action in CARD_RISK_REDUCING_ACTIONS and not raises_risk:
         level = "yellow"
+    return level
+
+
+def permission_level(action: str, *, raises_risk: bool, items: list[dict] | None = None) -> str:
+    """服务端定级；未列出的动作按最高级别处理，降低风险的方向型变更只需本人确认。
+    批量修改按其中要求最高的一项定级：任一项需要验证码，整批都需要验证码。"""
+    if action == "card_batch_update":
+        levels = [_item_level(item["action"], item["raises_risk"]) for item in items or []]
+        level = max(levels, key=LEVEL_ORDER.index) if levels else "red"
+    else:
+        level = _item_level(action, raises_risk)
     from ..services.audit.writer import emit
     emit(action="card.permission", phase="decision", outcome="checked", domain="cards",
          source_module="authorization.cards", permission_level=level,
          facts={"action": action, "raises_risk": raises_risk, "rule_id": "card-permission-v1",
+                "items": [item["action"] for item in items or []],
                 "requires_confirmation": True, "requires_mfa": level == "red"})
     return level
 
@@ -122,7 +136,8 @@ async def open_operation(db: AsyncSession, *, user_id: str, operation_id: str, a
         operation_id=operation_id, user_id=user_id, action=action, card_id=card_id,
         card_state_version=card_state_version, params=params, preview=preview,
         param_digest=digest,
-        permission_level=permission_level(action, raises_risk=preview.get("raises_risk", True)),
+        permission_level=permission_level(action, raises_risk=preview.get("raises_risk", True),
+                                          items=preview.get("items")),
         status=AWAITING_CONFIRMATION, failed_verifications=0,
         expires_at=datetime.now(timezone.utc) + CONFIRMATION_TTL,
     )

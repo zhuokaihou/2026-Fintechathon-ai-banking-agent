@@ -110,7 +110,7 @@ type ToolCall = NovaCompletedTurn['reply']['tool_calls'][number];
 const callDomain = (call: ToolCall): string | undefined => {
   if (call.name !== 'manage_task_card') return undefined;
   const type = (call.result.card as { card_type?: string } | null | undefined)?.card_type;
-  if (type === 'card_operation') return 'card';
+  if (type === 'card_operation' || type === 'card_virtual' || type === 'card_select') return 'card';
   return type?.startsWith('wealth_') ? 'wealth' : type;
 };
 

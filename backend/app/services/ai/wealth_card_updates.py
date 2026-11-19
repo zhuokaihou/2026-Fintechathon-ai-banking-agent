@@ -250,10 +250,6 @@ def _card_data(turn, index, intent, command, refs, prior, pending_advance, paren
         data['origin_kind'] = 'positions'
     if prior and prior.get('view_context'):
         data['view_context'] = deepcopy(prior['view_context'])
-        # 本人在卡上切换的工作流（如推荐卡改走整体规划）只在 workflow_request_id 等于卡片 request_id 时生效。
-        # 本次更新会换新的 request_id，必须让仍然有效的工作流跟着换过去，否则卡片会退回原工作流、步骤错乱。
-        if prior.get('request_id') and data['view_context'].get('workflow_request_id') == prior['request_id']:
-            data['view_context']['workflow_request_id'] = turn.context.request_id
         if intent.kind in ('planning', 'recommend', 'purchase', 'redeem'):
             data['view_context']['selected_products'] = refs
             if intent.kind != 'redeem':
@@ -262,8 +258,8 @@ def _card_data(turn, index, intent, command, refs, prior, pending_advance, paren
             if intent.cash_yuan is not None:
                 data['view_context']['cash_yuan'] = command['cash_yuan']
                 data['view_context']['cash_field'] = 'investment' if command['cash_field'] == 'invest' else command['cash_field']
-    # 已指定产品的目标推荐可跳过匹配和候选步骤；卡片若已切换到整体规划流程，则沿用规划自己的步骤。
-    if refs and intent.kind in ('recommend', 'purchase') and wealth_steps.effective_kind(data) != 'planning':
+    # 已指定产品的目标推荐可跳过匹配和候选步骤。
+    if refs and intent.kind in ('recommend', 'purchase'):
         view_context = data.setdefault('view_context', {})
         view_context['completed_stages'] = list(dict.fromkeys([*view_context.get('completed_stages', []),
                                                                'match', 'candidates', 'selected']))

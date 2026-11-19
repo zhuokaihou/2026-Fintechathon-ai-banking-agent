@@ -4,6 +4,7 @@ export const ACTION_LABELS: Record<bank.CardAction, string> = {
   card_apply_virtual: '申请虚拟卡', card_set_transaction_limits: '设置交易限额',
   card_adjust_credit_limit: '调整信用额度', card_unlock: '解锁卡片', card_report_lost: '挂失',
   card_lock: '锁定卡片', card_cancel_virtual: '注销虚拟卡', card_reissue: '挂失补卡', card_set_channels: '设置交易渠道',
+  card_batch_update: '批量修改卡片设置',
 };
 
 export const ACTION_HINTS: Partial<Record<bank.CardAction, string>> = {

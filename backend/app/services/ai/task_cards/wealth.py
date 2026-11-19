@@ -141,8 +141,7 @@ def _products(items, amounts: dict | None = None) -> list[dict]:
 
 def card_view(card: dict) -> dict:
     """卡上可见的内容：当前步骤、候选（显示序号即 candidate_index）、已选产品与金额、规划预算、赎回数量与状态。"""
-    from ..wealth_steps import effective_kind
-    kind = effective_kind(card)
+    kind = (card.get("command") or {}).get("kind")
     command = card.get("command") or {}
     view = card.get("view_context") or {}
     selected = view["selected_products"] if "selected_products" in view else command.get("products", [])
@@ -152,7 +151,8 @@ def card_view(card: dict) -> dict:
     status = "CANCELLED" if card.get("closed") else "PAUSED" if card.get("paused") else (
         "AWAITING_USER" if card.get("execution_plan_id") else "DRAFT")
     fields = {"kind": kind, "stage": tools._current_stage(card) if not card.get("parent_task_id") else None,
-              "completed_stages": view.get("completed_stages", []), "selected_products": _products(selected, amounts)}
+              "completed_stages": view.get("completed_stages", []), "selected_products": _products(selected, amounts),
+              "execution_submitted": bool(card.get("execution_submitted"))}
     if kind == "planning":
         fields.update(cash_field=view.get("cash_field") or command.get("cash_field"),
                       cash_yuan=view.get("cash_yuan") or command.get("cash_yuan"))

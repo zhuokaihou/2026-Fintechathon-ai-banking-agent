@@ -158,8 +158,8 @@ async def card_session(db, page='home', **fields):
     return replace(context(db, page, **fields), session_id=session_id, request_id='REQ-card-1')
 
 
-def card_call(tool_action, task_id=None, submit=False, clear=None, **fields):
-    arguments = {'action': tool_action, 'card_type': 'card_operation'}
+def card_call(tool_action, task_id=None, submit=False, clear=None, card_type='card_operation', **fields):
+    arguments = {'action': tool_action, 'card_type': card_type}
     if task_id is not None:
         arguments['card_id'] = task_id
     changes = {}
@@ -170,12 +170,18 @@ def card_call(tool_action, task_id=None, submit=False, clear=None, **fields):
     if submit:
         changes['submit'] = True
     if changes:
-        arguments['card_operation'] = changes
+        arguments[card_type] = changes
     return call('manage_task_card', arguments)
 
 
-def card_url(ctx, card_id, suffix):
-    return f"/api/v1/nova/task-sessions/{ctx.session_id}/cards/card_operation/{card_id}/{suffix}"
+def card_url(ctx, card_id, suffix, card_type='card_operation'):
+    return f"/api/v1/nova/task-sessions/{ctx.session_id}/cards/{card_type}/{card_id}/{suffix}"
+
+
+async def confirm(client, operation_id):
+    view = (await client.get(f"/api/v1/cards/operations/{operation_id}", headers=headers())).json()
+    return await client.post(f"/api/v1/cards/operations/{operation_id}/confirm", headers=headers(),
+                             json={'digest': view['digest']})
 
 
 @pytest.mark.asyncio
@@ -183,9 +189,10 @@ async def test_agent_generates_confirmation_that_only_the_user_confirms(client, 
     from backend.app.services.ai.grounding import evidence_for
     from backend.app.services.ai.nova_session_view import get_session
     ctx = await card_session(db, 'cards', cards=CardContext(selected_card_id='C1'))
-    result = await nova.execute_tool(card_call('create', action='card_lock', submit=True), ctx)
+    result = await nova.execute_tool(card_call('create', status_action='card_lock', submit=True), ctx)
     card = result['card']
-    assert card['fields']['card_id'] == 'C1' and card['status'] == 'AWAITING_CONFIRMATION'
+    assert card['card_type'] == 'card_operation' and card['fields']['card_id'] == 'C1'
+    assert card['status'] == 'AWAITING_CONFIRMATION' and card['fields']['tab'] == 'card_lock'
     operation = card['operation']
     assert operation['operation_id'].startswith('NOVA-') and operation['permission_level'] == 'yellow'
     assert '尚未执行' in result['reply'] and 'digest' not in json.dumps(card)
@@ -193,10 +200,8 @@ async def test_agent_generates_confirmation_that_only_the_user_confirms(client, 
     assert (await db.get(CardORM, 'C1', populate_existing=True)).status == 'ACTIVE'
 
     # 只有本人能在卡片授权接口确认；他人看不到。
-    view = (await client.get(f"/api/v1/cards/operations/{operation['operation_id']}", headers=headers())).json()
     assert (await client.get(f"/api/v1/cards/operations/{operation['operation_id']}", headers=headers('U2'))).status_code == 404
-    done = await client.post(f"/api/v1/cards/operations/{operation['operation_id']}/confirm", headers=headers(),
-                             json={'digest': view['digest']})
+    done = await confirm(client, operation['operation_id'])
     assert done.json()['status'] == 'COMPLETED'
     assert (await db.get(CardORM, 'C1', populate_existing=True)).status == 'LOCKED'
     task = (await get_session(db, 'U1', ctx.session_id))['card_operations'][0]
@@ -204,58 +209,93 @@ async def test_agent_generates_confirmation_that_only_the_user_confirms(client, 
 
 
 @pytest.mark.asyncio
-async def test_card_task_fills_unmentioned_fields_and_levels_by_direction(db):
-    ctx = await card_session(db, 'cards', cards=CardContext(selected_card_id='C1'))
-    overseas = await nova.execute_tool(card_call('create', action='card_set_channels', overseas_enabled=True, submit=True), ctx)
-    assert overseas['card']['operation']['permission_level'] == 'red'
-    assert [change['field'] for change in overseas['card']['operation']['changes']] == ['overseas_enabled']
-    assert '关闭 → 开启' in overseas['reply'] and 'True' not in overseas['reply']
-    lower = await nova.execute_tool(card_call('create', action='card_set_transaction_limits', daily_txn_limit='30000',
-                                              submit=True), replace(ctx, request_id='REQ-card-2'))
-    assert lower['card']['operation']['permission_level'] == 'yellow'
-    assert [change['after'] for change in lower['card']['operation']['changes']] == [1_000_000, 3_000_000]
-    assert lower['card']['fields']['single_txn_limit'] == '10000.00'
-    apply = await nova.execute_tool(card_call('create', action='card_apply_virtual', account_id='A1', submit=True),
-                                    replace(ctx, request_id='REQ-card-3'))
-    assert apply['card']['fields']['card_id'] is None
-    assert apply['card']['operation']['changes'][0]['after'] == '****0001'
-    assert await db.scalar(select(func.count()).select_from(CardOperationORM)) == 3
+async def test_comprehensive_card_submits_all_pending_changes_with_the_strictest_verification(client, db):
+    ctx = await card_session(db)
+    opened = await nova.execute_tool(card_call('create', card_id='C1', daily_txn_limit='30000', overseas_enabled=True,
+                                               status_action='card_lock'), ctx)
+    card = opened['card']
+    assert card['pending_changes'] == ['锁定卡片', '单日限额 50,000.00 元 → 30,000.00 元', '开启境外交易']
+    assert {item['option_id'] for item in card['options']['tabs'] if item['pending']} == {
+        'card_lock', 'card_set_transaction_limits', 'card_set_channels'}
+    assert card['fields']['single_txn_limit'] == '10000.00' and card['blocking'] is None
+    submitted = await nova.execute_tool(card_call('update', card['card_id'], submit=True), replace(ctx, request_id='REQ-card-2'))
+    operation = submitted['card']['operation']
+    # 调低限额只需确认，但打开境外交易需要验证码：整份按最高的一项要求验证码。
+    assert operation['action'] == 'card_batch_update' and operation['permission_level'] == 'red'
+    assert operation['batch_actions'] == ['card_set_transaction_limits', 'card_set_channels', 'card_lock']
+    assert [change['field'] for change in operation['changes']] == ['single_txn_limit_fen', 'daily_txn_limit_fen',
+                                                                   'overseas_enabled', 'status']
+    assert '验证码' in submitted['reply']
+    assert (await confirm(client, operation['operation_id'])).json()['status'] == 'AWAITING_MFA'
+    assert await db.scalar(select(func.count()).select_from(CardOperationORM)) == 1
+
+
+@pytest.mark.asyncio
+async def test_virtual_card_task_applies_with_a_debit_account(db):
+    ctx = await card_session(db)
+    result = await nova.execute_tool(card_call('create', card_type='card_virtual', account_id='A1', submit=True), ctx)
+    card = result['card']
+    assert card['card_type'] == 'card_virtual' and card['fields']['account_id'] == 'A1'
+    assert card['operation']['permission_level'] == 'yellow'
+    assert card['operation']['changes'][0]['after'] == '****0001'
     assert await db.scalar(select(func.count()).select_from(CardORM).where(CardORM.is_virtual.is_(True))) == 0
 
 
 @pytest.mark.asyncio
-async def test_card_task_degrades_invalid_fields_and_reports_bank_rejection(db):
+async def test_select_card_carries_the_intent_and_hands_over_to_the_comprehensive_card(client, db):
+    from backend.app.services.ai import task_graph_status
     ctx = await card_session(db)
-    missing = await nova.execute_tool(card_call('create', action='card_lock', submit=True), ctx)
-    assert missing['card']['missing_fields'] == ['目标卡片'] and missing['submit_error']['code'] == 'CARD_TASK_INCOMPLETE'
-    foreign = await nova.execute_tool(card_call('create', action='card_lock', card_id='C3'), replace(ctx, request_id='REQ-card-2'))
-    assert foreign['rejected'] == ['目标卡片'] and foreign['card']['fields']['card_id'] is None
-    assert 'C3' not in {item['option_id'] for item in foreign['card']['options']['cards']}
-    locked = await nova.execute_tool(card_call('create', action='card_lock', card_id='C2', submit=True),
-                                     replace(ctx, request_id='REQ-card-3'))
-    assert locked['rejected'] == ['操作'] and 'submit_error' not in locked
-    assert locked['card']['fields']['action'] == 'card_set_transaction_limits'
-    for arguments in ({'action': 'card_adjust_credit_limit', 'card_id': 'C2', 'credit_limit': '1.001'},
-                      {'action': 'card_delete'}):
-        bad = await nova.execute_tool(card_call('create', **arguments), replace(ctx, request_id='REQ-card-4'))
-        assert bad['error'] == 'INVALID_ARGUMENTS'
-    over = await nova.execute_tool(card_call('create', action='card_set_transaction_limits', card_id='C1',
-                                             single_txn_limit='80000', submit=True), replace(ctx, request_id='REQ-card-5'))
-    assert over['submit_error'] and over['card']['notice'] == over['submit_error']['message']
-    assert over['card']['fields']['single_txn_limit'] == '80000' and over['card']['status'] == 'DRAFT'
-    assert await db.scalar(select(func.count()).select_from(CardOperationORM)) == 0
+    # 只有 C1 能改限额（C2 已锁定）：不打开选卡卡，直接为 C1 打开综合卡并带上单笔限额。
+    single = await nova.execute_tool(card_call('create', card_type='card_select', single_txn_limit='4000'), ctx)
+    assert single['card']['card_type'] == 'card_operation' and single['card']['fields']['card_id'] == 'C1'
+    assert single['card']['fields']['single_txn_limit'] == '4000' and '已直接选定' in single['reply']
+
+    # 已有未完成的 C1 综合卡；本人明确说是另一张卡时才打开选卡卡。
+    lost = await nova.execute_tool(card_call('create', card_type='card_select', status_action='card_report_lost',
+                                             other_card=True), replace(ctx, request_id='REQ-card-2'))
+    router = lost['card']
+    assert router['card_type'] == 'card_select' and router['fields']['intent_summary'] == '卡片挂失'
+    assert {item['option_id'] for item in router['options']['cards']} == {'C1', 'C2'}
+    assert router['missing_fields'] == ['要办理的银行卡'] and '要办理：卡片挂失' in lost['reply']
+    states = await task_graph_status.card_states(replace(ctx, request_id='REQ-card-3'))
+    assert states[router['card_id']]['state'] == 'waiting_user'
+
+    picked = await client.post(card_url(ctx, router['card_id'], 'changes', 'card_select'), headers=headers(), json={
+        'request_id': 'REQ-user-pick', 'card_version': router['version'], 'changes': {'set': {'card_id': 'C2'}}})
+    assert picked.status_code == 200, picked.text
+    card = picked.json()['card']
+    assert card['card_type'] == 'card_operation' and card['fields']['card_id'] == 'C2'
+    assert card['fields']['status_action'] == 'card_report_lost' and card['pending_changes'] == ['卡片挂失']
+    assert picked.json()['switched_from'] == router['card_id']
+    assert sorted(item['kind'] for item in picked.json()['card_operations']) == ['card', 'card']
+    # 选卡卡结束视为完成，等待选卡的任务图节点随之完成、后续步骤继续执行。
+    states = await task_graph_status.card_states(replace(ctx, request_id='REQ-card-4'))
+    assert states[router['card_id']]['state'] == 'done' and states[card['card_id']]['state'] == 'waiting_user'
 
 
 @pytest.mark.asyncio
-async def test_card_task_defaults_to_transaction_limits_when_action_is_omitted(db):
-    from backend.app.services.ai.nova_session_view import get_session
-    ctx = await card_session(db, 'cards', cards=CardContext(selected_card_id='C1'))
-    result = await nova.execute_tool(card_call('create'), ctx)
-    assert result['card']['fields']['action'] == 'card_set_transaction_limits'
-    task = (await get_session(db, 'U1', ctx.session_id))['card_operations'][0]
-    assert task['card_id'] == 'C1' and task['action'] == 'card_set_transaction_limits'
-    assert task['bank_card']['single_txn_limit_fen'] is not None
-    assert task['card']['current_card']['single_txn_cap_fen'] is not None
+async def test_comprehensive_card_degrades_invalid_fields_and_reports_conflicts(db):
+    ctx = await card_session(db)
+    unknown = await nova.execute_tool(card_call('create', status_action='card_report_lost'), ctx)
+    assert unknown['card']['card_type'] == 'card_select'
+    foreign = await nova.execute_tool(card_call('create', card_id='C3', status_action='card_report_lost'),
+                                      replace(ctx, request_id='REQ-card-2'))
+    assert foreign['card']['card_type'] == 'card_select' and foreign['rejected'] == ['目标卡片']
+    locked = await nova.execute_tool(card_call('create', card_id='C2', status_action='card_lock', submit=True),
+                                     replace(ctx, request_id='REQ-card-3'))
+    assert locked['rejected'] == ['状态操作'] and 'submit_error' not in locked
+    assert locked['card']['fields']['status_action'] is None
+    for arguments in ({'card_id': 'C2', 'credit_limit': '1.001'}, {'card_id': 'C1', 'tab': 'card_delete'}):
+        bad = await nova.execute_tool(card_call('create', **arguments), replace(ctx, request_id='REQ-card-4'))
+        assert bad['error'] == 'INVALID_ARGUMENTS'
+    over = await nova.execute_tool(card_call('create', card_id='C1', single_txn_limit='80000', submit=True),
+                                   replace(ctx, request_id='REQ-card-5'))
+    assert over['submit_error'] and over['card']['notice'] == over['submit_error']['message']
+    assert over['card']['fields']['single_txn_limit'] == '80000' and over['card']['status'] == 'DRAFT'
+    conflict = await nova.execute_tool(card_call('update', over['card']['card_id'], status_action='card_report_lost',
+                                                 single_txn_limit='8000', submit=True), replace(ctx, request_id='REQ-card-6'))
+    assert conflict['submit_error']['code'] == 'CARD_TASK_CONFLICT' and '只能单独办理' in conflict['card']['blocking']
+    assert await db.scalar(select(func.count()).select_from(CardOperationORM)) == 0
 
 
 @pytest.mark.asyncio
@@ -265,9 +305,9 @@ async def test_user_and_agent_edit_the_same_card_task(client, db):
     (await db.get(CardORM, 'C2')).status = 'ACTIVE'
     await db.commit()
     ctx = await card_session(db)
-    opened = await nova.execute_tool(card_call('create', action='card_adjust_credit_limit', card_id='C2'), ctx)
+    opened = await nova.execute_tool(card_call('create', card_id='C2', tab='card_adjust_credit_limit'), ctx)
     card = opened['card']
-    assert card['missing_fields'] == [] and card['fields']['credit_limit'] == '20000.00'
+    assert card['fields']['credit_limit'] == '20000.00' and card['missing_fields'] == ['要办理的修改']
     entry_id = card['card_id']
 
     edited = await client.post(card_url(ctx, entry_id, 'changes'), headers=headers(), json={
@@ -283,16 +323,16 @@ async def test_user_and_agent_edit_the_same_card_task(client, db):
     foreign = await client.post(card_url(ctx, entry_id, 'changes'), headers=headers('U2'), json={
         'request_id': 'REQ-user-edit-3', 'card_version': first['version'], 'changes': {'set': {'credit_limit': '1'}}})
     assert foreign.status_code == 404
-    mine = await client.post(card_url(ctx, entry_id, 'changes'), headers=headers(), json={
-        'request_id': 'REQ-user-edit-4', 'card_version': first['version'], 'changes': {'set': {'card_id': 'C3'}}})
-    assert mine.status_code == 422
+    fixed = await client.post(card_url(ctx, entry_id, 'changes'), headers=headers(), json={
+        'request_id': 'REQ-user-edit-4', 'card_version': first['version'], 'changes': {'set': {'card_id': 'C1'}}})
+    assert fixed.status_code == 422
 
     # 模型读到本人刚改的值，再改额度：旧确认单被撤销，从未执行。
     read = await nova.execute_tool(call('manage_task_card', {'action': 'read', 'card_type': 'card_operation',
                                                              'card_id': entry_id}), ctx)
     assert read['card']['fields']['credit_limit'] == '15000'
     agent = await nova.execute_tool(card_call('update', entry_id, credit_limit='12000'), replace(ctx, request_id='REQ-card-2'))
-    assert agent['changed'] == ['新信用额度'] and agent['card']['status'] == 'DRAFT'
+    assert agent['changed'] == ['信用额度'] and agent['card']['status'] == 'DRAFT'
     assert (await db.get(CardOperationORM, first_op, populate_existing=True)).status == 'CANCELLED'
     task = (await get_session(db, 'U1', ctx.session_id))['card_operations'][0]
     assert task['card']['fields']['credit_limit'] == '12000'
@@ -308,16 +348,13 @@ async def test_user_and_agent_edit_the_same_card_task(client, db):
 async def test_card_task_can_be_cancelled_after_confirmation_while_mfa_is_pending(client, db, via):
     from backend.app.services.ai.nova_session_view import get_session
     ctx = await card_session(db)
-    opened = await nova.execute_tool(card_call('create', action='card_report_lost', card_id='C1', submit=True), ctx)
+    opened = await nova.execute_tool(card_call('create', card_id='C1', status_action='card_report_lost', submit=True), ctx)
     operation = opened['card']['operation']
-    view = (await client.get(f"/api/v1/cards/operations/{operation['operation_id']}", headers=headers())).json()
-    confirmed = await client.post(f"/api/v1/cards/operations/{operation['operation_id']}/confirm",
-                                  headers=headers(), json={'digest': view['digest']})
-    assert confirmed.json()['status'] == 'AWAITING_MFA'
+    assert (await confirm(client, operation['operation_id'])).json()['status'] == 'AWAITING_MFA'
     entry_id = opened['card']['card_id']
     task = (await get_session(db, 'U1', ctx.session_id))['card_operations'][0]
     assert task['card']['status'] == 'AWAITING_MFA' and not task['card']['editable']
-    blocked = await nova.execute_tool(card_call('update', entry_id, action='card_lock'), replace(ctx, request_id='REQ-card-2'))
+    blocked = await nova.execute_tool(card_call('update', entry_id, status_action='card_lock'), replace(ctx, request_id='REQ-card-2'))
     assert blocked['error'] == 'TASK_NOT_EDITABLE'
     if via == 'ui':
         dismissed = await client.post(card_url(ctx, entry_id, 'cancel'), headers=headers(), json={
@@ -332,19 +369,22 @@ async def test_card_task_can_be_cancelled_after_confirmation_while_mfa_is_pendin
 
 
 def test_agent_has_card_skill_but_no_authorization_tools():
-    assert 'card' in {skill for skill, *_ in nova_runtime.SKILL_CONTEXTS} and 'card_apply_virtual' in load_skill('card')
+    skill = load_skill('card')
+    assert 'card' in {skill for skill, *_ in nova_runtime.SKILL_CONTEXTS}
+    assert all(name in skill for name in ('card_virtual', 'card_select', 'card_operation'))
     assert 'list_card_transactions' in nova.TOOL_REGISTRY and 'preview_card_operation' not in nova.TOOL_REGISTRY
     assert not [name for name in nova.TOOL_REGISTRY if any(word in name for word in ('confirm', 'verify', 'authorize'))]
 
 
 def test_card_task_schema_explains_fields():
-    from backend.app.services.ai.task_cards.card_operation import CardOperationFieldValues
-    fields = CardOperationFieldValues.model_json_schema()['properties']
+    from backend.app.services.ai.task_cards.card_operation import CardOperationValues
+    fields = CardOperationValues.model_json_schema()['properties']
     assert all(fields[name].get('description') for name in (
-        'action', 'card_id', 'account_id', 'credit_limit', 'single_txn_limit', 'daily_txn_limit',
+        'tab', 'status_action', 'card_id', 'credit_limit', 'single_txn_limit', 'daily_txn_limit',
         'online_enabled', 'atm_enabled', 'overseas_enabled', 'contactless_enabled'))
     description = nova.TOOL_REGISTRY['manage_task_card']['schema']['function']['description']
-    assert 'card_operation' in description and '验证码只能本人' in description
+    assert all(name in description for name in ('card_virtual', 'card_select', 'card_operation'))
+    assert '验证码只能本人' in description
 
 
 @pytest.mark.asyncio
@@ -487,3 +527,22 @@ async def test_subscription_card_duplicate_names_then_agent_picks(db):
                                     replace(ctx, user_id='U2', request_id='REQ-d5')))['error'] == 'SESSION_NOT_FOUND'
 
 
+
+
+@pytest.mark.asyncio
+async def test_operation_without_a_named_card_continues_the_open_comprehensive_card(db):
+    ctx = await card_session(db)
+    opened = await nova.execute_tool(card_call('create', card_id='C1', overseas_enabled=True), ctx)
+    entry_id = opened['card']['card_id']
+    # “我要挂失”没指明卡：两张卡都能挂失，但本对话有未完成的 C1 综合卡，默认继续修改它。
+    lost = await nova.execute_tool(card_call('create', card_type='card_select', status_action='card_report_lost'),
+                                   replace(ctx, request_id='REQ-card-2'))
+    card = lost['card']
+    assert card['card_type'] == 'card_operation' and card['card_id'] == entry_id
+    assert card['fields']['status_action'] == 'card_report_lost' and card['fields']['overseas_enabled'] is True
+    assert '沿用未完成' in lost['reply']
+    # 本人明确说是另一张卡时才打开选卡卡。
+    other = await nova.execute_tool(card_call('create', card_type='card_select', status_action='card_report_lost',
+                                              other_card=True), replace(ctx, request_id='REQ-card-3'))
+    assert other['card']['card_type'] == 'card_select'
+    assert {item['option_id'] for item in other['card']['options']['cards']} == {'C1', 'C2'}

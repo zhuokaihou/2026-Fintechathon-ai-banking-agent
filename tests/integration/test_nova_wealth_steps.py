@@ -90,18 +90,45 @@ def test_dependency_reset_keeps_independent_pool_and_clears_budget():
     assert value['command']['cash_yuan']=='1000'
 
 
-def test_explicit_planning_workflow_on_recommend_card_uses_planning_dependencies():
-    value=data();value['request_id']='request-1'
-    value['view_context'].update(workflow='planning',workflow_request_id='request-1',
-        completed_stages=['match','cash_management','stable','growth','selected','budget'],
-        selected_products=[{'product_id':'B017','bucket':'stable'}],cash_yuan='1000')
-    assert WealthViewContext(version=1,workflow='planning',workflow_request_id='request-1').workflow=='planning'
-    assert wealth_steps.effective_kind(value)=='planning'
-    result=wealth_steps.reset_data(value,'stable')
-    assert result['view_context']['completed_stages']==['match','cash_management','growth']
-    assert result['view_context']['selected_products']==[]
-    value['request_id']='request-2'
-    assert wealth_steps.effective_kind(value)=='recommend'
+@pytest.mark.asyncio
+async def test_switching_workflow_closes_card_and_opens_the_other_card(store):
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        WealthViewContext(version=1,workflow='planning')
+    async with store() as db:
+        await conversation(db)
+        value=data();value['request_id']='request-1'
+        db.add(WealthConversationORM(session_id='NW-switch',user_id='U1',version=1,data=value));await db.commit()
+        cards=await agent_wealth_cards.save_state(db,'U1','NOVA-test-session','NW-switch',1,
+                                                  WealthCardState(version=1,switch_to='planning'))
+        old=next(card for card in cards if card['task_id']=='NW-switch')
+        new=next(card for card in cards if card['task_id']==old['switched_to'])
+        assert old['closed'] and old['command']['kind']=='recommend'
+        assert not new['closed'] and new['command']['kind']=='planning' and new['command']['products']==[]
+        assert new['switched_from']=='NW-switch' and new['request_id']=='request-1' and new['context_id']=='test'
+        # 规划卡不能再改成规划；已关闭的旧卡不能再切换。
+        with pytest.raises(WealthPolicyError):
+            await agent_wealth_cards.save_state(db,'U1','NOVA-test-session',new['task_id'],1,
+                                                WealthCardState(version=1,switch_to='planning'))
+        await db.rollback()
+        with pytest.raises(WealthPolicyError):
+            await agent_wealth_cards.save_state(db,'U1','NOVA-test-session','NW-switch',2,
+                                                WealthCardState(version=2,switch_to='planning'))
+        await db.rollback()
+        back=await agent_wealth_cards.save_state(db,'U1','NOVA-test-session',new['task_id'],1,
+                                                 WealthCardState(version=1,switch_to='recommend'))
+        assert any(card['command']['kind']=='recommend' and card.get('switched_from')==new['task_id'] for card in back)
+
+
+@pytest.mark.asyncio
+async def test_card_with_execution_plan_cannot_switch_workflow(store):
+    async with store() as db:
+        await conversation(db)
+        value=data();value['execution_plan_id']='PLAN-1'
+        db.add(WealthConversationORM(session_id='NW-plan',user_id='U1',version=1,data=value));await db.commit()
+        with pytest.raises(WealthPolicyError, match='已有交易方案'):
+            await agent_wealth_cards.save_state(db,'U1','NOVA-test-session','NW-plan',1,
+                                                WealthCardState(version=1,switch_to='planning'))
 
 
 def test_wealth_view_rejects_invalid_risk_answer_draft():
@@ -124,3 +151,20 @@ async def test_generated_confirmation_backtrack_reopens_preparation_instead_of_e
         reset=wealth_steps.reset_data(row.data,expected)
         assert reset['reopen_stage']==expected
         assert expected not in reset['view_context']['completed_stages']
+
+
+@pytest.mark.asyncio
+async def test_card_reports_whether_its_execution_plan_was_submitted(store):
+    async with store() as db:
+        await conversation(db)
+        db.add_all([WealthPlanORM(plan_id='PLAN-draft',user_id='U1',version=1,status='AWAITING_CONFIRMATION',
+                                  data={'items':[{'status':'AWAITING_CONFIRMATION'}]}),
+                    WealthPlanORM(plan_id='PLAN-paid',user_id='U1',version=1,status='COMPLETED',
+                                  data={'items':[{'status':'SETTLED'}]})])
+        for task_id,plan_id in (('NW-draft','PLAN-draft'),('NW-paid','PLAN-paid')):
+            value=data();value['execution_plan_id']=plan_id
+            db.add(WealthConversationORM(session_id=task_id,user_id='U1',version=1,data=value))
+        await db.commit()
+        cards={card['task_id']:card for card in await agent_wealth_cards.cards(db,'U1','NOVA-test-session')}
+        assert cards['NW-draft']['execution_submitted'] is False
+        assert cards['NW-paid']['execution_submitted'] is True

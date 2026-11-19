@@ -132,23 +132,31 @@ export type NovaChatSubscriptionTask = {
 export type NovaSubscriptionCardView = NovaTaskCard<{ subscription_id: string | null; merchant_name: string | null }, {
   subscriptions: { option_id: string; label: string; amount_fen: number; currency: string; billing_cycle: string; selected: boolean }[];
 }>;
-/** 聊天中的卡片任务：未生成预览时是可编辑表单，生成后由本人确认/验证。 */
+/** 聊天中的银行卡任务：申请虚拟卡卡、选卡卡、综合卡三种，card.card_type 区分。 */
 export type NovaChatCardTask = {
-  entry_id: string; origin_request_id: string; action: CardAction; card_id?: string | null;
-  bank_card?: BankCard | null; prefill: Record<string, string | boolean>; notice?: string | null;
-  operation?: CardOperation | null; card: NovaCardOperationCardView;
+  entry_id: string; origin_request_id: string; kind: 'virtual' | 'select' | 'card'; title: string;
+  action?: CardAction | null; card_id?: string | null; bank_card?: BankCard | null; notice?: string | null;
+  operation?: CardOperation | null; card: NovaVirtualCardView | NovaCardSelectView | NovaCardOperationCardView;
 };
+type NovaCardOperationSummary = Pick<CardOperation, 'operation_id' | 'action' | 'status' | 'permission_level' | 'requires_mfa'
+  | 'expires_at' | 'allowed_actions' | 'message' | 'changes'> & { batch_actions?: CardAction[] };
+export type NovaVirtualCardView = NovaTaskCard<{ account_id: string | null; account_label: string | null },
+  { accounts: { option_id: string; label: string; selected: boolean }[] }> & {
+  card_type: 'card_virtual'; notice: string | null; operation: NovaCardOperationSummary | null };
+export type NovaCardIntent = { tab: CardAction | null; status_action: CardAction | null; prefill: Record<string, string | boolean> };
+export type NovaCardSelectView = NovaTaskCard<{ intent: NovaCardIntent; intent_summary: string | null; card_id: null },
+  { cards: { option_id: string; label: string }[] }> & { card_type: 'card_select'; next_card_id?: string | null };
 export type NovaCardOperationFields = {
-  action: CardAction; action_label: string; card_id: string | null; card_label: string | null;
-  account_id?: string | null; account_label?: string | null;
+  card_id: string | null; card_label: string | null; tab: CardAction | null; tab_label: string | null;
+  status_action: CardAction | null; status_action_label: string | null;
   single_txn_limit?: string | null; daily_txn_limit?: string | null; credit_limit?: string | null;
   online_enabled?: boolean | null; atm_enabled?: boolean | null; overseas_enabled?: boolean | null; contactless_enabled?: boolean | null;
 };
 export type NovaCardOperationCardView = NovaTaskCard<NovaCardOperationFields, {
-  actions: { option_id: CardAction; label: string; available: boolean; selected: boolean }[];
-  cards: { option_id: string; label: string; available_actions: CardAction[]; selected: boolean }[];
-  accounts: { option_id: string; label: string; selected: boolean }[];
-}> & { notice: string | null };
+  tabs: { option_id: CardAction; label: string; available: boolean; selected: boolean; pending: boolean }[];
+  status_actions: { option_id: CardAction; label: string; available: boolean; selected: boolean }[];
+}> & { card_type: 'card_operation'; notice: string | null; pending_changes: string[]; blocking: string | null;
+  operation: NovaCardOperationSummary | null };
 export type NovaPaymentRequestTask = {
   entry_id: string; origin_request_id: string; action: 'cancel' | 'respond'; requests: PaymentRequest[];
   card: NovaPaymentRequestCardView;
@@ -414,12 +422,17 @@ export interface NovaWealthCard {
  pending_backtrack?:{token:string;stage:string;label:string;invalidated:string[]};
  reopen_stage?:string;
  reassess_open?:boolean;
+ /** 本人改变办理方式后，原卡关闭并指向新开的另一种卡。 */
+ switched_to?:string;
+ /** 交易方案已有提交、成交或待核实的部分，不能再修改方案或回退。 */
+ execution_submitted?:boolean;
+ switched_from?:string;
 }
 export const getNovaWealthCards=(session:string)=>apiClient.get<NovaWealthCard[]>(`/nova/wealth-sessions/${session}`).then(r=>r.data);
-export const updateNovaWealthCard=(card:NovaWealthCard,change:{execution_plan_id?:string;closed?:boolean;paused?:boolean;reset_draft?:boolean;backtrack_stage?:string;backtrack_token?:string;accept_backtrack?:boolean})=>
+export const updateNovaWealthCard=(card:NovaWealthCard,change:{execution_plan_id?:string;closed?:boolean;paused?:boolean;reset_draft?:boolean;backtrack_stage?:string;backtrack_token?:string;accept_backtrack?:boolean;switch_to?:'planning'|'recommend'})=>
  apiClient.post<NovaWealthCard[]>(`/nova/wealth-sessions/${card.nova_session_id}/cards/${card.task_id}`,{version:card.version,...change}).then(r=>r.data);
 
-export type NovaWealthView={search_mode?:'name'|'category';name_query?:string;search_category?:string;search_request_id?:string;selection_kind?:'positions'|'products';workflow?:'planning'|'target';workflow_request_id?:string;completed_stages?:string[];risk_answers?:Record<string,number>;cash_field?:'reserve'|'investment'|'total';cash_yuan?:string;amounts_yuan?:Record<string,string>;visible_products:NovaWealthCommand['products'];selected_products:NovaWealthCommand['products']};
+export type NovaWealthView={search_mode?:'name'|'category';name_query?:string;search_category?:string;search_request_id?:string;selection_kind?:'positions'|'products';completed_stages?:string[];risk_answers?:Record<string,number>;cash_field?:'reserve'|'investment'|'total';cash_yuan?:string;amounts_yuan?:Record<string,string>;visible_products:NovaWealthCommand['products'];selected_products:NovaWealthCommand['products']};
 const pendingWealthViews=new Map<string,Promise<unknown>>();
 export function saveNovaWealthView(card:NovaWealthCard,view:NovaWealthView){
  const previous=pendingWealthViews.get(card.task_id);

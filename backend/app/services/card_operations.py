@@ -22,6 +22,7 @@ ACTION_LABELS = {
     "card_cancel_virtual": "注销虚拟卡",
     "card_reissue": "挂失补卡",
     "card_set_channels": "设置交易渠道",
+    "card_batch_update": "批量修改卡片设置",
 }
 
 
@@ -50,6 +51,7 @@ def operation_view(row: CardOperationORM) -> CardOperationView:
         changes=row.preview.get("changes", []), result=row.result, error_code=row.error_code,
         failed_verifications=row.failed_verifications, expires_at=row.expires_at,
         allowed_actions=auth.allowed_actions(row), message=operation_message(row),
+        batch_actions=[item["action"] for item in row.params.get("items", [])] if row.action == "card_batch_update" else [],
     )
 
 

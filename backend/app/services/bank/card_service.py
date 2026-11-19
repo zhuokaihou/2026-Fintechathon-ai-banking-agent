@@ -26,6 +26,10 @@ CARD_ACTIONS = (
 )
 # 新卡由银行签发（虚拟卡、补卡），以 source_operation_id 保证同一操作只发一张。
 ISSUING_ACTIONS = ("card_apply_virtual", "card_reissue")
+# 批量修改：一张授权单内按固定顺序办理多项设置与锁卡/解锁，卡片版本只核对一次、只前进一次。
+# 先解锁才能改设置，改完设置再锁卡；挂失、注销、补卡会让卡片不能再改设置，只能单独办理。
+BATCH_ACTION = "card_batch_update"
+BATCH_ORDER = ("card_unlock", "card_set_transaction_limits", "card_adjust_credit_limit", "card_set_channels", "card_lock")
 
 # 模拟银行虚拟借记卡产品规则；通过预览原样返回，调用方不得自行假设。
 VIRTUAL_CARD_PRODUCT = {
@@ -182,6 +186,12 @@ async def _check(session: AsyncSession, *, user_id: str, action: str, card_id: s
         ], True
 
     card, account = await _owned_card(session, user_id, card_id, lock=lock)
+    changes, raises_risk = _card_rules(action, card, account, params)
+    return card, account, changes, raises_risk
+
+
+def _card_rules(action: str, card, account: AccountORM, params: dict) -> tuple[list[dict], bool]:
+    """针对一张已有卡片的银行规则；card 可以是银行卡片行，也可以是批量预检中按前序修改推演出的卡片状态。"""
     if card.status == CANCELLED:
         raise BankError("卡片已注销，不能继续操作", "CARD_CANCELLED", 409)
 
@@ -192,7 +202,7 @@ async def _check(session: AsyncSession, *, user_id: str, action: str, card_id: s
             raise BankError("该卡已补发新卡", "CARD_ALREADY_REISSUED", 409)
         if account.status != "active":
             raise BankError("关联账户当前不可用", "ACCOUNT_INACTIVE", 403)
-        return card, account, [
+        return [
             _change("replaced_by_card_id", "补发新卡", None, "银行签发新卡号"),
             _change("single_txn_limit_fen", "单笔交易限额", None, card.single_txn_limit_fen, "fen"),
             _change("daily_txn_limit_fen", "单日交易限额", None, card.daily_txn_limit_fen, "fen"),
@@ -202,30 +212,30 @@ async def _check(session: AsyncSession, *, user_id: str, action: str, card_id: s
         raise BankError("卡片已挂失，不能继续操作", "CARD_LOST", 409)
 
     if action == "card_report_lost":
-        return card, account, [_change("status", "卡片状态", card.status, LOST)], False
+        return [_change("status", "卡片状态", card.status, LOST)], False
 
     if action == "card_cancel_virtual":
         if not card.is_virtual:
             raise BankError("只有虚拟卡可以在线注销", "NOT_VIRTUAL_CARD", 409)
-        return card, account, [_change("status", "卡片状态", card.status, CANCELLED)], False
+        return [_change("status", "卡片状态", card.status, CANCELLED)], False
 
     if action == "card_unlock":
         if card.status != LOCKED:
             raise BankError("卡片未处于锁定状态", "CARD_NOT_LOCKED", 409)
-        return card, account, [_change("status", "卡片状态", LOCKED, ACTIVE)], True
+        return [_change("status", "卡片状态", LOCKED, ACTIVE)], True
 
     if card.status != ACTIVE:
         raise BankError("卡片已锁定，请先解锁", "CARD_NOT_ACTIVE", 409)
 
     if action == "card_lock":
-        return card, account, [_change("status", "卡片状态", ACTIVE, LOCKED)], False
+        return [_change("status", "卡片状态", ACTIVE, LOCKED)], False
 
     if action == "card_set_channels":
         changes = [_change(name, label, getattr(card, name), params[name])
                    for name, label in CHANNEL_LABELS.items() if getattr(card, name) != params[name]]
         if not changes:
             raise BankError("渠道开关与当前设置相同", "CHANNELS_UNCHANGED", 422)
-        return card, account, changes, any(change["after"] for change in changes)
+        return changes, any(change["after"] for change in changes)
 
     if action == "card_adjust_credit_limit":
         if card.card_type != "CREDIT" or card.credit_limit_cap_fen is None:
@@ -239,7 +249,7 @@ async def _check(session: AsyncSession, *, user_id: str, action: str, card_id: s
         if target < (card.used_credit_fen or 0):
             raise BankError(f"新额度不能低于已用额度{fen_to_yuan(card.used_credit_fen):.2f}元",
                             "CREDIT_LIMIT_BELOW_USED", 422)
-        return card, account, [
+        return [
             _change("credit_limit_fen", "信用额度", card.credit_limit_fen, target, "fen")
         ], target > (card.credit_limit_fen or 0)
 
@@ -253,16 +263,66 @@ async def _check(session: AsyncSession, *, user_id: str, action: str, card_id: s
         raise BankError("单笔限额不能高于单日限额", "TXN_LIMIT_INCONSISTENT", 422)
     if (single, daily) == (card.single_txn_limit_fen, card.daily_txn_limit_fen):
         raise BankError("新限额与当前限额相同", "TXN_LIMIT_UNCHANGED", 422)
-    return card, account, [
+    return [
         _change("single_txn_limit_fen", "单笔交易限额", card.single_txn_limit_fen, single, "fen"),
         _change("daily_txn_limit_fen", "单日交易限额", card.daily_txn_limit_fen, daily, "fen"),
     ], single > card.single_txn_limit_fen or daily > card.daily_txn_limit_fen
+
+
+def _apply_change(card, action: str, params: dict, now: datetime) -> None:
+    """把一项已通过规则的修改写到卡片上；批量预检时写到推演用的卡片副本上。"""
+    if action == "card_set_transaction_limits":
+        card.single_txn_limit_fen = params["single_txn_limit_fen"]
+        card.daily_txn_limit_fen = params["daily_txn_limit_fen"]
+    elif action == "card_adjust_credit_limit":
+        card.credit_limit_fen = params["credit_limit_fen"]
+    elif action == "card_set_channels":
+        for name in CHANNEL_LABELS:
+            setattr(card, name, params[name])
+    elif action == "card_lock":
+        card.status, card.lock_reason = LOCKED, USER_LOCK_REASON
+    elif action == "card_unlock":
+        card.status, card.lock_reason = ACTIVE, None
+    elif action == "card_report_lost":
+        card.status, card.lost_reported_at = LOST, now
+    elif action == "card_cancel_virtual":
+        card.status, card.cancelled_at = CANCELLED, now
+
+
+def _batch_items(params: dict) -> list[dict]:
+    items = params.get("items") or []
+    actions = [item.get("action") for item in items]
+    if (len(items) < 2 or len(set(actions)) != len(actions) or any(action not in BATCH_ORDER for action in actions)
+            or actions != sorted(actions, key=BATCH_ORDER.index)
+            or {"card_lock", "card_unlock"} <= set(actions)):
+        raise BankError("批量修改的项目不合法", "CARD_BATCH_INVALID", 422)
+    return items
+
+
+def _batch_rules(card, account: AccountORM, params: dict, now: datetime) -> tuple[list[dict], list[dict]]:
+    """按固定顺序逐项核对并推演：后一项看到前一项办理后的卡片状态（如先解锁再改限额）。"""
+    changes, items = [], []
+    for item in _batch_items(params):
+        item_changes, raises_risk = _card_rules(item["action"], card, account, item)
+        changes.extend(item_changes)
+        items.append({"action": item["action"], "raises_risk": raises_risk})
+        _apply_change(card, item["action"], item, now)
+    return changes, items
 
 
 @audited("cards")
 async def preview_card_operation(session: AsyncSession, *, user_id: str, action: str,
                                  card_id: str | None, params: dict) -> dict:
     """只读预检；返回银行当前值与变更后值，供本人核对。"""
+    if action == BATCH_ACTION:
+        from types import SimpleNamespace
+        card, account = await _owned_card(session, user_id, card_id, lock=False)
+        # 在卡片副本上推演，不改动银行卡片行。
+        draft = SimpleNamespace(**{column: getattr(card, column) for column in CardORM.__table__.columns.keys()})
+        changes, items = _batch_rules(draft, account, params, datetime.now(timezone.utc))
+        return {"card_id": card.card_id, "card_state_version": card.state_version,
+                "card": card_view(card, account), "changes": changes, "items": items,
+                "raises_risk": any(item["raises_risk"] for item in items)}
     card, account, changes, raises_risk = await _check(
         session, user_id=user_id, action=action, card_id=card_id, params=params, lock=False)
     return {
@@ -288,8 +348,12 @@ async def execute_card_operation(session: AsyncSession, *, user_id: str, operati
                 raise BankError("幂等编号已用于其他操作", "IDEMPOTENCY_CONFLICT", 409)
             return card_view(issued, await session.get(AccountORM, issued.account_id))
 
-    card, account, changes, _ = await _check(
-        session, user_id=user_id, action=action, card_id=card_id, params=params, lock=True)
+    if action == BATCH_ACTION:
+        card, account = await _owned_card(session, user_id, card_id, lock=True)
+        changes = []
+    else:
+        card, account, changes, _ = await _check(
+            session, user_id=user_id, action=action, card_id=card_id, params=params, lock=True)
     if card is not None and card.state_version != card_state_version:
         raise BankError("卡片状态已更新，请重新预览", "STALE_STATE_VERSION", 409)
 
@@ -301,7 +365,10 @@ async def execute_card_operation(session: AsyncSession, *, user_id: str, operati
                             authorization=True)
     now = datetime.now(timezone.utc)
     result_card = card
-    if action == "card_apply_virtual":
+    if action == BATCH_ACTION:
+        # 在行锁下逐项重新核对并办理；任一项被拒绝时整批不生效（调用方回滚）。
+        changes, _ = _batch_rules(card, account, params, now)
+    elif action == "card_apply_virtual":
         product = VIRTUAL_CARD_PRODUCT
         result_card = CardORM(
             card_id=f"CARD{uuid4().hex[:12].upper()}", user_id=user_id, account_id=account.account_id,
@@ -333,22 +400,8 @@ async def execute_card_operation(session: AsyncSession, *, user_id: str, operati
         )
         session.add(result_card)
         card.replaced_by_card_id, card.used_credit_fen = result_card.card_id, 0
-    elif action == "card_set_transaction_limits":
-        card.single_txn_limit_fen = params["single_txn_limit_fen"]
-        card.daily_txn_limit_fen = params["daily_txn_limit_fen"]
-    elif action == "card_adjust_credit_limit":
-        card.credit_limit_fen = params["credit_limit_fen"]
-    elif action == "card_set_channels":
-        for name in CHANNEL_LABELS:
-            setattr(card, name, params[name])
-    elif action == "card_lock":
-        card.status, card.lock_reason = LOCKED, USER_LOCK_REASON
-    elif action == "card_unlock":
-        card.status, card.lock_reason = ACTIVE, None
-    elif action == "card_report_lost":
-        card.status, card.lost_reported_at = LOST, now
-    elif action == "card_cancel_virtual":
-        card.status, card.cancelled_at = CANCELLED, now
+    else:
+        _apply_change(card, action, params, now)
     if card is not None:
         card.state_version += 1
 

@@ -26,12 +26,28 @@ async def cards(db, user, session):
     rows = (await db.scalars(select(WealthConversationORM).where(
         WealthConversationORM.user_id == user,
         WealthConversationORM.session_id.like('NW%')))).all()
-    return [view(row) for row in rows if row.data.get('nova_session_id') == session]
+    result = [view(row) for row in rows if row.data.get('nova_session_id') == session]
+    for card in result:
+        if card.get('execution_plan_id'):
+            card['execution_submitted'] = await execution_submitted(db, user, card)
+    return result
+
+
+async def execution_submitted(db, user, data):
+    """交易方案是否已有任何一笔离开待确认（已提交、成交或待核实）；此后不能再修改方案或回退。
+    与 assert_reversible 的判断一致，卡片据此不再提供“修改未提交方案”。"""
+    if data.get('committed_stage_ids'):
+        return True
+    plan = await db.get(WealthPlanORM, data['execution_plan_id'])
+    if plan is None or plan.user_id != user:
+        return False
+    return plan.status != 'AWAITING_CONFIRMATION' or any(
+        item['status'] != 'AWAITING_CONFIRMATION' for item in plan.data.get('items', []))
 
 
 async def task_records(context) -> list[dict]:
     """Project wealth cards into the common conversation task shape."""
-    from .wealth_steps import sequence, effective_kind
+    from .wealth_steps import sequence
     from .execution_queue import wealth_state
     current = await cards(context.db, context.user_id, context.session_id)
     active_kinds = {'planning', 'recommend', 'purchase', 'positions', 'redeem', 'assessment', 'clarify'}
@@ -44,7 +60,7 @@ async def task_records(context) -> list[dict]:
             completed = await wealth_state(context, card['task_id'], 'settled') == 'completed'
         view_context = card.get('view_context') or {}
         completed_stages = view_context.get('completed_stages', [])
-        stage = next((item for item in sequence(effective_kind(card)) if item not in completed_stages), 'trade')
+        stage = next((item for item in sequence(card['command']['kind']) if item not in completed_stages), 'trade')
         records.append({'id': card['task_id'], 'type': 'wealth',
                         'status': 'PAUSED' if card.get('paused') else 'COMPLETED' if completed else 'OPEN',
                         'completed': completed,
@@ -96,6 +112,10 @@ def view(row):
     if isinstance(command, dict):
         for key in ('name_query_quote', 'cash_quote', 'amount_quotes', 'redemption_quote', 'advance_quote'):
             command.pop(key, None)
+    # 旧版卡片曾在视图里记录“同卡切换流程”，现已改为两张独立卡；不再下发，前端也就不会把它回写到视图接口。
+    if isinstance(data.get('view_context'), dict):
+        for key in ('workflow', 'workflow_request_id'):
+            data['view_context'].pop(key, None)
     return dict(task_id=row.session_id, version=row.version, **data)
 
 
@@ -129,6 +149,10 @@ async def save_state(db, user, session, task_id, version, state):
             data.pop('pending_backtrack',None)
             row.data=data
         row.version+=1
+        await db.commit()
+        return await cards(db,user,session)
+    if state.switch_to:
+        await switch_workflow(db,user,row,data,state.switch_to)
         await db.commit()
         return await cards(db,user,session)
     if state.reset_draft:
@@ -167,6 +191,34 @@ async def save_state(db, user, session, task_id, version, state):
     return await cards(db, user, session)
 
 
+# 整体规划与目标产品推荐是两张独立的卡，步骤互不相同。本人改变办理方式时关闭当前卡、新开另一种卡，
+# 不在同一张卡上切换流程；模型对应的做法是 cancel 当前卡后 create 另一种 card_type。
+SWITCH_FROM = {'planning': {'recommend', 'purchase', 'clarify'}, 'recommend': {'planning'}}
+
+
+@audited("wealth")
+async def switch_workflow(db, user, row, data, target):
+    import hashlib
+    from ...schemas.wealth_agent import WealthIntent
+    if data['command']['kind'] not in SWITCH_FROM[target] or data.get('parent_task_id'):
+        reject('这张卡不能改为该办理方式')
+    if data.get('execution_plan_id'):
+        reject('已有交易方案，不能改为其他办理方式；如需重新办理请先放弃草稿')
+    if data.get('pending_backtrack'):
+        reject('请先在卡片确认或取消待处理的回退')
+    new_id = 'NW' + hashlib.sha256(f'{user}:{data["nova_session_id"]}:switch:{row.session_id}:{row.version}'.encode()).hexdigest()[:40]
+    command = WealthIntent(kind=target).model_dump(mode='json')
+    command.update(products=[], auto_prepare=False)
+    row.data = {**data, 'closed': True, 'switched_to': new_id}
+    row.version += 1
+    # 新卡沿用原卡的 request_id，在聊天中显示在原卡所在的回复下。
+    db.add(WealthConversationORM(session_id=new_id, user_id=user, version=1, data={
+        'nova_session_id': data['nova_session_id'], 'request_id': data.get('request_id'),
+        'context_id': data.get('context_id'), 'command': command, 'closed': False,
+        'switched_from': row.session_id}))
+    await db.flush()
+
+
 async def assert_reversible(db,user,data):
     plan_ids=[*data.get('committed_stage_ids',[]),data.get('execution_plan_id')]
     # Older cards may not carry the new barrier list. The original SELL keeps
@@ -187,7 +239,7 @@ async def assert_reversible(db,user,data):
 async def propose_backtrack(db,user,row,stage,command=None):
     from uuid import uuid4
     await assert_reversible(db,user,row.data)
-    kind=wealth_steps.effective_kind(row.data)
+    kind=row.data['command']['kind']
     if stage=='candidates' and kind in {'recommend','purchase'} and not row.data['command'].get('category') and not row.data['command'].get('name_query'):
         stage='match'
     if stage=='trade':stage='allocation' if kind=='planning' else 'redemption_input' if kind=='redeem' else 'purchase_review'

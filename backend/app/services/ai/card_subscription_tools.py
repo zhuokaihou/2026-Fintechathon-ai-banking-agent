@@ -155,23 +155,28 @@ async def _owned_session(db, user_id: str, session_id: str, *, create: bool = Fa
 
 
 async def chat_card_operations(db, user_id: str, state: dict) -> list[dict]:
-    """卡片操作任务卡的会话视图；card 是本人与 NOVA 共同读写的统一卡片视图。"""
-    from .task_cards.card_operation import bank_cards, card_view, debit_accounts, operation_of
-    entries = [{'prefill': {}, 'notice': None, 'action': 'card_set_transaction_limits', **item}
-               for item in state.get('card_operations', []) if not item.get('closed')]
+    """银行卡任务卡（申请虚拟卡、选卡、综合卡）的会话视图；card 是本人与 NOVA 共同读写的统一卡片视图。"""
+    from .task_cards import card_operation, card_select, card_virtual
+    from .task_cards.card_common import bank_cards, debit_accounts, kind_of, operation_of
+    entries = [item for item in state.get('card_operations', []) if not item.get('closed')]
     if not entries:
         return []
     cards, accounts = await bank_cards(db, user_id), await debit_accounts(db, user_id)
     by_id = {row['card_id']: row for row in cards}
     views = []
     for entry in entries:
-        operation = await operation_of(db, user_id, entry)
+        kind = kind_of(entry)
+        operation = await operation_of(db, user_id, entry) if kind != 'select' else None
         if entry.get('operation_id') and operation is None:
             continue
-        views.append({'entry_id': entry['entry_id'], 'origin_request_id': entry['origin_request_id'],
-                      'action': entry['action'], 'card_id': entry.get('card_id'), 'bank_card': by_id.get(entry.get('card_id')),
-                      'prefill': entry['prefill'], 'notice': entry['notice'], 'operation': operation,
-                      'card': card_view(entry, cards, accounts, operation)})
+        card = (card_virtual.card_view(entry, accounts, operation) if kind == 'virtual'
+                else card_select.card_view(entry, cards) if kind == 'select'
+                else card_operation.card_view(entry, cards, operation))
+        views.append({'entry_id': entry['entry_id'], 'origin_request_id': entry['origin_request_id'], 'kind': kind,
+                      'action': 'card_apply_virtual' if kind == 'virtual' else None,
+                      'title': {'virtual': '申请虚拟卡', 'select': '选择银行卡', 'card': '银行卡综合操作'}[kind],
+                      'card_id': entry.get('card_id'), 'bank_card': by_id.get(entry.get('card_id')),
+                      'notice': entry.get('notice'), 'operation': operation, 'card': card})
     return views
 
 

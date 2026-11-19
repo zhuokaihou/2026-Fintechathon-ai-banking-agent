@@ -195,8 +195,7 @@ async def _cards(context) -> list[dict]:
 
 
 def _kind(card: dict) -> str:
-    from .wealth_steps import effective_kind
-    return effective_kind(card)
+    return card['command']['kind']
 
 
 async def _target(context, task_id: str, kinds: set[str]) -> tuple[dict | None, dict | None]:
@@ -207,9 +206,8 @@ async def _target(context, task_id: str, kinds: set[str]) -> tuple[dict | None, 
                             '指定的理财任务卡不存在、已关闭或是查看子卡；请使用未完成任务列表中的 task_id。')
     kind = _kind(card)
     if kind not in kinds:
-        switched = '本人已在卡上把它切换为整体规划流程，' if kind != card['command']['kind'] else ''
         return None, _error('WEALTH_TASK_KIND_MISMATCH',
-                            f'{switched}该卡片属于 manage_task_card 的 {TOOL_FOR_KIND.get(kind, "其他理财卡片类型")}，请改用该类型。')
+                            f'该卡片属于 manage_task_card 的 {TOOL_FOR_KIND.get(kind, "其他理财卡片类型")}，请改用该类型。')
     return card, None
 
 

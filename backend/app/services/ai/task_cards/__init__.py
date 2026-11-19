@@ -17,6 +17,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 from . import bill as bill_card
 from . import calendar as calendar_card
 from . import card_operation as card_operation_card
+from . import card_select as card_select_card
+from . import card_virtual as card_virtual_card
 from . import collection as collection_card
 from . import payment_request as payment_request_card
 from . import scheduled as scheduled_card
@@ -78,13 +80,26 @@ CARD_TYPES: dict[str, CardType] = {
         "都不填时列出该方向全部可处理申请（相对日期先查当前时间）。卡上 options.requests 列出申请及勾选状态，"
         "用 select/deselect 勾选或取消勾选；respond 卡的付款账户从 options.payer_accounts 选，填入 set.payer_account_id。"
         "取消、支付、拒绝都须本人在卡片上点击；关闭卡片用 cancel，不会改变申请。")),
-    "card_operation": CardType("card_operation", "银行卡操作", card_operation_card, card_operation_card.CardOperationChanges, (
-        "一张卡片任务办理一张银行卡的一项操作：申请虚拟卡、锁卡、解锁、挂失、补卡、注销虚拟卡、调整单笔/单日交易限额、"
-        "调整信用额度、修改交易渠道。目标卡片从 options.cards 选（先 list_cards 查看本人卡片也可），填内部 option_id，"
-        "勿填卡号或尾号；操作须是该卡 available_actions 中的一项；申请虚拟卡从 options.accounts 选关联借记账户。"
-        "未说明的限额、额度、渠道沿用卡片当前设置（current_card），只填用户要改的项，金额单位元。"
-        "用户明确要办理且信息齐全时 submit=true，让银行生成确认信息（不执行）；银行要求调整时原因写在卡片 notice。"
-        "确认和验证码只能本人在卡片上完成；关闭任务卡用 cancel，会撤销未确认的确认信息，不改变银行卡设置。")),
+    "card_virtual": CardType("card_virtual", "申请虚拟卡", card_virtual_card, card_virtual_card.VirtualCardChanges, (
+        "申请虚拟卡专用：从 options.accounts 选关联的本人借记账户填 account_id（不说时默认第一个）。用户明确要申请时 submit=true，"
+        "让银行生成确认信息（不执行）；确认只能本人在卡片上完成。")),
+    "card_select": CardType("card_select", "选择银行卡", card_select_card, card_select_card.CardSelectChanges, (
+        "本对话已有未完成的综合卡、用户又没指明别的卡时（如“我要锁卡”），这项操作默认属于那张综合卡：直接 update 那张 card_operation，"
+        "不要新开选卡卡；用户明确说是另一张卡时才用本卡并填 other_card=true。"
+        "要办理银行卡操作（申请虚拟卡除外：锁卡、解锁、挂失、补卡、注销虚拟卡、调整限额/额度/渠道）但用户没说清是哪张卡时 create："
+        "不要猜卡，把用户原本要办的事填进 set（tab、status_action、限额、额度、渠道），卡上会显示“要办理”并只列出能办这件事的卡，"
+        "由本人在下拉框选卡。用户之后说明是哪张卡时 update 填 card_id。选定后选卡卡结束，服务端为这张卡打开综合卡（card_operation）"
+        "并带上原本要办的事，之后继续操作综合卡（返回结果中的 card_id）。可选的卡只有一张时直接打开综合卡。"
+        "任务规划中应安排一个等待本人选卡的步骤，选卡后的修改和生成确认信息放在其后的步骤。")),
+    "card_operation": CardType("card_operation", "银行卡综合操作", card_operation_card, card_operation_card.CardOperationChanges, (
+        "已确定是哪张银行卡时使用的综合卡：create 时 card_id 必填（取 list_cards 的 card_id，勿填卡号或尾号；不确定时用 card_select）；"
+        "综合卡建好后不能换卡，同一张卡已有未结束的综合卡时沿用它。一张综合卡可同时记录多项修改：新的单笔/单日限额、信用额度"
+        "（信用卡）、四个渠道开关，以及最多一项状态操作 status_action（锁卡、解锁、注销虚拟卡、挂失、补卡）。只填用户要改的项，"
+        "未填的沿用卡片当前设置（current_card），金额单位元；与当前设置不同的项就是 pending_changes。锁卡/解锁可与设置类修改一起办理"
+        "（先解锁、再改设置、最后锁卡），注销、挂失、补卡只能单独办理；不能办理的原因写在 blocking。tab 只切换卡上显示的栏目（横条）。"
+        "本人说出要改什么时只写入卡片、不提交（submit=false），本人可能还要继续修改；只有本人明确说修改已经说完、要求生成确认信息"
+        "或提交时才 submit=true：银行把全部待办修改生成一张确认信息（不执行），验证要求取其中最高的一项；"
+        "银行要求调整时原因写在卡片 notice。确认和验证码只能本人在卡片上完成；关闭任务卡用 cancel，不改变银行卡设置。")),
     "bill": CardType("bill", "账单修改", bill_card, bill_card.BillChanges, (
         "用户明确要求修改账单整理或预测设置时生成15分钟有效的确认卡，尚不保存：标签完整替换、分类及商户规则、月度预算、"
         "异常核对、周期计划与预测开关、商户别名/归并/拆分/撤销、保存基准预测、刷新历史关联。不转账、不退款、不取消扣费。"
@@ -93,12 +108,12 @@ CARD_TYPES: dict[str, CardType] = {
         "确认卡只能由本人点击确认保存，聊天中的“确认”不执行。")),
     "wealth_purchase": CardType("wealth_purchase", "理财推荐与申购", wealth_card.purchase, wealth_card.PurchaseChanges, (
         "用户想理财、要推荐、想买或想投资时 create，按类别 category 或名称 name_query 展示候选供本人在卡上选择；"
-        "没说类别或产品时 create 空白推荐卡。items 记录本人明确指定的产品与各自金额（整数分），产品用 product_id 或卡片 "
+        "没说类别或产品时 create 空白推荐卡；分不清要整体规划还是挑选产品时也用本卡。items 记录本人明确指定的产品与各自金额（整数分），产品用 product_id 或卡片 "
         "options.candidates 的 candidate_index；selection 指明与已选产品的关系。本人明确要求推进时填 advance，回到已完成步骤填 "
         "back_to_step。只问产品信息时用只读理财工具。确认交易和验证只能本人在卡上完成。")),
     "wealth_planning": CardType("wealth_planning", "理财规划", wealth_card.planning, wealth_card.PlanningChanges, (
         "仅在本人明确要求或确认开始整体理财规划时 create；记录本人给出的规划金额 budget_fen 及含义 budget_field、选入的产品，"
-        "推进到配置建议。缺少预算或产品也可 create，由本人在卡上补填。")),
+        "推进到配置建议。缺少预算或产品也可 create，由本人在卡上补填。规划卡与推荐卡不能互相转换：本人改变办理方式时 cancel 原卡后 create 另一种卡。")),
     "wealth_redemption": CardType("wealth_redemption", "持仓赎回", wealth_card.redemption, wealth_card.RedemptionChanges, (
         "用户要赎回或减持时使用：指定持仓产品和数量（份额、市值或持仓比例）时直接填写，未指定时打开持仓卡由本人勾选；"
         "只是查看持仓用 get_wealth_positions。")),
@@ -203,7 +218,7 @@ def card_operation_preview(tool: dict) -> str | None:
     """一次工具调用若为卡片操作卡生成了待确认单，返回其操作号。"""
     result = tool.get("result") or {}
     card = result.get("card") or {}
-    if tool.get("name") != TOOL_NAME or result.get("error") or card.get("card_type") != "card_operation":
+    if tool.get("name") != TOOL_NAME or result.get("error") or card.get("card_type") not in {"card_operation", "card_virtual"}:
         return None
     if "生成确认信息" not in (result.get("changed") or []):
         return None

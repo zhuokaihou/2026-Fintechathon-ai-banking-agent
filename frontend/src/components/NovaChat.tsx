@@ -672,7 +672,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
             {paymentRequestGroups.get(index)?.map(task => <NovaTaskSlot key={'payment_request:'+task.entry_id} meta={metaFor('payment_request:'+task.entry_id,'收款申请','transfer')}><NovaPaymentRequestCard key={task.entry_id}
               task={task} sessionId={taskSession!.session_id}
               disabled={busy || loadingConversation} onUpdated={setTaskSession} onActivity={onCardActivity} /></NovaTaskSlot>)}
-            {cardOperationGroups.get(index)?.map(task => <NovaTaskSlot key={'card:'+task.entry_id} meta={metaFor('card:'+task.entry_id,'卡片操作','cards',task.operation?.status==='COMPLETED')}><NovaCardOperationCard key={task.entry_id}
+            {cardOperationGroups.get(index)?.map(task => <NovaTaskSlot key={'card:'+task.entry_id} meta={metaFor('card:'+task.entry_id,task.title||'卡片操作','cards',task.operation?.status==='COMPLETED')}><NovaCardOperationCard key={task.entry_id}
               task={task} sessionId={taskSession!.session_id}
               disabled={busy || loadingConversation}
               onUpdated={tasks => setTaskSession(previous => previous ? { ...previous, card_operations: tasks } : previous)}

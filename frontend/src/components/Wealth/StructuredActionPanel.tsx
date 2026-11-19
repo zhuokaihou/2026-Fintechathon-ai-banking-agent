@@ -1,4 +1,4 @@
-import AgentStepCard,{WealthStepContext,useStepInstruction,useStepReady} from './AgentStepCard';
+import AgentStepCard,{WealthStepContext,useStepInstruction,useStepReady,useStepVisible,PICKING_STAGES} from './AgentStepCard';
 import type {NovaWealthView,NovaWealthCommand} from '../../services/nova';
 import {ManualDraftStore} from '../../services/wealthManualDraft';
 import {toggleProduct,changeShare,emptyProductSelection} from './productSelection';
@@ -40,7 +40,10 @@ const resultSlot=(action:ActionName):ResultSlot=>action==='list_positions'?'posi
 const resultTitles:Record<ResultSlot,string>={planning:'规划与推荐结果',positions:'持仓查询结果',returns:'收益查询结果',product:'产品资料查询结果',redemption:'赎回核对结果',comparison:'产品比较结果'};
 interface Page {rows:w.PositionRow[];page:number;pages:number;total:number;object_type:'positions';table_data:w.PositionTableData;snapshot_id:string}
 interface Converted {preview:w.Preview;resolved_units:string;holding_ratio:string;estimated_market_value_fen:number;estimated_fee_fen:number;estimated_net_cash_fen:number;notice:string}
-export default function StructuredActionPanel({userId,revision,onActivity,agentCommand,agentContext,agentTaskId,agentRequestId,agentSelection,agentWorkflow,onView,onPrepared}:{userId:string;revision:number;onActivity:()=>void;agentCommand?:NovaWealthCommand;agentContext?:string;agentTaskId?:string;agentRequestId?:string;agentSelection?:NovaWealthView['selected_products'];agentWorkflow?:'planning'|'target';onView?:(view:Partial<NovaWealthView>)=>void;onPrepared?:(id:string)=>Promise<void>}){
+/** 方案生成后银行事实变化导致原方案失效的错误码：须按最新事实重新生成方案，而不是重试同一方案。 */
+const STALE_PLAN_FACTS=['PORTFOLIO_FACTS_STALE','PORTFOLIO_HOLDING_PERMISSION_STALE'];
+
+export default function StructuredActionPanel({userId,revision,onActivity,agentCommand,agentContext,agentTaskId,agentRequestId,agentSelection,onSwitchWorkflow,onView,onPrepared}:{userId:string;revision:number;onActivity:()=>void;agentCommand?:NovaWealthCommand;agentContext?:string;agentTaskId?:string;agentRequestId?:string;agentSelection?:NovaWealthView['selected_products'];onSwitchWorkflow?:(target:'planning'|'recommend')=>void;onView?:(view:Partial<NovaWealthView>)=>void;onPrepared?:(id:string)=>Promise<void>}){
   const [draftStore]=useState(()=>agentCommand?new ManualDraftStore():manualDrafts);
   useEffect(()=>{if(!agentTaskId||draftStore===manualDrafts)return;agentDrafts.set(agentTaskId,draftStore);return()=>{if(agentDrafts.get(agentTaskId)===draftStore)agentDrafts.delete(agentTaskId);};},[agentTaskId,draftStore]);
   const commandApplied=useRef<string|null>(null);
@@ -173,7 +176,7 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentC
         setPositionState(current=>currentTableState(current,key,page.table_data.rows as w.PositionRow[],row=>row.position_key));
       }
       setResults(previous=>({...previous,[slot]:response}));return response;
-    }catch(reason){const message=wealthRequestFailure(reason);if(scope.current===(ready.assets.context_id??'legacy-v1'))fail(slot,message);if(throwOnError)throw new Error(message);}finally{if(requestNumber===latestRequest.current)setPending(null);}
+    }catch(reason){const message=wealthRequestFailure(reason);if(scope.current===(ready.assets.context_id??'legacy-v1'))fail(slot,message);if(throwOnError)throw Object.assign(new Error(message),{code:(reason as {response?:{data?:{detail?:{code?:string}}}})?.response?.data?.detail?.code});}finally{if(requestNumber===latestRequest.current)setPending(null);}
   },[ready,reading,workflow]);
   useEffect(()=>{
     if(!agentCommand||!ready||reading)return;
@@ -183,7 +186,7 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentC
     const cmd=agentCommand;
     const apply=async()=>{
       if(cmd.cash_field&&cmd.cash_yuan)setCashDraft({field:cmd.cash_field==='invest'?'investment':cmd.cash_field,text:cmd.cash_yuan});
-      if(cmd.kind==='planning'||(['recommend','purchase'].includes(cmd.kind)&&agentWorkflow==='planning')){
+      if(cmd.kind==='planning'){
         setWorkflow('planning');const response=await run('plan_portfolio',{});
         const planningRefs=agentSelection??cmd.products;
         if(response?.status==='ok'&&planningRefs.length){
@@ -250,7 +253,7 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentC
       if(cmd.kind==='compare'){setCompareView(true);}
     };
     void apply().catch(e=>setError(wealthRequestFailure(e)));
-  },[ready,reading,agentCommand,agentTaskId,agentRequestId,agentWorkflow,run,contextId]);
+  },[ready,reading,agentCommand,agentTaskId,agentRequestId,run,contextId]);
   const loadDetail=useCallback<ProductDetailLoader>(async(id,period,version)=>{
     const response=await run('show_product_detail',{product_id:id,product_version:version,period},version?{object_type:'products',ids:[`${id}:${version}`]}:undefined);
     if(response?.status!=='ok')throw new Error(response?.message??'详情查询失败');
@@ -266,7 +269,6 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentC
   const recommend=(filter:Record<string,string>)=>void run('recommend_products',{filter});
   const changeWorkflow=(next:'planning'|'target')=>{
     if(workflow===next)return;
-    if(agentCommand)onView?.({workflow:next,workflow_request_id:agentRequestId,completed_stages:[],visible_products:[],selected_products:[]});
     setWorkflow(next);setPortfolio(null);setPlanningBaseline(null);setSelectionAttempted(false);setRatios(null);setCandidateGroups([]);
     setCandidateSelection({scopeKey:contextId,items:[],preferredShares:{}});setReviewing(false);
     setResults(current=>{const next={...current};delete next.planning;return next;});
@@ -301,12 +303,15 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentC
       if(result?.status==='ok')steps?.complete('cash_management','stable','growth','selected','budget');
     });
   },[agentCommand,reviewing,busy,cashBudget,planningBaseline,poolHint.warning,candidateSelection,run]);
+  const picking=useStepVisible(PICKING_STAGES);
   const renderResult=(slot:ResultSlot)=>{
     if(slot==='redemption'&&(redemptionRows||confirm))return null;
     const result=results[slot];
     const selectionWarning=slot==='planning'&&workflow==='planning'&&selectionAttempted?poolHint.warning:'';
     const actionError=selectionWarning||actionErrors[slot];
     if(!result&&pending!==slot&&!actionError)return null;
+    // 选品结果只在选品步骤页显示；错误和进行中的请求在任何一页都要看到。
+    if(slot==='planning'&&!picking&&!actionError&&pending!==slot)return null;
     const candidatePage=result?.status==='ok'&&result.action==='list_positions'?result.data as Page:null;
     const page=ready&&candidatePage?.table_data.scope_key===ready.assets.asset_summary?.asset_scope_id?candidatePage:null;
     const compared=result?.status==='ok'&&result.action==='compare_products'?result.data as w.Product[]:null;
@@ -324,7 +329,8 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentC
   return <section aria-label="统一手动操作" className={`structured-actions ${agentCommand?'nova-wealth-actions':''}`}><h2>{agentCommand?'理财任务':'直接选择要做的事'}</h2><p>这里使用登录账户的模拟银行资料。按钮直接传递操作参数，不需要输入聊天指令。</p><p className="consumer-note">输入修改后系统会在继续时自动核对最新产品、金额和资金；交易仍由本人确认和验证。已受理交易按原号查询。</p>
     {!ready&&<p>正在读取本人资料…</p>}{error&&<p role="alert">{wealthFeedback(error)}</p>}{activityNotice&&<p role="status" className="consumer-warning">{activityNotice}</p>}{agentCommand?.kind==='assets'&&ready&&<section aria-label="本人理财资产"><p>当前可用现金 {w.money(availableCash)} · 持仓市值 {w.money(currentHoldings)}{ready.assets.receivable_fen>0&&<> · 历史赎回应收 {w.money(ready.assets.receivable_fen)}</>}</p><p>总资产 {w.money(ready.assets.asset_summary?.total_assets_fen)}</p></section>}{reading&&ready&&<p role="status">正在刷新账户及人工控制状态…</p>}{blockedAccounts.length>0&&<p className="consumer-warning">账户 {Array.from(new Set(blockedAccounts)).join('、')} 存在人工接管或暂停任务。资料可继续查询；相关交易仍受银行权限检查。</p>}
     <fieldset hidden={!!agentCommand&&!['planning','recommend','purchase'].includes(agentCommand.kind)} disabled={busy||!ready}><legend>规划与推荐</legend>
-      <AgentStepCard stage="match" onAdvance={()=>{if(executionActive||busy)return;if(workflow==='planning')void run('plan_portfolio',{});else if(mode==='name'?nameQuery.trim():category)recommend(mode==='name'?{mode:'name',name_query:nameQuery.trim()}:{mode:'category',category});}} title={workflow==='planning'?'规划设置':'产品匹配'}><label>办理方式<select disabled={executionActive} value={workflow} onChange={e=>changeWorkflow(e.target.value as 'planning'|'target')}><option value="planning">理财规划</option><option value="target">目标产品推荐</option></select></label>
+      <AgentStepCard stage="match" onAdvance={()=>{if(executionActive||busy)return;if(workflow==='planning')void run('plan_portfolio',{});else if(mode==='name'?nameQuery.trim():category)recommend(mode==='name'?{mode:'name',name_query:nameQuery.trim()}:{mode:'category',category});}} title={workflow==='planning'?'规划设置':'产品匹配'}>{agentCommand?onSwitchWorkflow&&<p className="consumer-note">{workflow==='planning'?'当前为整体理财规划。':'当前为目标产品推荐。'}<button type="button" className="secondary" disabled={executionActive||busy} onClick={()=>onSwitchWorkflow(workflow==='planning'?'recommend':'planning')}>{workflow==='planning'?'改为目标产品推荐':'改为理财规划'}</button></p>
+        :<label>办理方式<select disabled={executionActive} value={workflow} onChange={e=>changeWorkflow(e.target.value as 'planning'|'target')}><option value="planning">理财规划</option><option value="target">目标产品推荐</option></select></label>}
       {workflow==='planning'?<><p>根据本人授权资产和正式风险评估，使用资产配置模型生成整体方案及配置比例。</p><button disabled={executionActive} onClick={()=>void run('plan_portfolio',{})}>生成理财规划</button></>:<>
         <p>请选择希望购买的产品类别，或填写产品名称、代码进行匹配。</p>
         <label>匹配方式<select value={mode==='name'?'name':'category'} onChange={e=>setMode(e.target.value)}><option value="category">按类别</option><option value="name">按产品名称或代码</option></select></label>
@@ -334,10 +340,21 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentC
       </AgentStepCard>{pending==='planning'&&<p role="status">{workflow==='planning'?'正在计算整体配置…':'正在匹配产品…'}，请等待当前请求完成。</p>}{renderResult('planning')}
       {candidateGroups.length>0&&ready&&<><ProductPicker requiredBuckets={workflow==='planning'?poolHint.required:undefined} selectionLocked={executionActive} allowEmptySelection={workflow==='planning'&&!!planningBaseline&&poolHint.required.length===0} selectionDescription={workflow==='planning'?poolHint.description:undefined} planningRefresh={workflow==='planning'} continueDisabled={workflow==='planning'&&(!cashBudget||!planningBaseline)} beforeContinue={<PlanningCashInput disabled={executionActive} holdings={currentHoldings} available={availableCash} draft={cashDraft} onChange={next=>{setCashDraft(next);setReviewing(false);setActionErrors(current=>({...current,planning:''}));}}/>} showBuckets={workflow==='planning'} groups={candidateGroups} scopeKey={ready.assets.context_id??'legacy-v1'} selection={candidateSelection} onSelectionChange={next=>{setCandidateSelection(next);setReviewing(false);setActionErrors(current=>({...current,planning:''}));}} busy={busy}
         onRefreshGroup={(group,ids)=>void run('recommend_products',{filter:group.filter,cursor:group.next_cursor,selected_family_ids:workflow==='planning'?[...ids,...group.items.map(i=>i.family_id)]:ids,selected:workflow==='planning'?candidateSelection.items.map(({share})=>({product_id:share.product_id,product_version:share.product_version,share_class:share.share_class})):undefined})}
-        loadDetail={loadDetail} loadComparison={loadComparison} onContinue={workflow==='planning'?()=>{setSelectionAttempted(true);if(poolHint.warning){setActionErrors(current=>({...current,planning:''}));return;}const selected=candidateSelection.items.map(({share})=>({product_id:share.product_id,product_version:share.product_version,share_class:share.share_class}));if(cashBudget)void run('plan_portfolio',{selected,cash_reserve_fen:cashBudget.reserve,available_cash_fen:availableCash});}:undefined}/><p className="consumer-note">勾选与换批保留待校验产品，不会生成订单。</p>{workflow==='target'&&<TargetPurchase initialAmountsKey={agentRequestId} autoPrepare={agentCommand?.auto_prepare} novaTaskId={agentTaskId} initialAmounts={agentCommand?Object.fromEntries(agentCommand.products.map((p,i)=>[p.product_id,agentCommand.amounts_yuan[i]??''])):undefined} onPrepared={onPrepared} selection={candidateSelection} assets={ready.assets} accountId={ready.accountId} onActivity={onActivity}/>}</>}
+        loadDetail={loadDetail} loadComparison={loadComparison} onContinue={workflow==='planning'?()=>{setSelectionAttempted(true);if(poolHint.warning){setActionErrors(current=>({...current,planning:''}));return;}const selected=candidateSelection.items.map(({share})=>({product_id:share.product_id,product_version:share.product_version,share_class:share.share_class}));if(cashBudget)void run('plan_portfolio',{selected,cash_reserve_fen:cashBudget.reserve,available_cash_fen:availableCash});}:undefined}/>{picking&&<p className="consumer-note">勾选与换批保留待校验产品，不会生成订单。</p>}{workflow==='target'&&<TargetPurchase initialAmountsKey={agentRequestId} autoPrepare={agentCommand?.auto_prepare} novaTaskId={agentTaskId} initialAmounts={agentCommand?Object.fromEntries(agentCommand.products.map((p,i)=>[p.product_id,agentCommand.amounts_yuan[i]??''])):undefined} onPrepared={onPrepared} selection={candidateSelection} assets={ready.assets} accountId={ready.accountId} onActivity={onActivity}/>}</>}
       {workflow==='planning'&&portfolio&&(reviewing||executionActive)&&<StructuredPortfolioReview onPrepared={onPrepared} onFlowActive={setExecutionActive} key={`${portfolio.portfolio_id}:${portfolio.snapshot_id}`} plan={portfolio} selection={candidateSelection} ratios={ratios} onRatiosChange={setRatios} onActivity={()=>{setActivityNotice('银行操作已返回，资金与持仓已刷新；请以银行实际结果为准。');onActivity();}}
         onRevise={async selection=>{const result=await run('revise_portfolio',{selection},{object_type:'products',ids:selection.items.map(i=>`${i.product_id}:${i.product_version}`)},true);if(result?.status!=='ok')throw new Error(result?.message??'比例调整未完成，请按当前范围检查输入后重试。');return readPortfolioPlan(result.data,portfolio.context_id??contextId);}}
-        onPrepare={async (plan)=>{if(!ready?.assets.cash.some(a=>a.account_id===ready.accountId&&['savings','checking'].includes(a.account_type)))throw new Error('当前理财绑定的借记账户不可用，请刷新账户资料。');const paymentAccountId=ready.accountId;const result=await run('prepare_purchase',{portfolio_id:plan.portfolio_id,expected_version:plan.version,snapshot_id:plan.snapshot_id,...(paymentAccountId?{payment_account_id:paymentAccountId}:{})},undefined,true);if(result?.status!=='ok')throw new Error(result?.message??'差额准备未完成，请重新核对。');return result.data as w.PreparedPortfolio;}}/>}
+        onPrepare={async (plan)=>{if(!ready?.assets.cash.some(a=>a.account_id===ready.accountId&&['savings','checking'].includes(a.account_type)))throw new Error('当前理财绑定的借记账户不可用，请刷新账户资料。');const paymentAccountId=ready.accountId;let result;
+          try{result=await run('prepare_purchase',{portfolio_id:plan.portfolio_id,expected_version:plan.version,snapshot_id:plan.snapshot_id,...(paymentAccountId?{payment_account_id:paymentAccountId}:{})},undefined,true);}
+          catch(e){
+            // 方案生成后银行资料（如产品净值）有更新，原方案永久失效，再点同一方案只会反复失败。
+            // 按相同的已选产品和规划资金重新生成方案，交给本人重新核对配置；不会自动准备预览或下单。
+            if(!STALE_PLAN_FACTS.includes((e as {code?:string}).code??'')||!cashBudget)throw e;
+            const selected=candidateSelection.items.map(({share})=>({product_id:share.product_id,product_version:share.product_version,share_class:share.share_class}));
+            const regenerated=await run('plan_portfolio',{selected,cash_reserve_fen:cashBudget.reserve,available_cash_fen:availableCash},undefined,true);
+            if(regenerated?.status!=='ok')throw e;
+            const notice='生成方案后银行资料（如产品净值）有更新，原方案已失效。已按最新数据和相同的已选产品、规划资金重新生成方案，请重新核对上方配置后再点“核对差额与准备预览”；尚未下单或占款。';
+            setActivityNotice(notice);throw new Error(notice);
+          }if(result?.status!=='ok')throw new Error(result?.message??'差额准备未完成，请重新核对。');setActivityNotice('');return result.data as w.PreparedPortfolio;}}/>}
     </fieldset>
     <fieldset hidden={!!agentCommand&&!['positions','redeem'].includes(agentCommand.kind)} disabled={busy||!ready}><legend>持仓查询</legend><button onClick={()=>list()}>查询我的持仓</button>{renderResult('positions')}</fieldset>
     <fieldset aria-label="整体理财收益" hidden={!!agentCommand&&agentCommand.kind!=='returns'} ref={returnsRef} disabled={reading||!ready}>

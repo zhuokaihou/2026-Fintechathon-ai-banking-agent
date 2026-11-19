@@ -105,7 +105,7 @@ async def inventory(ctx):
             label = title
             if kind == 'card':
                 from ..card_operations import ACTION_LABELS
-                label = ACTION_LABELS.get(item.get('action'),title)
+                label = item.get('title') or ACTION_LABELS.get(item.get('action'), title)
             elif kind == 'transfer' and item.get('recipient'):
                 label += ' · '+item['recipient']
             status = item.get('status') or operation.get('status') or operation.get('outcome')

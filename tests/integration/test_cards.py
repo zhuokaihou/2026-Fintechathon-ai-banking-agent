@@ -323,3 +323,66 @@ def test_backend_runtime_does_not_import_repository_root_packages() -> None:
                  if path.name != "permission_guard.py"
                  and re.search(r"^\s*(from|import)\s+(security|agent)|permission_guard", path.read_text(encoding="utf-8"), re.M)]
     assert offenders == []
+
+
+@pytest.mark.asyncio
+async def test_batch_update_applies_all_items_with_one_risk_reducing_confirmation(client, db) -> None:
+    before = (await card(db, "C1")).state_version
+    response = await preview(client, "op-batch-down", action="card_batch_update", card_id="C1", items=[
+        {"action": "card_lock"},
+        {"action": "card_set_transaction_limits", "single_txn_limit": 2000, "daily_txn_limit": 8000},
+        {"action": "card_set_channels", "online_enabled": False, "atm_enabled": True,
+         "overseas_enabled": False, "contactless_enabled": True},
+    ])
+    assert response.status_code == 201, response.text
+    view = response.json()
+    # 调低限额、关闭渠道和锁卡都只降低风险：整批按最高的一项定级，只需本人确认。
+    assert view["permission_level"] == "yellow" and view["requires_mfa"] is False
+    assert view["batch_actions"] == ["card_set_transaction_limits", "card_set_channels", "card_lock"]
+    assert [change["field"] for change in view["changes"]] == [
+        "single_txn_limit_fen", "daily_txn_limit_fen", "online_enabled", "status"]
+    assert (await card(db, "C1")).status == "ACTIVE"
+    done = await client.post("/api/v1/cards/operations/op-batch-down/confirm", headers=headers(),
+                             json={"digest": view["digest"]})
+    assert done.json()["status"] == "COMPLETED", done.text
+    result = await card(db, "C1")
+    assert (result.status, result.single_txn_limit_fen, result.daily_txn_limit_fen, result.online_enabled) == (
+        "LOCKED", 200_000, 800_000, False)
+    assert result.state_version == before + 1
+
+
+@pytest.mark.asyncio
+async def test_batch_update_requires_the_strictest_verification_and_orders_unlock_first(client, db) -> None:
+    # 卡片已锁定：先解锁再提额，提额与解锁都需要验证码。
+    view = (await preview(client, "op-batch-up", action="card_batch_update", card_id="C2", items=[
+        {"action": "card_adjust_credit_limit", "credit_limit": 30000}, {"action": "card_unlock"}])).json()
+    assert view["permission_level"] == "red" and view["requires_mfa"] is True
+    assert view["batch_actions"] == ["card_unlock", "card_adjust_credit_limit"]
+    confirmed = await client.post("/api/v1/cards/operations/op-batch-up/confirm", headers=headers(),
+                                  json={"digest": view["digest"]})
+    assert confirmed.json()["status"] == "AWAITING_MFA"
+    secret = await enroll_totp(db)
+    done = await client.post("/api/v1/cards/operations/op-batch-up/verify", headers=headers(),
+                             json={"proof": pyotp.TOTP(secret).now()})
+    assert done.json()["status"] == "COMPLETED", done.text
+    result = await card(db, "C2")
+    assert (result.status, result.credit_limit_fen) == ("ACTIVE", 3_000_000)
+
+
+@pytest.mark.asyncio
+async def test_batch_update_rejects_invalid_combinations_as_a_whole(client, db) -> None:
+    both = await preview(client, "op-batch-both", action="card_batch_update", card_id="C2",
+                         items=[{"action": "card_lock"}, {"action": "card_unlock"}])
+    assert both.status_code == 422
+    single = await preview(client, "op-batch-one", action="card_batch_update", card_id="C1", items=[{"action": "card_lock"}])
+    assert single.status_code == 422
+    locked = await preview(client, "op-batch-locked", action="card_batch_update", card_id="C2", items=[
+        {"action": "card_set_transaction_limits", "single_txn_limit": 1000, "daily_txn_limit": 5000},
+        {"action": "card_set_channels", "online_enabled": False, "atm_enabled": True,
+         "overseas_enabled": False, "contactless_enabled": True}])
+    assert locked.json()["detail"]["code"] == "CARD_NOT_ACTIVE"
+    # 任一项不符合银行规则时整批不开单。
+    above = await preview(client, "op-batch-cap", action="card_batch_update", card_id="C2", items=[
+        {"action": "card_unlock"}, {"action": "card_adjust_credit_limit", "credit_limit": 50000.01}])
+    assert above.json()["detail"]["code"] == "CREDIT_LIMIT_OUT_OF_RANGE"
+    assert await db.get(CardOperationORM, "op-batch-cap") is None

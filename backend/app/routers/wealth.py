@@ -1,5 +1,7 @@
 """理财可信页面入口；银行事实只通过内部HTTP获取。"""
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Request, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,6 +26,7 @@ from ..schemas.wealth_action import WealthActionV1, WealthActionResultV1
 from ..services.orchestration.wealth_portfolio_source import get_portfolio_source
 
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/wealth", tags=["wealth"])
 
 
@@ -177,6 +180,9 @@ async def continue_planning_purchase(plan_id:str,request:PlanVersion,http_reques
 def fail(error: BankApiError | policy.WealthPolicyError) -> None:
     """错误传递保留事实未知语义。"""
     code = "RESULT_UNKNOWN" if isinstance(error, BankResponseUnknown) else error.code
+    # 冲突类错误的前端提示是归类后的说明，日志里保留原始错误码，便于核对具体原因。
+    if error.status_code == 409:
+        logger.warning("Wealth request conflict: code=%s", code)
     raise HTTPException(error.status_code, detail={"code": code, "message": error.message}) from error
 
 

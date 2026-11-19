@@ -191,7 +191,7 @@ export const modifyTask = (task: TaskSnapshot, payload: {
 }).then(r => r.data);
 
 export type CardAction = 'card_apply_virtual' | 'card_set_transaction_limits' | 'card_adjust_credit_limit' | 'card_unlock'
-  | 'card_report_lost' | 'card_lock' | 'card_cancel_virtual' | 'card_reissue' | 'card_set_channels';
+  | 'card_report_lost' | 'card_lock' | 'card_cancel_virtual' | 'card_reissue' | 'card_set_channels' | 'card_batch_update';
 export type CardStatus = 'ACTIVE' | 'LOCKED' | 'LOST' | 'CANCELLED';
 export type CardChannelSwitch = 'online_enabled' | 'atm_enabled' | 'overseas_enabled' | 'contactless_enabled';
 export type CardTransactionChannel = 'online' | 'pos' | 'contactless' | 'atm' | 'overseas';
@@ -211,6 +211,8 @@ export interface CardOperation {
   requires_confirmation: boolean; requires_mfa: boolean; digest: string; card_id?: string | null;
   card?: BankCard | null; changes: CardChange[]; result?: BankCard | null; error_code?: string | null;
   failed_verifications: number; expires_at: string; allowed_actions: string[]; message: string;
+  /** 批量修改包含的动作（已按办理顺序）；单项操作为空。 */
+  batch_actions?: CardAction[];
 }
 export interface CardOperationRequest {
   operation_id: string; action: CardAction; card_id?: string; account_id?: string;

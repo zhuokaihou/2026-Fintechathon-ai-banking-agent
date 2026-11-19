@@ -74,7 +74,9 @@ _CAPABILITIES = (
             {"tool": "list_card_transactions", "description": "单张卡最近用卡授权记录及被拒绝原因"},
         ],
         "operations": [
-            {"tool": "manage_task_card", "description": "card_type=card_operation：打开、修改、生成确认信息或关闭本人卡片操作任务卡，支持申请虚拟卡、锁卡、解锁、挂失、补卡、注销虚拟卡、调整限额/额度/渠道；确认与验证由本人完成", "skill": "card"},
+            {"tool": "manage_task_card", "description": "card_type=card_virtual：申请虚拟卡任务卡，选择关联借记账户并生成确认信息", "skill": "card"},
+            {"tool": "manage_task_card", "description": "card_type=card_select：没说清是哪张卡时打开选卡卡，记录原本要办的事，由本人选卡后转入综合卡", "skill": "card"},
+            {"tool": "manage_task_card", "description": "card_type=card_operation：已确定银行卡时的综合卡，可同时修改限额、额度、渠道并办理锁卡/解锁，或单独挂失、补卡、注销虚拟卡，一次生成确认信息；确认与验证由本人完成", "skill": "card"},
         ],
     },
     {

@@ -535,6 +535,7 @@ class WealthCardState(BaseModel):
     backtrack_stage: Literal['match','cash_management','stable','growth','candidates','selected','budget','amounts','purchase_review','allocation','details','redemption_input','trade'] | None = None
     backtrack_token: str | None = Field(default=None,min_length=1,max_length=64)
     accept_backtrack: bool = False
+    switch_to: Literal['planning','recommend'] | None = Field(default=None, description='改为另一种办理方式：关闭本卡并新开整体规划卡或目标产品推荐卡')
 
 
 class ExecutionAction(BaseModel):
@@ -620,8 +621,6 @@ class WealthViewContext(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     version: int = Field(ge=1)
     selection_kind: Literal['positions','products'] | None = None
-    workflow: Literal['planning','target'] | None = None
-    workflow_request_id: str | None = Field(default=None,max_length=128)
     search_mode: Literal['name','category'] | None = None
     name_query: str = Field(default='',max_length=120)
     search_category: str = Field(default='',max_length=120)

@@ -136,7 +136,10 @@ class CardAdapter(TaskAdapter):
                 operation = await context.db.get(CardOperationORM, entry["operation_id"])
                 if operation is None or operation.user_id != context.user_id:
                     continue
-            if operation is None:
+            if entry.get("switched_to"):
+                # 选卡卡在本人选定银行卡后结束，等待选卡的任务图节点随之完成。
+                status, action, card_id = "COMPLETED", None, None
+            elif operation is None:
                 status, action, card_id = "FORM", None, None
             elif isinstance(operation, dict):
                 status = operation.get("status")

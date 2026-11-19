@@ -1,4 +1,4 @@
-import AgentStepCard,{WealthStepContext,useStepReady} from './AgentStepCard';
+import AgentStepCard,{WealthStepContext,useStepReady,useStepVisible,PICKING_STAGES} from './AgentStepCard';
 import { useEffect, useRef, useState,useContext } from 'react';
 import type {ReactNode} from 'react';
 import type { CandidateGroup } from '../../services/wealth';
@@ -58,10 +58,11 @@ export default function ProductPicker({ groups, scopeKey, selection, onSelection
         })}</div>}
       </section>;
   };
+  const picking=useStepVisible(PICKING_STAGES);
   return <section className="product-picker" aria-label="产品选择">
-    <div className="consumer-card-head"><h2>选择适合的产品</h2><span>已选 {state.items.length} 个产品</span></div>
+    {picking&&<><div className="consumer-card-head"><h2>选择适合的产品</h2><span>已选 {state.items.length} 个产品</span></div>
     <p>{selectionDescription??'请选择希望购买的产品，所选产品会保留在下方列表中。'}</p>
-    {error && <p role="alert">{error}</p>}{busy && <p role="status">正在读取候选…</p>}
+    {error && <p role="alert">{error}</p>}{busy && <p role="status">正在读取候选…</p>}</>}
     {bucketGroups.length>1 ? <BucketTabsStep groups={bucketGroups} satisfied={groupSatisfied} countOf={group=>state.items.filter(item=>item.candidate.bucket===group.bucket).length}
         onAdvance={group=>{if(!busy&&!selectionLocked&&group.bucket!=='cash_management')onRefreshGroup(group,state.items.map(item=>item.candidate.family_id));}}
         renderGroup={renderGroup}/>
@@ -86,7 +87,6 @@ function BucketTabsStep({groups,satisfied,countOf,onAdvance,renderGroup}:{groups
   const stages=groups.map(group=>group.bucket as string);
   const stageKey=stages.join('|');
   const [tab,setTab]=useState(stages[0]);
-  const [collapsed,setCollapsed]=useState(false);
   const consumed=useRef<string>();
   const ready=groups.every(satisfied);
   useEffect(()=>{if(!stages.includes(tab))setTab(stages[0]);},[stageKey]);
@@ -119,14 +119,11 @@ function BucketTabsStep({groups,satisfied,countOf,onAdvance,renderGroup}:{groups
   // 理财工作台页面没有步骤上下文，保持原样同时展示三组。
   if(!context)return <>{groups.map(group=><div key={group.bucket}>{renderGroup(group)}</div>)}</>;
   const done=stages.every(stage=>context.completed.includes(stage));
-  const visible=done||stages.includes(context.active??'');
+  const visible=stages.includes(context.shown??context.active??'');
   return <section hidden={!visible} data-wealth-active={!done&&visible?'true':undefined}
     className={`wealth-step-card ${done?'is-completed':''}`} aria-label="候选产品">
-    <header><strong>候选产品{done?' · 已完成':''}</strong><div className="wealth-step-actions">
-      {done&&<button type="button" className="secondary" onClick={()=>context.backtrack(tab)}>修改此步骤</button>}
-      <button type="button" className="secondary" aria-expanded={done?collapsed:!collapsed} onClick={()=>setCollapsed(v=>!v)}>{done?(collapsed?'收起摘要':'查看摘要'):(collapsed?'展开':'折叠')}</button>
-    </div></header>
-    <div hidden={done?!collapsed:collapsed} className="wealth-step-body">
+    <header><strong>候选产品{done?' · 已完成':''}</strong></header>
+    <div className="wealth-step-body">
       {tabs}
       <fieldset disabled={done||!visible}>{renderGroup(current)}</fieldset>
       {!done&&!ready&&<p className="consumer-note">还需要在{missing.join('、')}中各选择一个产品，可以点上方按钮切换类别。</p>}
