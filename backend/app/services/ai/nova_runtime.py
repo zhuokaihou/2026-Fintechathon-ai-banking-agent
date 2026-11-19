@@ -34,13 +34,16 @@ class ToolPlan(BaseModel):
     clarification: str | None = Field(default=None, max_length=300)
 
 
-WEALTH_TOOLS = {'assess_wealth_risk','plan_wealth','manage_wealth_positions','show_wealth_returns'}
+from .wealth_card_tools import CARD_TOOL_NAMES as WEALTH_CARD_TOOLS
+WEALTH_TOOLS = {'assess_wealth_risk', *WEALTH_CARD_TOOLS}
+# 只读理财工具不建卡，不计入 WEALTH_TOOLS（办理类工具），但同样需要理财业务规则。
+from .wealth_read_tools import READ_TOOL_NAMES as WEALTH_READ_TOOLS
 
 CALENDAR_READ_TOOLS = {'search_calendar_events', 'list_calendar_events', 'get_calendar_event'}
 SKILL_CONTEXTS = (
     ('collection', '收款业务规则', {'manage_collection_request', 'manage_payment_requests'}),
     ('transfer', '转账业务规则', {'manage_transfer_task'}),
-    ('wealth', '理财业务规则', WEALTH_TOOLS),
+    ('wealth', '理财业务规则', WEALTH_TOOLS | WEALTH_READ_TOOLS),
     ('bills', '账单业务规则', {'get_bill_analysis', 'get_bill_catalog', 'list_bill_anomalies',
                             'preview_bill_merchant_change', 'prepare_bill_change', 'get_budget_status',
                             'list_forecast_reviews', 'list_recurring_records', 'project_cashflow'}),
@@ -93,7 +96,7 @@ GRAPH_SYSTEM_PROMPT = (
 
 TOOL_SELECTION_PROMPT = """依据能力目录选择本轮需要的业务工具名称。
 用户明确要办理转账时选择 manage_transfer_task；收款人、金额等尚未提供也可打开空白转账草稿。
-理财规划知识问答或规划邀请选 discuss_wealth_planning；理财风险评估选 assess_wealth_risk；本人明确启动的规划、目标产品推荐、产品详情或申购选 plan_wealth；持仓查询、调整或赎回选 manage_wealth_positions；整体理财收益选 show_wealth_returns。
+理财规划知识问答或规划邀请选 discuss_wealth_planning；只问产品信息、持仓、收益、资产或评估状态时选对应的只读理财工具；想理财、要推荐或想买选 manage_wealth_recommendation_task；本人明确启动规划选 manage_wealth_planning_task；要赎回选 manage_wealth_redemption_task；风险评估选 assess_wealth_risk。
 宽泛投资愿望不等于启动规划；未选产品或缺金额仍可由推荐、申购等现有功能承接。
 查看或处理现有收款申请使用 manage_payment_requests；新建、修改或撤销向别人收款的草稿时选择 manage_collection_request，查联系人后本轮仍须调用该办理工具。
 仅查看或处理已发出的收款申请使用 manage_payment_requests。

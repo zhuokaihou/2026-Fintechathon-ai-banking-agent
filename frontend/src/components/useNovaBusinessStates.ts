@@ -109,7 +109,8 @@ export function useNovaQueueState({turn,sessionRef}:TurnInput,
 
 const DOMAIN_KEYS:Record<string,string> = {
   manage_transfer_task:'transfer',manage_collection_request:'collection',
-  assess_wealth_risk:'wealth',plan_wealth:'wealth',manage_wealth_positions:'wealth',show_wealth_returns:'wealth',
+  assess_wealth_risk:'wealth',manage_wealth_recommendation_task:'wealth',manage_wealth_planning_task:'wealth',
+  manage_wealth_redemption_task:'wealth',open_wealth_returns_card:'wealth',open_wealth_product_view:'wealth',
   preview_card_operation:'card',manage_subscription_task:'subscription',
   manipulate_calender_event:'calendar',prepare_shop_purchase:'shop',prepare_bill_change:'bill',
   manage_payment_requests:'payment_request',

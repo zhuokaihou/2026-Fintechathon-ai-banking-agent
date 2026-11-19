@@ -52,8 +52,8 @@ async def test_broad_wealth_intent_opens_planning_card(store,monkeypatch):
         assert len(result['wealth_cards'])==1
         assert result['wealth_cards'][0]['command']['kind']=='planning'
         system=agent.llm.generate_structured.call_args.kwargs['messages'][0]['content']
-        assert '整体理财规划（kind=planning）' in system
-        assert '不因这些字段缺失而输出clarify' in system
+        assert '本人明确要求或确认开始理财规划时，才 create 规划卡' in system
+        assert '缺少产品、金额、预算或数量时照样打开或更新卡片' in system
 
 
 @pytest.mark.asyncio

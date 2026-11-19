@@ -546,6 +546,9 @@ async def manage(arguments, context):
             selected_refs=(prior or {}).get('view_context',{}).get('selected_products',[])
             previously_named=(prior or {}).get('command',{}).get('products',[])
             grounded_ids={p['product_id'] for p in [*selected_refs,*previously_named]}
+            # 本轮只读理财工具返回的产品是服务端可信结果，可作为产品代码的引用依据。
+            from .wealth_read_tools import trusted_product_ids
+            grounded_ids|=trusted_product_ids(context.current_tool_results)
             # The submodel may understand a goal, but cannot silently pick a
             # concrete fund for a category-only request.
             if any(product_name_key(q) not in product_name_key(context.original_message) and not any(
@@ -657,13 +660,18 @@ async def manage(arguments, context):
             data['origin_kind']='positions'
         if prior and prior.get('view_context'):
             data['view_context']=deepcopy(prior['view_context'])
+            # 本人在卡上切换的工作流（如推荐卡改走整体规划）只在 workflow_request_id 等于卡片 request_id 时生效。
+            # 本次更新会换新的 request_id，必须让仍然有效的工作流跟着换过去，否则卡片会退回原工作流、步骤错乱。
+            if prior.get('request_id') and data['view_context'].get('workflow_request_id')==prior['request_id']:
+                data['view_context']['workflow_request_id']=context.request_id
             if intent.kind in ('planning','recommend','purchase','redeem'):
                 data['view_context']['selected_products']=refs
                 if intent.kind!='redeem':data['view_context']['amounts_yuan']={p['product_id']:command['amounts_yuan'][i] or '' for i,p in enumerate(refs)}
                 if intent.cash_yuan is not None:
                     data['view_context']['cash_yuan']=command['cash_yuan']
                     data['view_context']['cash_field']='investment' if command['cash_field']=='invest' else command['cash_field']
-        if refs and intent.kind in ('recommend','purchase'):
+        # 已指定产品的目标推荐可跳过匹配和候选步骤；卡片若已切换到整体规划流程，则沿用规划自己的步骤。
+        if refs and intent.kind in ('recommend','purchase') and wealth_steps.effective_kind(data)!='planning':
             view_context=data.setdefault('view_context',{})
             view_context['completed_stages']=list(dict.fromkeys([*view_context.get('completed_stages',[]),'match','candidates','selected']))
         if prior and prior.get('committed_stage_ids'):data['committed_stage_ids']=prior['committed_stage_ids']
@@ -801,22 +809,16 @@ def wealth_tools():
         'assess_wealth_risk':(WealthRiskArguments,manage_risk,
             '打开或操作本人风险评估卡。action=open 查询当前等级并显示是否重新评估的按钮；reassess 打开问卷；answer 将本轮明确回答的题目填入卡片；submit 在九题完整且本人明确声明成年完全民事行为能力后提交；confirm 须本人明确确认最新结果。'
             'answers 是题目 ID 到从0开始的选项编号；未回答的题目留空。submit 仅在本人明确声明成年且具有完全民事行为能力时设置 adult_declared；confirm 仅在本人明确要求确认结果时设置 confirm_requested。不得猜答案或代用户声明。'),
-        'plan_wealth':(WealthPlanningArguments,manage,
-            '打开或更新规划与推荐表单。kind=planning 为整体配置规划，仅本人明确要求或确认启动规划时选 planning；kind=recommend 为目标产品推荐，kind=purchase 为申购草稿，detail/compare 为产品资料查看。'
-            '新对话指名要买/投资某产品而尚未选择候选时，使用kind=recommend和name_query进行名称搜索，不补全、不将匹配结果视为已选产品；无匹配仍保留搜索表单。'
-            '把用户明确给出的产品、类别、预算和操作填入字段；缺失字段留空仍打开卡片。更新已有卡时传可信 task_id。'
-            '用户通过聊天选择产品、调整预算、换批或继续时，用 candidate_indices、selection_operation、cash_field/cash_yuan、advance、target_stage 表达；候选须来自当前可见列表。'),
-        'manage_wealth_positions':(WealthPositionsArguments,manage,
-            '打开或更新本人持仓查询与调整表单。kind=positions 查询持仓；kind=redeem 在持仓卡勾选并准备赎回。'
-            '已说要赎回时选 redeem；具体产品、份额、金额或比例填入 product_queries、redemption_input、redemption_value。'
-            '缺失输入留空，供用户在卡片或后续聊天补充；修改现有卡传可信 task_id。'),
-        'show_wealth_returns':(WealthReturnsArguments,manage,
-            '打开本人整体理财收益表单并查询收益。period 可选 day、month、year、cumulative，缺省为 day；可在后续聊天调整周期。'),
     }
-    return {name:{'schema':{'type':'function','function':{'name':name,'description':description,
+    # 写卡统一走 wealth_card_tools（每种卡一个工具、动作显式），只读查询走 wealth_read_tools。
+    # WealthIntent 及其子类保留为 manage() 的内部意图结构，不再直接暴露给模型。
+    from .wealth_card_tools import wealth_card_tools
+    from .wealth_read_tools import wealth_read_tools
+    return {**{name:{'schema':{'type':'function','function':{'name':name,'description':description,
              'parameters':argument_type.model_json_schema()}},
              'arguments':argument_type,'execute':execute,'requires_identity':True}
-            for name,(argument_type,execute,description) in definitions.items()}
+            for name,(argument_type,execute,description) in definitions.items()},
+            **wealth_card_tools(), **wealth_read_tools()}
 
 
 async def discard_prepared(db,user,plan_id):

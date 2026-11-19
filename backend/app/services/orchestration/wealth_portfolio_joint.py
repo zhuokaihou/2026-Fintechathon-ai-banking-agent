@@ -385,8 +385,18 @@ class JointPortfolio:
         _,service=self.bind(db,user_id,bank);selection=PortfolioSelection.model_validate(params['selection'])
         return (await invoke(service.revise(user_id,selection.portfolio_id,selection))).model_dump(mode='json')
 
+_installed=None
+
+
+def installed_provider():
+    """The application's portfolio provider, shared with NOVA read-only tools."""
+    return _installed
+
+
 def install(app,root):
+    global _installed
     provider=JointPortfolio(root)
+    _installed=provider
     app.state.wealth_portfolio_source=provider
     app.state.wealth_action_handlers={'plan_portfolio':provider.plan,'recommend_products':provider.recommend,'revise_portfolio':provider.revise}
     return provider

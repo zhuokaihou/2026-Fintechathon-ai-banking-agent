@@ -738,6 +738,58 @@ async def test_answer_node_runs_before_its_dependent_business_tool(context, monk
 
 
 @pytest.mark.asyncio
+async def test_truncated_answer_fails_only_its_node_and_keeps_query_result(context, monkeypatch):
+    budgets = []
+
+    async def card_states(_context):
+        return {}
+
+    async def execute(call, _context):
+        return {'data': {'ok': True}}
+
+    class TruncatingModel(GraphModel):
+        async def generate_text(self, **kwargs):
+            budgets.append(kwargs['max_tokens'])
+            raise LLMError('MODEL_OUTPUT_INCOMPLETE', finish_reason='length')
+
+    monkeypatch.setattr(task_graph_status, 'card_states', card_states)
+    monkeypatch.setattr(nova, 'execute_tool', execute)
+    plan = draft(node('n1', '查询账单', domains=['bills']),
+                 node('n2', '比较并分析', kind='answer', depends_on=['n1']))
+    model = TruncatingModel([plan], node_calls={
+        'n1': [nova_runtime.PlannedCall(name='get_bill_analysis', arguments={})]})
+    result = await nova_runtime.chat('分析账单', [], model=model, context=context)
+    assert budgets == [graph_runner.MAX_REPLY_TOKENS]
+    assert statuses(only(result)) == {'n1': 'done', 'n2': 'failed'}
+    assert '超出本次生成上限' in result['reply']
+    assert '状态暂时无法核对' not in result['reply']
+
+
+@pytest.mark.asyncio
+async def test_summary_reply_failure_does_not_report_graph_state_error(context, monkeypatch):
+    async def card_states(_context):
+        return {}
+
+    async def execute(call, _context):
+        return {'data': {'ok': True}}
+
+    class UnavailableModel(GraphModel):
+        async def generate_text(self, **kwargs):
+            raise LLMError('MODEL_TIMEOUT')
+
+    monkeypatch.setattr(task_graph_status, 'card_states', card_states)
+    monkeypatch.setattr(nova, 'execute_tool', execute)
+    plan = draft(node('n1', '查询账单', domains=['bills']), node('n2', '查询预算', domains=['planning']))
+    model = UnavailableModel([plan], node_calls={
+        'n1': [nova_runtime.PlannedCall(name='get_bill_analysis', arguments={})],
+        'n2': [nova_runtime.PlannedCall(name='get_budget_status', arguments={})]})
+    result = await nova_runtime.chat('查账单和预算', [], model=model, context=context)
+    assert statuses(only(result)) == {'n1': 'done', 'n2': 'done'}
+    assert '模型暂时无法生成回答' in result['reply']
+    assert '状态暂时无法核对' not in result['reply']
+
+
+@pytest.mark.asyncio
 async def test_graph_resumes_after_confirmation_without_replanning_or_replaying_done_nodes(context, monkeypatch):
     live = {}
     executed = []
@@ -1178,3 +1230,18 @@ async def test_repeated_invalid_operation_is_dropped_while_valid_ones_still_appl
 
     only_invalid = delta(node_updates=[task_graph.NodeUpdate(graph_id="TG-old", node_id="n2", action="cancel")])
     assert await task_graph.update(GraphModel([only_invalid, only_invalid]), [], catalog, space, "r3") == (None, None)
+
+
+def test_streamed_snapshot_keeps_linked_nodes_instead_of_reading_them_as_cancelled():
+    graph = {'graph_id': 'TG-stream', 'execution_mode': 'bound', 'outcome': 'planned', 'nodes': [
+        {'id': 'n1', 'kind': 'prepare', 'domains': ['wealth'], 'depends_on': [], 'status': 'done', 'task_ids': ['NW1']},
+        {'id': 'n2', 'kind': 'await_user', 'domains': ['wealth'], 'depends_on': ['n1'], 'status': 'waiting_user',
+         'task_ids': ['NW1']},
+        {'id': 'n3', 'kind': 'answer', 'domains': [], 'depends_on': ['n2'], 'status': 'planned'}]}
+    streamed = {node['id']: node['status'] for node in task_graph_status.derive(graph, None)['nodes']}
+    assert streamed == {'n1': 'done', 'n2': 'waiting_user', 'n3': 'blocked'}
+    # With real card states the card decides; an unread card is still treated as gone.
+    live = {node['id']: node['status'] for node in
+            task_graph_status.derive(graph, {'NW1': {'state': 'waiting_user'}})['nodes']}
+    assert live['n2'] == 'waiting_user'
+    assert {node['id']: node['status'] for node in task_graph_status.derive(graph, {})['nodes']}['n2'] == 'cancelled'

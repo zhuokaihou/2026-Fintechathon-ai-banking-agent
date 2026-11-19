@@ -587,6 +587,7 @@ async def chat_stream(request: ChatRequest, current_user: dict = Depends(get_cur
         try:
             with debug_trace.capture(current_user['user_id'], request.request_id, request.debug, request.session_id):
                 debug_trace.record('user_request', {'message': request.message, 'page_context': request.page_context.model_dump(), 'history': history})
+                # 送进对话
                 result = await nova.chat(bank_conversations.redact(request.message), history, context=context, on_event=queue.put)
                 result = await _finish(request, current_user["user_id"], db, result)
                 debug_trace.record('final_response', result)

@@ -186,12 +186,13 @@ async def test_transfer_bank_facts_are_not_injected_into_model_context(
 
 
 def test_wealth_tools_expose_structured_main_model_arguments():
-    assert set(wealth_tools())=={'discuss_wealth_planning','assess_wealth_risk','plan_wealth','manage_wealth_positions','show_wealth_returns'}
-    definition=wealth_tools()['plan_wealth']['schema']['function']
+    from backend.app.services.ai.wealth_read_tools import READ_TOOL_NAMES
+    from backend.app.services.ai.wealth_card_tools import CARD_TOOL_NAMES
+    assert set(wealth_tools())=={'discuss_wealth_planning','assess_wealth_risk',*CARD_TOOL_NAMES,*READ_TOOL_NAMES}
+    definition=wealth_tools()['manage_wealth_recommendation_task']['schema']['function']
     assert '理财子模型' not in definition['description']
-    assert {'kind','product_queries','candidate_indices','cash_yuan','advance'} <= set(definition['parameters']['properties'])
+    assert {'action','task_id','category','name_query','items','advance'} <= set(definition['parameters']['properties'])
     assert definition['parameters']['additionalProperties'] is False
-    assert '当前可见列表' in definition['description']
 
 
 @pytest.mark.asyncio
@@ -199,15 +200,15 @@ async def test_wealth_tool_validates_model_arguments_and_keeps_authenticated_con
     async def capture(arguments,tool_context):
         return {'arguments':arguments.model_dump(),'user_id':tool_context.user_id,
                 'message':tool_context.original_message}
-    monkeypatch.setitem(nova.TOOL_REGISTRY,'plan_wealth',{
-        **nova.TOOL_REGISTRY['plan_wealth'],'execute':capture})
-    for payload in ({},{'kind':'recommend','category':'bond_fund'}):
-        result=await nova.execute_tool({'function':{'name':'plan_wealth',
+    monkeypatch.setitem(nova.TOOL_REGISTRY,'manage_wealth_recommendation_task',{
+        **nova.TOOL_REGISTRY['manage_wealth_recommendation_task'],'execute':capture})
+    for payload in ({'action':'create'},{'action':'create','category':'bond_fund'}):
+        result=await nova.execute_tool({'function':{'name':'manage_wealth_recommendation_task',
             'arguments':json.dumps(payload)}},context)
-        assert result['arguments']['kind']==payload.get('kind','planning')
+        assert result['arguments']['action']=='create'
         assert result['user_id']=='u1' and result['message']=='查询'
-    for raw in ('[]','null','{bad json','{"user_id":"other"}','{"arguments":{}}'):
-        result=await nova.execute_tool({'function':{'name':'plan_wealth','arguments':raw}},context)
+    for raw in ('{}','[]','null','{bad json','{"user_id":"other"}','{"arguments":{}}'):
+        result=await nova.execute_tool({'function':{'name':'manage_wealth_recommendation_task','arguments':raw}},context)
         assert result['error']=='INVALID_ARGUMENTS'
 
 

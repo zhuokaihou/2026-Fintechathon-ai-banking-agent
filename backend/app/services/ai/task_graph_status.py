@@ -146,13 +146,17 @@ def link(graph: dict, before: set[str], after: dict[str, dict]) -> dict:
     return {**graph, "nodes": nodes}
 
 
-def derive(graph: dict, states: dict[str, dict]) -> dict:
-    """Node and graph status from live card state; the stored plan itself is unchanged."""
+def derive(graph: dict, states: dict[str, dict] | None) -> dict:
+    """Node and graph status from live card state; the stored plan itself is unchanged.
+
+    `states=None` means card states were not read (streamed progress during a run): linked
+    nodes keep their stored status instead of treating every unread card as cancelled.
+    """
     if graph.get('execution_mode') == 'bound':
         nodes = [{**node} for node in graph['nodes']]
         if graph.get('outcome') == 'failed' and all(node['status'] == 'planned' for node in nodes):
             return {**graph, 'nodes': nodes, 'state': 'failed'}
-        for node in nodes:
+        for node in nodes if states is not None else []:
             if not node.get('task_ids') or (node['kind'] != 'await_user' and
                     not (node['kind'] == 'prepare' and node['status'] == WAITING)):
                 continue
@@ -178,6 +182,7 @@ def derive(graph: dict, states: dict[str, dict]) -> dict:
         return {**graph, 'nodes': nodes, 'state': state}
     if graph.get("outcome") == "planned":
         return {**graph, "state": "planned"}
+    states = states or {}
     turn_ok = graph.get("outcome") != "failed"
     nodes = sorted(graph["nodes"], key=lambda node: node["level"])
     status: dict[str, str] = {}

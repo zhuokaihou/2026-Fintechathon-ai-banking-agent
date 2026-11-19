@@ -118,14 +118,22 @@ _CAPABILITIES = (
     {
         "domain": "wealth", "name": "理财",
         "queries": [
+            {"tool": "search_wealth_products", "description": "回答具体产品信息问题（有哪些、代码是什么、某只怎么样），只读不建卡；用户想理财、要推荐或想买时改用推荐与申购卡"},
+            {"tool": "get_wealth_product", "description": "单只产品的费率、规则和净值表现"},
+            {"tool": "compare_wealth_products", "description": "2至4只产品的规则与表现比较"},
+            {"tool": "get_wealth_positions", "description": "本人当前理财持仓、市值和浮动盈亏"},
+            {"tool": "get_wealth_returns", "description": "本人全部理财产品的整体收益"},
+            {"tool": "get_wealth_assets", "description": "本人可投资现金、持仓市值和理财总资产"},
+            {"tool": "get_wealth_risk_assessment", "description": "本人风险评估状态与等级"},
             {"tool": "discuss_wealth_planning", "description": "解释理财规划知识；现有投资功能无法承接时介绍规划并邀请进入"},
-            {"tool": "manage_wealth_positions", "description": "本人持仓查询与调整"},
-            {"tool": "show_wealth_returns", "description": "本人整体理财收益"},
         ],
         "operations": [
-            {"tool": "assess_wealth_risk", "description": "本人风险评估或重新评估"},
-            {"tool": "plan_wealth", "description": "目标产品推荐可按类别（可快速赎回、银行理财、债券基金、混合基金、权益基金）或名称/代码搜索候选；产品资料、比较、申购草稿；本人明确启动后的整体理财规划。未选产品或缺金额仍可打开对应表单。"},
-            {"tool": "manage_wealth_positions", "description": "持仓查询、调整及赎回草稿"},
+            {"tool": "manage_wealth_recommendation_task", "description": "理财推荐与申购卡：用户想理财、要推荐或想买时打开，按类别或名称展示候选供本人选择，记录本人指定的产品和金额；没说类别或产品也可打开空白推荐表单"},
+            {"tool": "manage_wealth_planning_task", "description": "本人明确要求后新建、补充或放弃整体理财规划卡"},
+            {"tool": "manage_wealth_redemption_task", "description": "新建、补充或放弃持仓赎回卡"},
+            {"tool": "assess_wealth_risk", "description": "打开本人风险评估或重新评估问卷"},
+            {"tool": "open_wealth_returns_card", "description": "打开可切换周期的整体收益卡片"},
+            {"tool": "open_wealth_product_view", "description": "在聊天中打开产品详情或比较卡片"},
         ],
     },
     {

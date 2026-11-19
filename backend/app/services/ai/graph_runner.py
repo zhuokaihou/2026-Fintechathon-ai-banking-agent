@@ -4,12 +4,15 @@ import json
 from dataclasses import replace
 
 from . import debug_trace, task_graph, task_graph_status
+from .llm import LLMError
 from .nova_tools import ToolContext
 
 
 MAX_NODE_STEPS = 8
 MAX_NODE_CALLS = 12
 MAX_TOOL_CONTENT = 8000
+# 回答、追问和最终总结的输出上限。比较、分析类回答基于真实工具数据，篇幅明显长于普通答复。
+MAX_REPLY_TOKENS = 2000
 
 FINISH_NODE = {'type': 'function', 'function': {
     'name': 'finish_node',
@@ -50,7 +53,7 @@ async def _save(context: ToolContext, space: dict, on_event=None) -> dict:
     saved = await nova_task_graphs.save(context.db, context.user_id, context.session_id, context.request_id, space)
     await context.db.commit()
     if on_event is not None:
-        await on_event({'type': 'plan', 'graphs': [task_graph_status.derive(graph, {})
+        await on_event({'type': 'plan', 'graphs': [task_graph_status.derive(graph, None)
                                                    for graph in task_graph.turn_graphs(saved)]})
     return saved
 
@@ -199,7 +202,7 @@ async def run(context: ToolContext, client, space: dict, catalog: dict, allowed:
         saved = await _save(run_state.context, space, on_event)
         finish = await runtime.llm_finish_tool(run_state.context, trace, failed=True)
         trace.append({'name': 'llm_finish_tool', 'result': finish})
-        result['task_graphs'] = [task_graph_status.derive(graph, {}) for graph in task_graph.turn_graphs(saved)]
+        result['task_graphs'] = [task_graph_status.derive(graph, None) for graph in task_graph.turn_graphs(saved)]
         result['reply'] = '任务图状态暂时无法核对，已停止后续操作；请刷新任务状态后重试。'
         return result
 
@@ -227,12 +230,23 @@ async def run(context: ToolContext, client, space: dict, catalog: dict, allowed:
     if not result['reply'] and len(called) == 1:
         result['reply'] = called[0]['result'].get('trusted_reply') or ''
     if not result['reply']:
-        response = await client.generate_text(messages=[*_flatten(messages), {'role': 'system', 'content':
-            '依据本轮对话中的可信工具结果和任务图节点状态回答用户；未完成或等待本人确认的节点不能说已完成。'
-            '已生成的任务卡若仍缺字段，说明请本人在卡片上补填。任务图：' +
-            json.dumps(result['task_graphs'], ensure_ascii=False)}], max_tokens=1200)
-        result['reply'] = response.data
+        try:
+            response = await client.generate_text(messages=[*_flatten(messages), {'role': 'system', 'content':
+                '依据本轮对话中的可信工具结果和任务图节点状态回答用户；未完成或等待本人确认的节点不能说已完成。'
+                '已生成的任务卡若仍缺字段，说明请本人在卡片上补填。任务图：' +
+                json.dumps(result['task_graphs'], ensure_ascii=False)}], max_tokens=MAX_REPLY_TOKENS)
+            result['reply'] = response.data
+        except LLMError as error:
+            # 业务步骤已按任务图执行并保存；这里只是总结回复没能生成，不能说成任务状态异常。
+            task_graph.logger.warning('NOVA graph summary reply unavailable: %s', error.code)
+            result['reply'] = _reply_failure(error)
     return result
+
+
+def _reply_failure(error: LLMError) -> str:
+    reason = ('回答篇幅超出本次生成上限' if error.code == 'MODEL_OUTPUT_INCOMPLETE'
+              else '模型暂时无法生成回答')
+    return f'{reason}，回复未能完整生成；已完成的查询和任务卡状态不受影响，请重试或缩小提问范围。'
 
 
 class _Run:
@@ -283,8 +297,17 @@ class _Run:
         instruction = ('回答当前节点的目标，只依据本轮可信工具结果。' if node['kind'] == 'answer' else
                        '针对当前节点提出一个明确的澄清问题，不声称已办理业务。')
         marker = _node_marker(graph, node)
-        response = await self.client.generate_text(messages=[*_flatten(self.messages), marker,
-            {'role': 'system', 'content': instruction}], max_tokens=700)
+        try:
+            response = await self.client.generate_text(messages=[*_flatten(self.messages), marker,
+                {'role': 'system', 'content': instruction}], max_tokens=MAX_REPLY_TOKENS)
+        except LLMError as error:
+            # 只有这个文字节点失败；前置节点的结果已保存，图中其他节点照常推进。
+            task_graph.logger.warning('NOVA graph text node %s/%s unavailable: %s',
+                                      graph['graph_id'], node['id'], error.code)
+            node['status'] = 'failed'
+            node['error'] = error.code
+            self.result['reply'] += ('\n\n' if self.result['reply'] else '') + _reply_failure(error)
+            return
         text = (response.data or '').strip()
         if not text:
             node['status'] = 'failed'
