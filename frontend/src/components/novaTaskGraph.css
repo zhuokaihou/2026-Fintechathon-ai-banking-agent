@@ -19,3 +19,7 @@
 .nova-task-graph-node.status-blocked,.nova-task-graph-node.status-not_started{background:#fafafc}
 
 .nova-task-graph.has-changes .nova-task-graph-node:not(.is-changed){opacity:.72}.nova-task-graph.has-changes .nova-task-graph-node.is-changed{box-shadow:0 0 0 1px #7b68c9 inset}
+.nova-task-graph-rationale.is-list{list-style:none;padding:0;display:grid;gap:2px}.nova-task-graph-rationale.is-list b{color:#7b68c9;font-weight:600;margin-right:4px}
+.nova-task-graph-lane-head{position:absolute;height:18px;display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;font-weight:600;color:#5d4d8a;white-space:nowrap}
+.nova-task-graph-lane-head>span:first-child{overflow:hidden;text-overflow:ellipsis}
+.nova-task-graph-canvas svg line.nova-task-graph-lane-sep{stroke:#e2dcf2;stroke-width:1;stroke-dasharray:4 4}

@@ -708,6 +708,12 @@
     "action": "task_space"
   },
   {
+    "method": "POST",
+    "path": "/api/v1/nova/conversations/{session_id}/task-space/continue",
+    "domain": "assistant",
+    "action": "continue_task_space"
+  },
+  {
     "method": "GET",
     "path": "/api/v1/nova/debug/conversations/{session_id}",
     "domain": "assistant",

@@ -1245,3 +1245,120 @@ def test_streamed_snapshot_keeps_linked_nodes_instead_of_reading_them_as_cancell
             task_graph_status.derive(graph, {'NW1': {'state': 'waiting_user'}})['nodes']}
     assert live['n2'] == 'waiting_user'
     assert {node['id']: node['status'] for node in task_graph_status.derive(graph, {})['nodes']}['n2'] == 'cancelled'
+
+
+# ---------------------------------------------------------------------------
+# 本人在任务卡上完成操作后，任务图在没有新用户消息的情况下继续执行。
+
+TRANSFER_THEN_BALANCE = draft(
+    node('n1', '准备给李四的转账', kind='prepare', domains=['transfer']),
+    node('n2', '本人确认转账', kind='await_user', domains=['transfer'], depends_on=['n1']),
+    node('n3', '查询转账后的余额', domains=['accounts'], depends_on=['n2']),
+    node('n4', '分析当前余额', kind='answer', depends_on=['n3']))
+
+
+async def _waiting_transfer_graph(context, monkeypatch):
+    """First turn: the transfer card is prepared and the graph waits for the user's confirmation."""
+    from backend.app.services.ai import llm as llm_package
+    (await context.db.get(NovaConversationORM, 'graph-session')).title_ciphertext = _encrypt('test')
+    live, executed = {}, []
+
+    async def card_states(_context):
+        return dict(live)
+
+    async def execute(call, _context):
+        name = call['function']['name']
+        executed.append(name)
+        if name == 'manage_transfer_task':
+            live['T1'] = {'type': 'execute', 'state': 'waiting_user'}
+        return {'data': {'task_opened': True}}
+
+    monkeypatch.setattr(task_graph_status, 'card_states', card_states)
+    monkeypatch.setattr(nova, 'execute_tool', execute)
+    monkeypatch.setattr(llm_package, 'get_mode', lambda: 'model')
+    first = GraphModel([TRANSFER_THEN_BALANCE], node_calls={
+        'n1': [nova_runtime.PlannedCall(name='manage_transfer_task', arguments={'action': 'create'})]})
+    result = await nova_runtime.chat('先给李四转账，再分析我现在的余额', [], model=first, context=context)
+    assert executed == ['manage_transfer_task']
+    assert statuses(only(result))['n2'] == 'waiting_user'
+    await record_turn(context, 'r1')
+    return live, executed
+
+
+def _continuation_model():
+    # 续接不调用规划器：graphs 为空，一旦请求任务空间更新就会失败。
+    return GraphModel([], node_calls={
+        'n3': [nova_runtime.PlannedCall(name='get_financial_overview', arguments={})]})
+
+
+async def _history(context):
+    from backend.app.services.bank import nova_conversations
+    return (await nova_conversations.get(context.db, 'u1', 'graph-session'))['messages']
+
+
+@pytest.mark.asyncio
+async def test_confirmed_card_continues_remaining_nodes_without_a_user_message(context, monkeypatch):
+    from backend.app.services.ai import task_graph_resume
+    from backend.app.services.bank import nova_conversations
+    live, executed = await _waiting_transfer_graph(context, monkeypatch)
+
+    live['T1'] = {'type': 'execute', 'state': 'done'}
+    continuation = await task_graph_resume.prepare(context, await _history(context))
+    assert continuation is not None
+    assert continuation.context.request_id.startswith('resume-')
+    assert '已记录的请求' in continuation.messages[1]['content']
+
+    # 同一次卡片变化在执行期间再次触发，不会被重复认领。
+    assert await task_graph_resume.prepare(context, await _history(context)) is None
+
+    result = await task_graph_resume.execute(continuation, model=_continuation_model())
+    assert executed == ['manage_transfer_task', 'get_financial_overview']
+    assert statuses(only(result)) == {key: 'done' for key in ('n1', 'n2', 'n3', 'n4')}
+    assert only(result)['request_id'] == continuation.context.request_id
+    assert result['reply']
+
+    await nova_conversations.append_reply(context.db, 'u1', 'graph-session',
+                                          continuation.context.request_id, result['reply'])
+    space = await nova_task_graphs.space(context.db, 'u1', 'graph-session')
+    assert all(node['status'] == 'done' for node in space['graphs'][0]['nodes'])
+    # 已续接完成后，再次触发不会重复执行。
+    assert await task_graph_resume.prepare(context, await _history(context)) is None
+
+
+@pytest.mark.asyncio
+async def test_cancelled_confirmation_continues_once_to_explain_without_running_dependents(context, monkeypatch):
+    from backend.app.services.ai import task_graph_resume
+    live, executed = await _waiting_transfer_graph(context, monkeypatch)
+
+    live['T1'] = {'type': 'execute', 'state': 'cancelled'}
+    continuation = await task_graph_resume.prepare(context, await _history(context))
+    assert continuation is not None
+    result = await task_graph_resume.execute(continuation, model=_continuation_model())
+    assert executed == ['manage_transfer_task']
+    graph = statuses(only(result))
+    assert graph['n2'] == 'cancelled' and graph['n3'] == 'skipped' and graph['n4'] in {'skipped', 'blocked'}
+    assert result['reply']
+
+
+@pytest.mark.asyncio
+async def test_card_activity_without_a_finished_card_does_not_continue(context, monkeypatch):
+    from backend.app.services.ai import task_graph_resume
+    await _waiting_transfer_graph(context, monkeypatch)
+    # 卡片仍待确认（例如只是改了表单），不触发续接，也不调用模型。
+    assert await task_graph_resume.prepare(context, await _history(context)) is None
+
+
+def test_continuation_request_id_is_stable_per_card_transition():
+    from backend.app.services.ai import task_graph_resume
+    space = bound_space({'graph_id': 'TG-a', 'request_id': 'r1', 'nodes': [
+        {**stored_node('n1', '准备转账', kind='prepare', domains=['transfer'], status='done'), 'task_ids': ['T1']},
+        {**stored_node('n2', '本人确认', kind='await_user', domains=['transfer'], depends_on=['n1'],
+                       status='waiting_user'), 'task_ids': ['T1']},
+        stored_node('n3', '查余额', domains=['accounts'], depends_on=['n2'], status='planned')]})
+    done = {'T1': {'type': 'execute', 'state': 'done'}}
+    synced, touched, marks = task_graph_resume.plan(space, done)
+    assert touched == ['TG-a'] and marks == ['TG-a/n2:done']
+    assert synced['baseline']['TG-a/n2'] == 'waiting_user'
+    assert (task_graph_resume.request_id_for('u1', 's', marks)
+            == task_graph_resume.request_id_for('u1', 's', task_graph_resume.plan(space, done)[2]))
+    assert task_graph_resume.plan(space, {'T1': {'type': 'execute', 'state': 'waiting_user'}})[1] == []

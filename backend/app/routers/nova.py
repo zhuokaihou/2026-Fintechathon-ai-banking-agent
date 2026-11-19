@@ -183,23 +183,29 @@ async def _prepare(
 
 
 async def _finish(request: ChatRequest, user_id: str, db: AsyncSession, reply: dict) -> dict:
-    if await db.get(NovaSessionORM,request.session_id):
-        reply={**reply,**await get_session(db,user_id,request.session_id)}
-    from ..services.ai import execution_queue
-    queue=await execution_queue.load(ToolContext(user_id,db,request.page_context,session_id=request.session_id))
-    if queue:reply={**reply,'execution_queue':execution_queue.public(queue)}
-    from ..services.bank import nova_reference_context
-    await nova_reference_context.save(db,user_id,request.session_id,reply.get('tool_calls',[]))
-    from ..services.ai.wealth_agent import cards
-    wealth_cards = await cards(db, user_id, request.session_id)
-    if wealth_cards:
-        reply = {**reply, "wealth_cards": wealth_cards}
-    from ..services.bank import nova_bill_results
-    reply = {**reply, "bill_result_cards": await nova_bill_results.save(
-        db, user_id, request.session_id, request.request_id, reply)}
+    reply = await _attach_state(user_id, db, request.session_id, request.request_id, request.page_context, reply)
     await bank_conversations.append_turn(db, user_id, request.session_id,
                                          request.request_id, request.message, reply["reply"])
     return {**reply, "session_id": request.session_id}
+
+
+async def _attach_state(user_id: str, db: AsyncSession, session_id: str, request_id: str,
+                        page_context: PageContext, reply: dict) -> dict:
+    """Merge the conversation's live task state into a reply and persist its references and charts."""
+    if await db.get(NovaSessionORM,session_id):
+        reply={**reply,**await get_session(db,user_id,session_id)}
+    from ..services.ai import execution_queue
+    queue=await execution_queue.load(ToolContext(user_id,db,page_context,session_id=session_id))
+    if queue:reply={**reply,'execution_queue':execution_queue.public(queue)}
+    from ..services.bank import nova_reference_context
+    await nova_reference_context.save(db,user_id,session_id,reply.get('tool_calls',[]))
+    from ..services.ai.wealth_agent import cards
+    wealth_cards = await cards(db, user_id, session_id)
+    if wealth_cards:
+        reply = {**reply, "wealth_cards": wealth_cards}
+    from ..services.bank import nova_bill_results
+    return {**reply, "bill_result_cards": await nova_bill_results.save(
+        db, user_id, session_id, request_id, reply)}
 
 
 def _transfer_error(error: Exception) -> HTTPException:
@@ -608,6 +614,73 @@ async def chat_stream(request: ChatRequest, current_user: dict = Depends(get_cur
                 yield _sse(event)
         finally:
             # 客户端断开时停止后续模型调用和工具执行。
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+class TaskSpaceContinue(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    page_context: PageContext = Field(default_factory=PageContext)
+    debug: bool = False
+
+
+@router.post('/conversations/{session_id}/task-space/continue')
+async def continue_task_space(session_id: str, request: TaskSpaceContinue,
+                              current_user: dict = Depends(get_current_user),
+                              db: AsyncSession = Depends(get_db)):
+    """Continue task graphs after the user finished a card that an await_user node waited on.
+
+    The browser only signals that a card changed; live card state decides whether any waiting
+    node moved. Nothing to continue returns `{"resumed": false}`; otherwise the reply streams
+    with the same events as /chat/stream, led by a `resume` event naming the new request.
+    """
+    from ..services.ai import task_graph_resume
+    user_id = current_user['user_id']
+    try:
+        conversation = await bank_conversations.get(db, user_id, session_id)
+        context = ToolContext(user_id, db, request.page_context, session_id=session_id,
+                              reference_results=await nova_reference_context.load(db, user_id, session_id),
+                              bank_api=get_bank_api())
+        continuation = await task_graph_resume.prepare(context, conversation['messages'])
+    except (ManagerError, bank_conversations.ConversationError) as error:
+        await db.rollback()
+        raise _transfer_error(error) from error
+    if continuation is None:
+        return JSONResponse({'resumed': False})
+    request_id = continuation.context.request_id
+    queue: asyncio.Queue[dict | None] = asyncio.Queue()
+
+    async def run() -> None:
+        try:
+            with debug_trace.capture(user_id, request_id, request.debug, session_id):
+                debug_trace.record('graph_continuation', {'request_id': request_id,
+                                                          'touched': continuation.space['touched']})
+                result = await task_graph_resume.execute(continuation, on_event=queue.put)
+                result = await _attach_state(user_id, db, session_id, request_id, request.page_context, result)
+                await bank_conversations.append_reply(db, user_id, session_id, request_id, result['reply'])
+                result = {**result, 'session_id': session_id, 'request_id': request_id}
+                debug_trace.record('final_response', result)
+            await queue.put({"type": "done", **jsonable_encoder(result)})
+        except LLMError as error:
+            await queue.put({"type": "error", **_error_detail(error)})
+        except Exception:
+            logger.exception("NOVA 任务图续接失败")
+            await queue.put({"type": "error", "code": "NOVA_CONTINUE_FAILED",
+                             "message": "任务卡已完成，但后续步骤暂时无法继续，请稍后在对话中重试。"})
+        finally:
+            await queue.put(None)
+
+    async def events():
+        yield _sse({'type': 'resume', 'request_id': request_id})
+        task = asyncio.create_task(run())
+        try:
+            while (event := await queue.get()) is not None:
+                yield _sse(event)
+        finally:
             if not task.done():
                 task.cancel()
             await asyncio.gather(task, return_exceptions=True)

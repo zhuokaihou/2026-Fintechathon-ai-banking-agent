@@ -255,7 +255,8 @@ export type NovaStreamEvent =
   | { type: 'plan'; graphs: NovaTaskGraph[] }
   | { type: 'status'; text: string }
   | { type: 'delta'; text: string }
-  | { type: 'reset' };
+  | { type: 'reset' }
+  | { type: 'resume'; request_id: string };
 
 type NovaErrorDetail = { code?: string; message?: string };
 /** 与 axios 错误同形，调用方沿用 response.data.detail 读取错误信息。 */
@@ -281,8 +282,12 @@ export async function streamNova(message: string, signal: AbortSignal,
     throw novaError(response.status, typeof body?.detail === 'object' && body.detail ? body.detail : { message: '查询失败，请重新发送。' });
   }
   if (!response.body) return askNova(message, signal, pageContext, taskRequest);
+  return readNovaStream(response.body, onEvent);
+}
 
-  const reader = response.body.getReader();
+/** 逐条解析 SSE：done 返回完整结果，error 抛出，其余事件交给回调。 */
+async function readNovaStream(body: ReadableStream<Uint8Array>, onEvent: (event: NovaStreamEvent) => void): Promise<NovaReply> {
+  const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
   for (;;) {
@@ -303,6 +308,26 @@ export async function streamNova(message: string, signal: AbortSignal,
   }
 }
 
+/**
+ * 本人在任务卡上完成操作后，请后端按原任务图继续执行后续节点。
+ * 是否续接由后端按卡片实际状态判断；无需续接时返回 null，否则先回调 resume 事件再流式输出回答。
+ */
+export async function continueNovaTaskSpace(sessionId: string, signal: AbortSignal, pageContext: NovaPageContext,
+  onEvent: (event: NovaStreamEvent) => void): Promise<NovaReply | null> {
+  const token = localStorage.getItem('token');
+  const response = await fetch(`/api/v1/nova/conversations/${sessionId}/task-space/continue`, {
+    method: 'POST', signal,
+    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify({ page_context: pageContext }),
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    if (response.status === 401) localStorage.removeItem('token');
+    throw novaError(response.status, typeof body?.detail === 'object' && body.detail ? body.detail : { message: '后续步骤暂时无法继续。' });
+  }
+  if (!response.headers.get('content-type')?.includes('text/event-stream') || !response.body) return null;
+  return readNovaStream(response.body, onEvent);
+}
 
 export interface NovaWealthCommand {
  kind:'assets'|'positions'|'returns'|'detail'|'compare'|'assessment'|'recommend'|'planning'|'purchase'|'redeem'|'resume'|'abandon'|'clarify';

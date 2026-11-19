@@ -25,7 +25,7 @@ import NovaTaskGraph from './NovaTaskGraph';
 import { getNovaBillActions, type NovaBillAction, type NovaPromptRequest } from '../services/nova';
 import * as bank from '../services/bank';
 import { formatYuanText } from '../utils/money';
-import { streamNova, getNovaTaskSession, listNovaConversations, createNovaConversation, getNovaConversation, NovaConversation, NovaMessage, NovaReply, NovaPageContext, NovaStreamEvent, NovaTransferTask, NovaTaskRequest, NovaTaskSession, NovaCollectionCard as CollectionCard, NovaChatCardTask, NovaChatSubscriptionTask, NovaChatCalendarTask, NovaChatShopTask, NovaChatScheduledTask, NovaPaymentRequestTask } from '../services/nova';
+import { streamNova, continueNovaTaskSpace, getNovaTaskSession, listNovaConversations, createNovaConversation, getNovaConversation, NovaConversation, NovaMessage, NovaReply, NovaPageContext, NovaStreamEvent, NovaTransferTask, NovaTaskRequest, NovaTaskSession, NovaCollectionCard as CollectionCard, NovaChatCardTask, NovaChatSubscriptionTask, NovaChatCalendarTask, NovaChatShopTask, NovaChatScheduledTask, NovaPaymentRequestTask } from '../services/nova';
 import {useNovaBillState,useNovaTaskState,useNovaWealthState,useNovaQueueState,useNovaPresentationState,
   businessRequestContext,prepareNovaBusinessTurn,
   type NovaCompletedTurn,type NovaFailedTurn} from './useNovaBusinessStates';
@@ -270,7 +270,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
     if(!session)return;
     void getNovaTaskGraphs(session).then(items=>{if(graphSession.current===session)mergeTaskGraphs(items);}).catch(()=>{});
   };
-  const onCardActivity=()=>{onTransferActivity?.();refreshTaskGraphs();};
+  const onCardActivity=()=>{onTransferActivity?.();refreshTaskGraphs();scheduleResume();};
   useEffect(()=>{
     setBillResults([]);
     if(!activeConversationId)return;
@@ -462,6 +462,63 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
   useNovaPresentationState(turnInput,setPlacements);
   const businessContext=businessRequestContext(taskSession?.session_version);
 
+  // 流式回答写入最后一条正在生成的 NOVA 消息。
+  const updateDraft = (change: (draft: Entry) => Entry) => setMessages(previous => {
+    const last = previous[previous.length - 1];
+    return last?.streaming ? [...previous.slice(0, -1), change(last)] : previous;
+  });
+  //显示在前端的正在处理哪一步：
+  const onEvent = (event: NovaStreamEvent) => {
+    if (event.type === 'delta') updateDraft(draft => ({ ...draft, content: draft.content + event.text, status: undefined }));
+    else if (event.type === 'reset') updateDraft(draft => ({ ...draft, content: '' }));
+    else if (event.type === 'status') updateDraft(draft => ({ ...draft, status: event.text }));
+    else if (event.type === 'plan') mergeTaskGraphs(event.graphs);
+    else if (event.type === 'resume') return;
+    else if (event.name !== 'describe_bank_capabilities' && TOOL_LABELS[event.name])
+      updateDraft(draft => ({ ...draft, status: `正在处理：${TOOL_LABELS[event.name]}` }));
+  };
+
+  // 本人在任务卡上完成操作后，后端按原任务图继续执行等待这张卡的后续节点（例如转账确认后再分析余额）。
+  // 是否续接只由后端按卡片实际状态判断；对话正在进行时先记下，等空闲后再请求。
+  const resumePending = useRef(false);
+  const resumeTimer = useRef<number | null>(null);
+  async function resumeTaskSpace() {
+    const session = graphSession.current;
+    if (!session) return;
+    if (request.current || queueLock.current) { resumePending.current = true; return; }
+    resumePending.current = false;
+    const controller = new AbortController();
+    request.current = controller;
+    let requestId: string | null = null;
+    const onResumeEvent = (event: NovaStreamEvent) => {
+      if (event.type === 'resume') {
+        requestId = event.request_id;
+        setBusy(true); setError('');
+        setMessages(previous => [...previous, { role: 'assistant', content: '', request_id: event.request_id, streaming: true, status: '任务卡已完成，正在继续后续步骤' }]);
+      } else onEvent(event);
+    };
+    try {
+      const reply = await continueNovaTaskSpace(session, controller.signal, pageContext, onResumeEvent);
+      if (!reply || controller.signal.aborted || graphSession.current !== session || !requestId) return;
+      const finished = requestId;
+      updateDraft(() => ({ role: 'assistant', content: reply.reply, request_id: finished, details: reply }));
+      setBusinessTurn({ reply, sessionId: session, requestId: finished });
+      void listNovaConversations().then(setConversations).catch(() => {});
+    } catch (failure: unknown) {
+      if (!controller.signal.aborted && graphSession.current === session) {
+        setError(requestFeedback(failure));
+        if (requestId) setMessages(previous => previous[previous.length - 1]?.streaming ? previous.slice(0, -1) : previous);
+      }
+    } finally {
+      if (request.current === controller) { request.current = null; setBusy(false); }
+    }
+  }
+  const scheduleResume = () => {
+    if (resumeTimer.current !== null) window.clearTimeout(resumeTimer.current);
+    resumeTimer.current = window.setTimeout(() => { resumeTimer.current = null; void resumeTaskSpace(); }, 600);
+  };
+  useEffect(() => { if (!busy && resumePending.current) scheduleResume(); }, [busy, queueBusy]);
+
   // 本轮来源的上下文由触发对话的模块先写入 outboundPrompt；send 只发送文本和会话上下文。
   async function send(text: string) {
     const content = text.trim();
@@ -485,19 +542,6 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
     setMessages(previous => [...previous, { role: 'user', content, request_id: taskRequest.request_id },
       { role: 'assistant', content: '', request_id: taskRequest.request_id, streaming: true }]);
     setInput(''); setError(''); setBusy(true); setShowHelp(false);
-    const updateDraft = (change: (draft: Entry) => Entry) => setMessages(previous => {
-      const last = previous[previous.length - 1];
-      return last?.streaming ? [...previous.slice(0, -1), change(last)] : previous;
-    });
-    //显示在前端的正在处理哪一步：
-    const onEvent = (event: NovaStreamEvent) => {
-      if (event.type === 'delta') updateDraft(draft => ({ ...draft, content: draft.content + event.text, status: undefined }));
-      else if (event.type === 'reset') updateDraft(draft => ({ ...draft, content: '' }));
-      else if (event.type === 'status') updateDraft(draft => ({ ...draft, status: event.text }));
-      else if (event.type === 'plan') mergeTaskGraphs(event.graphs);
-      else if (event.name !== 'describe_bank_capabilities' && TOOL_LABELS[event.name])
-        updateDraft(draft => ({ ...draft, status: `正在处理：${TOOL_LABELS[event.name]}` }));
-    };
     try {
       //如果没有session这里新建一个
       if (!taskRequest.session_id) {
@@ -615,7 +659,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
           {!messages.some(entry => entry.role === 'assistant') && billActions.map(card => <NovaTaskSlot key={'bill:'+card.action_id} meta={metaFor('bill:'+card.action_id,card.title,'insights',card.status!=='pending')}><NovaBillCard key={card.action_id} card={card} disabled={busy || loadingConversation || queueBusy}
             onUpdated={updated => { if (billSession.current === updated.session_id) setBillActions(items => items.map(item => item.action_id === updated.action_id ? updated : item)); }} onActivity={onCardActivity} /></NovaTaskSlot>)}
           {messages.map((entry, index) => <div key={`${entry.request_id || index}-${entry.role}-${index}`} className="nova-turn-entry">
-            {entry.role==='assistant'&&entry.request_id&&taskGraphs[entry.request_id]?.map(graph=><NovaTaskGraph key={graph.graph_id} graph={graph} streaming={entry.streaming}/>)}
+            {entry.role==='assistant'&&entry.request_id&&taskGraphs[entry.request_id]?.length?<NovaTaskGraph key={'space:'+entry.request_id} graphs={taskGraphs[entry.request_id]} streaming={entry.streaming}/>:null}
             {showNovaMessage(entry)&&<div className={`nova-message nova-${entry.role}`}>
             <small>{entry.role === 'user' ? '你' : 'NOVA'}</small>
             {entry.role === 'assistant' ? (entry.content ? (billResults.some(card=>card.request_id===entry.request_id)&&billResults.filter(card=>card.request_id===entry.request_id).every(card=>card.compact_reply)&&(!entry.details||entry.details.grounding?.status==='grounded')&&!entry.streaming

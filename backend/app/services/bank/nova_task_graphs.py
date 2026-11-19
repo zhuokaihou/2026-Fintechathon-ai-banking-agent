@@ -8,6 +8,7 @@ import json
 from datetime import datetime, timezone
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from ...models.nova_task_graph import NovaTaskGraphORM as Snapshot
 from ...models.nova_conversation import NovaConversationMessageORM
@@ -16,6 +17,8 @@ from . import nova_conversations as conversations
 from .nova_bill_results import owned
 
 SPACE_ROW = 'SPACE'
+# 续接执行中途中断（如页面关闭）后，超过这个时间的未完成认领可以被重新认领。
+CLAIM_STALE_SECONDS = 180
 
 
 def _redacted_graph(graph: dict) -> dict:
@@ -77,9 +80,9 @@ async def graphs(db, user_id: str, session_id: str) -> list[dict]:
 
 
 async def _recorded_requests(db, session_id: str) -> set[str]:
+    """Requests with a recorded message; a graph continuation records only NOVA's reply."""
     return set((await db.scalars(select(NovaConversationMessageORM.request_id).where(
-        NovaConversationMessageORM.conversation_id == session_id,
-        NovaConversationMessageORM.role == 'user'))).all())
+        NovaConversationMessageORM.conversation_id == session_id))).all())
 
 
 async def space(db, user_id: str, session_id: str) -> dict:
@@ -118,3 +121,27 @@ async def latest(db, user_id: str, session_id: str | None) -> dict | None:
     row = await db.scalar(select(Snapshot).where(Snapshot.user_id == user_id, Snapshot.session_id == session_id)
                           .order_by(Snapshot.created_at.desc(), Snapshot.snapshot_id.desc()).limit(1))
     return _decode(row) if row else None
+
+
+async def claim(db, user_id: str, session_id: str, request_id: str, payload: dict) -> bool:
+    """Reserve a continuation request by writing its snapshot first; False if it ran or is running.
+
+    The snapshot row key is unique, so two concurrent claims cannot both succeed. A claim whose
+    reply was never recorded and that has gone stale (the run was interrupted) may be taken over.
+    """
+    await owned(db, user_id, session_id)
+    row = await db.get(Snapshot, _row_key(user_id, session_id, request_id))
+    if row is not None:
+        if request_id in await _recorded_requests(db, session_id):
+            return False
+        created = row.created_at if row.created_at.tzinfo else row.created_at.replace(tzinfo=timezone.utc)
+        if (datetime.now(timezone.utc) - created).total_seconds() < CLAIM_STALE_SECONDS:
+            return False
+        row.created_at = datetime.now(timezone.utc)
+    try:
+        await save(db, user_id, session_id, request_id, payload)
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        return False
+    return True

@@ -13,62 +13,107 @@ const STATUS: Record<NovaTaskGraphNode['status'], string> = {
   planned: '', done: '已完成', waiting_user: '待你确认', cancelled: '已取消', failed: '失败',
   skipped: '已跳过', blocked: '等待前置步骤', not_started: '未开始',
 };
-const W = 148, H = 64, GAP_X = 14, GAP_Y = 34, PAD = 8;
+const W = 148, H = 64, GAP_X = 14, GAP_Y = 34, PAD = 8, LANE_GAP = 28, LANE_HEAD = 24;
+const ORDINAL = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩'];
 
-/** 只读任务图：对话任务空间中的一张图，按依赖层级自上而下排列；本轮变化的节点加强调。 */
-export default function NovaTaskGraph({ graph, streaming }: { graph: Graph; streaming?: boolean }) {
+type Placed = { graph: Graph; node: NovaTaskGraphNode; x: number; y: number };
+type Lane = { graph: Graph; x: number; width: number };
+
+/** 每张图按依赖层级自上而下排列，多张图在同一画布上从左到右并排成泳道。 */
+function layout(graphs: Graph[], laned: boolean) {
+  const top = laned ? LANE_HEAD : 0;
+  const lanes: Lane[] = [], placed = new Map<string, Placed>();
+  let cursor = PAD, height = 0;
+  for (const graph of graphs) {
+    const rows = new Map<number, NovaTaskGraphNode[]>();
+    for (const node of graph.nodes) rows.set(node.level, [...(rows.get(node.level) ?? []), node]);
+    const levels = [...rows.keys()].sort((a, b) => a - b);
+    const widest = Math.max(1, ...[...rows.values()].map(row => row.length));
+    const width = widest * W + (widest - 1) * GAP_X;
+    levels.forEach((level, depth) => {
+      const row = rows.get(level)!;
+      const offset = (width - (row.length * W + (row.length - 1) * GAP_X)) / 2;
+      row.forEach((node, index) => placed.set(key(graph, node.id),
+        { graph, node, x: cursor + offset + index * (W + GAP_X), y: PAD + top + depth * (H + GAP_Y) }));
+    });
+    lanes.push({ graph, x: cursor, width });
+    height = Math.max(height, PAD * 2 + top + levels.length * H + Math.max(0, levels.length - 1) * GAP_Y);
+    cursor += width + LANE_GAP;
+  }
+  return { lanes, placed, width: cursor - LANE_GAP + PAD, height };
+}
+const key = (graph: Graph, nodeId: string) => `${graph.graph_id}:${nodeId}`;
+
+/** 多张图的总体状态：有待确认/失败优先提示，全部一致时直接显示该状态。 */
+function overall(graphs: Graph[]): Graph['state'] {
+  const states = new Set(graphs.map(graph => graph.state));
+  if (states.size === 1) return graphs[0].state;
+  for (const state of ['waiting_user', 'failed', 'planned', 'incomplete'] as const) if (states.has(state)) return state;
+  return states.has('cancelled') || states.has('partially_cancelled') ? 'partially_cancelled' : 'completed';
+}
+
+/** 只读任务空间：同一轮请求下的所有任务图放在同一个画布里；本轮变化的节点加强调。 */
+export default function NovaTaskGraph({ graphs, streaming }: { graphs: Graph[]; streaming?: boolean }) {
   const [open, setOpen] = useState(Boolean(streaming));
   const [selected, setSelected] = useState<string | null>(null);
-  const rows = new Map<number, NovaTaskGraphNode[]>();
-  for (const node of graph.nodes) rows.set(node.level, [...(rows.get(node.level) ?? []), node]);
-  const widest = Math.max(...[...rows.values()].map(row => row.length));
-  const width = PAD * 2 + widest * W + (widest - 1) * GAP_X;
-  const height = PAD * 2 + rows.size * H + (rows.size - 1) * GAP_Y;
-  const place = new Map<string, { x: number; y: number }>();
-  for (const [level, row] of rows) {
-    const offset = (width - (row.length * W + (row.length - 1) * GAP_X)) / 2;
-    row.forEach((node, index) => place.set(node.id, { x: offset + index * (W + GAP_X), y: PAD + level * (H + GAP_Y) }));
-  }
-  const detail = graph.nodes.find(node => node.id === selected);
-  const markerId = `nova-graph-arrow-${graph.graph_id}-${graph.version}`;
-  const changed = graph.nodes.filter(node => node.changed).length;
+  if (!graphs.length) return null;
+  const laned = graphs.length > 1;
+  const { lanes, placed, width, height } = layout(graphs, laned);
+  const detail = selected ? placed.get(selected) : undefined;
+  const markerId = `nova-graph-arrow-${graphs.map(graph => `${graph.graph_id}-${graph.version}`).join('_')}`;
+  const total = graphs.reduce((sum, graph) => sum + graph.nodes.length, 0);
+  const changed = graphs.reduce((sum, graph) => sum + graph.nodes.filter(node => node.changed).length, 0);
+  const state = overall(graphs);
+  const done = graphs.filter(graph => graph.state === 'completed').length;
+  const single = graphs[0];
 
-  return <details className={`nova-task-graph${changed && changed < graph.nodes.length ? ' has-changes' : ''}`} open={open} onToggle={event => setOpen(event.currentTarget.open)}>
+  return <details className={`nova-task-graph${changed && changed < total ? ' has-changes' : ''}`} open={open} onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>
-      <span>任务规划 · {graph.nodes.length} 步{graph.version > 1 ? ` · 第 ${graph.version} 版` : ''}{changed && changed < graph.nodes.length ? ` · 本轮更新 ${changed} 步` : ''}</span>
-      <span className={`nova-task-graph-outcome is-${graph.state}`}>{STATE[graph.state] ?? graph.state}</span>
+      <span>任务规划 · {laned ? `${graphs.length} 个任务 · 共 ` : ''}{total} 步{!laned && single.version > 1 ? ` · 第 ${single.version} 版` : ''}{changed && changed < total ? ` · 本轮更新 ${changed} 步` : ''}</span>
+      <span className={`nova-task-graph-outcome is-${state}`}>{laned && state !== 'completed' && done ? `已完成 ${done}/${graphs.length} · ` : ''}{STATE[state] ?? state}</span>
     </summary>
-    {graph.rationale && <p className="nova-task-graph-rationale">{graph.rationale}</p>}
+    {laned
+      ? graphs.some(graph => graph.rationale) && <ol className="nova-task-graph-rationale is-list">
+        {graphs.map((graph, index) => graph.rationale && <li key={graph.graph_id}><b>{ORDINAL[index] ?? `${index + 1}.`}</b>{graph.rationale}</li>)}
+      </ol>
+      : single.rationale && <p className="nova-task-graph-rationale">{single.rationale}</p>}
     <div className="nova-task-graph-scroll">
       <div className="nova-task-graph-canvas" style={{ width, height }}>
         <svg width={width} height={height} aria-hidden="true">
           <defs><marker id={markerId} viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
             <path d="M0,0 L8,4 L0,8 z" /></marker></defs>
-          {graph.nodes.flatMap(node => node.depends_on.map(dep => {
-            const from = place.get(dep), to = place.get(node.id);
+          {laned && lanes.slice(1).map(lane => {
+            const x = lane.x - LANE_GAP / 2;
+            return <line key={`sep-${lane.graph.graph_id}`} className="nova-task-graph-lane-sep" x1={x} y1={PAD} x2={x} y2={height - PAD} />;
+          })}
+          {[...placed.values()].flatMap(({ graph, node }) => node.depends_on.map(dep => {
+            const from = placed.get(key(graph, dep)), to = placed.get(key(graph, node.id));
             if (!from || !to) return null;
             const x1 = from.x + W / 2, y1 = from.y + H, x2 = to.x + W / 2, y2 = to.y;
             const mid = (y1 + y2) / 2;
-            return <path key={`${dep}-${node.id}`} d={`M${x1},${y1} C${x1},${mid} ${x2},${mid} ${x2},${y2 - 2}`} markerEnd={`url(#${markerId})`} />;
+            return <path key={`${graph.graph_id}-${dep}-${node.id}`} d={`M${x1},${y1} C${x1},${mid} ${x2},${mid} ${x2},${y2 - 2}`} markerEnd={`url(#${markerId})`} />;
           }))}
         </svg>
-        {graph.nodes.map(node => {
-          const at = place.get(node.id)!;
-          return <button key={node.id} type="button" className={`nova-task-graph-node is-${node.kind} status-${node.status}${node.changed ? ' is-changed' : ''}${selected === node.id ? ' is-selected' : ''}`}
-            style={{ left: at.x, top: at.y, width: W, height: H }} aria-pressed={selected === node.id}
-            onClick={() => setSelected(current => current === node.id ? null : node.id)}>
+        {laned && lanes.map((lane, index) => <div key={`head-${lane.graph.graph_id}`} className="nova-task-graph-lane-head" style={{ left: lane.x, top: PAD, width: lane.width }}>
+          <span>{ORDINAL[index] ?? `${index + 1}.`} 任务 {index + 1}{lane.graph.version > 1 ? ` · 第 ${lane.graph.version} 版` : ''}</span>
+          <span className={`nova-task-graph-outcome is-${lane.graph.state}`}>{STATE[lane.graph.state] ?? lane.graph.state}</span>
+        </div>)}
+        {[...placed.entries()].map(([id, { node, x, y }]) =>
+          <button key={id} type="button" className={`nova-task-graph-node is-${node.kind} status-${node.status}${node.changed ? ' is-changed' : ''}${selected === id ? ' is-selected' : ''}`}
+            style={{ left: x, top: y, width: W, height: H }} aria-pressed={selected === id}
+            onClick={() => setSelected(current => current === id ? null : id)}>
             <small>{STATUS[node.status] ? `${STATUS[node.status]} · ` : ''}{KIND[node.kind] ?? node.kind}{node.domain_names.length ? ` · ${node.domain_names.join('、')}` : ''}</small>
             <span>{node.goal}</span>
-          </button>;
-        })}
+          </button>)}
       </div>
     </div>
     {detail && <dl className="nova-task-graph-detail">
-      <dt>子目标</dt><dd>{detail.goal}</dd>
-      <dt>完成标准</dt><dd>{detail.done_when}</dd>
-      {STATUS[detail.status] && <><dt>当前状态</dt><dd>{STATUS[detail.status]}</dd></>}
-      <dt>前置步骤</dt><dd>{detail.depends_on.length
-        ? detail.depends_on.map(id => graph.nodes.find(node => node.id === id)?.goal ?? id).join('；') : '无，可直接开始'}</dd>
+      {laned && <><dt>所属任务</dt><dd>任务 {graphs.indexOf(detail.graph) + 1}</dd></>}
+      <dt>子目标</dt><dd>{detail.node.goal}</dd>
+      <dt>完成标准</dt><dd>{detail.node.done_when}</dd>
+      {STATUS[detail.node.status] && <><dt>当前状态</dt><dd>{STATUS[detail.node.status]}</dd></>}
+      <dt>前置步骤</dt><dd>{detail.node.depends_on.length
+        ? detail.node.depends_on.map(id => detail.graph.nodes.find(node => node.id === id)?.goal ?? id).join('；') : '无，可直接开始'}</dd>
     </dl>}
   </details>;
 }
