@@ -38,12 +38,6 @@ async def refresh(user=Depends(get_current_user), db: AsyncSession=Depends(get_d
         return (await service.sync_users(db, [user['user_id']]))[user['user_id']]
 
 
-@router.get('/tags')
-async def tags(user=Depends(get_current_user), db: AsyncSession=Depends(get_db)):
-    async with guarded(db):
-        return await service.list_tags(db, user['user_id'])
-
-
 @router.put('/transactions/{tx_id}/annotations')
 async def annotate(tx_id: str, body: AnnotationUpdate, user=Depends(get_current_user), db: AsyncSession=Depends(get_db)):
     async with guarded(db, write=True):

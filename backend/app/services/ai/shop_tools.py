@@ -1,6 +1,5 @@
 """店铺商品、报价和本人订单查询，以及聊天中的下单（付款仍由本人确认）。"""
 import json
-import re
 from typing import Literal
 from uuid import uuid4
 
@@ -273,56 +272,3 @@ def shop_tools():
     return {name: dict(schema={'type': 'function', 'function': dict(name=name, description=description,
         parameters=model.model_json_schema())}, arguments=model, execute=function, requires_identity=True)
         for name, model, function, description in entries}
-
-
-async def offline_reply(message, context, execute):
-    if context is None or re.search(r'帮我买|下单|支付这|立即支付|取消订单|申请退款|退掉|购买', message):
-        return None
-    shops = set()
-    if re.search(r'蛋糕|草莓|巧克力', message):
-        shops.add('cake')
-    if re.search(r'鲜花|花店|玫瑰|向日葵|花束', message):
-        shops.add('flower')
-    page = context.page.shop
-    if not shops and re.search(r'余额|可用资金|账单|日历|日程|安排|规划|活动', message) and not re.search(r'这个商品|这款|这个订单|这笔订单', message):
-        return None
-    if not shops and page:
-        shops.add(page.shop)
-    if not shops:
-        return None
-    if len(shops) != 1:
-        return dict(reply='请先指定要查询蛋糕店还是鲜花店。两家店的比较可在模型模式下查询。', mode='offline', tool_calls=[])
-    shop = shops.pop()
-    arguments = {'shop': shop}
-    if re.search(r'这个订单|这笔订单|选中订单', message):
-        name = 'get_shop_order'
-    elif re.search(r'订单|付款了吗|付了吗|退款了吗', message):
-        name = 'list_shop_orders'
-        for text, status in [('部分退款','PARTIALLY_REFUNDED'),('待付款', 'PENDING_PAYMENT'), ('已付款', 'COMPLETED'), ('已退款', 'REFUNDED'), ('已关闭', 'PAYMENT_CLOSED')]:
-            if text in message:
-                arguments['status'] = status
-    elif re.search(r'这个商品|这款|选中商品', message):
-        name = 'get_shop_product'
-    elif re.search(r'商品|有哪些|多少钱|价格|介绍|卖什么', message):
-        name = 'list_shop_products'
-    else:
-        return None
-    result = await execute({'function': {'name': name, 'arguments': json.dumps(arguments)}}, context)
-    if result.get('error'):
-        reply = result.get('message', '店铺查询暂时无法完成。')
-    else:
-        data = result['data']
-        if name == 'get_shop_product':
-            item = data['product']
-            reply = f"{result['shop_name']}：{item['name']}，单价 ¥{item['price_fen']/100:,.2f}。{item['description']}\n{data['requested_quantity']}件报价 ¥{data['estimated_total_fen']/100:,.2f}（未下单）。"
-        elif name == 'list_shop_products':
-            reply = f"{result['shop_name']}共有{data['total']}款符合条件的商品：\n" + '\n'.join(f"- {i['name']} · ¥{i['price_fen']/100:,.2f} · {i['description']}" for i in data['items'])
-        else:
-            items = data['items'] if name == 'list_shop_orders' else [data]
-            labels = {'PENDING_PAYMENT': '等待付款', 'COMPLETED': '交易完成', 'PAYMENT_CLOSED': '付款已关闭', 'REFUNDED': '已退款','PARTIALLY_REFUNDED':'部分退款'}
-            reply = f"{result['shop_name']}本人订单：\n" + ('暂无符合条件的订单。' if not items else '\n'.join(
-                f"- {i['order_id']} · {i['product_name']} × {i['quantity']} · ¥{i['total_fen']/100:,.2f} · {labels[i['status']]} · 银行付款状态：{i['payment_request']['status'] if i['payment_request'] else '未取得'}" for i in items))
-            if name == 'list_shop_orders' and data['has_more']:
-                reply += '\n还有更多订单，当前仅显示本页。'
-        reply += '\n以上为模拟店铺信息。'
-    return dict(reply=reply, mode='offline', tool_calls=[dict(name=name, result=result)])

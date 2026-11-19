@@ -24,21 +24,3 @@ async def test_material_requires_exact_original_version_rules_and_grade(store):
             changed=deepcopy(version);setattr(changed,field,bad)
             assert await current_material(db,changed)=={}
 
-def test_named_benchmark_not_sufficient_material_and_declared_family_is_not_two_risks(tmp_path):
-    from tests.unit.test_wealth_portfolio_evidence import row,captured
-    from backend.app.services.orchestration.wealth_portfolio_evidence import current_product,bind_current_families
-    from backend.app.domain.wealth_portfolio_candidates import reliable_family,sourced_value
-    raw=row('S001',2,'bond','open_fund');raw.update(share_class='A',benchmark='虚构bond基准',dataset_key='fixed:v1',fund_family_id='SF001')
-    raw['material_origin']={'source':'immutable_project_simulation_dataset','dataset_key':'fixed:v1','dataset_fingerprint':'a'*64,'product_id':'S001','product_version':4,'fields':['share_class','fund_family_id','benchmark']}
-    cap,ref=captured(tmp_path,raw);product=current_product(raw,ref,cap,None,'old')
-    assert product.share_class=='A'
-    other=deepcopy(raw);other['product_id']='S002';other['share_class']='C';other['material_origin']={**other['material_origin'],'product_id':'S002'}
-    second=current_product(other,ref,cap,None,'old')
-    bind_current_families([product,second],[raw,other],ref)
-    assert reliable_family(product,ref.observed_at)[0]=='SF001' and reliable_family(second,ref.observed_at)[0]=='SF001'
-    assert product.family_evidence[0].codes==['S001','S002']
-    from backend.app.schemas.wealth_portfolio_data import ProductFact
-    ProductFact.model_validate(product.model_dump(mode='json'))
-    assert sourced_value(product,'benchmark')[0] is None
-    assert product.fields['benchmark_name_only'].value=='虚构bond基准'
-    assert product.fields['objective'].value is None and product.fields['strategy'].value is None

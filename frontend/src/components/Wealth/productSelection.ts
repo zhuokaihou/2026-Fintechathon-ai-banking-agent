@@ -28,10 +28,6 @@ export function changeShare(state: ProductSelectionState, candidate: ProductCand
     items: state.items.map(item => item.candidate.family_id === candidate.family_id ? { candidate, share } : item) };
 }
 export const selectionForScope = (state: ProductSelectionState, scopeKey: string) => state.scopeKey === scopeKey ? state : emptyProductSelection(scopeKey);
-export function selectedReferences(state: ProductSelectionState) {
-  return state.items.map(({ candidate, share }) => ({ family_id: candidate.family_id, product_id: share.product_id,
-    product_version: share.product_version, disclosure_version: share.disclosure_version, share_class: share.share_class }));
-}
 export function groupMessage(group: CandidateGroup): string | null {
   switch (group.status) {
     case 'ok': return null;

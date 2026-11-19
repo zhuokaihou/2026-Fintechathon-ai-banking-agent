@@ -208,14 +208,6 @@ async def test_unchanged_ratio_roundtrip_nonterminating_decimal_exact_fen():
     next_plan=await s.revise(U,p.portfolio_id,edit(p,items=rows,cash_residual_fen=p.cash_residual_fen))
     assert {r.product_id:r.target_fen for r in p.advised_positions}=={r.product_id:r.target_fen for r in next_plan.advised_positions}
 
-@pytest.mark.asyncio
-async def test_R1_no_slider_and_F18_total_available_receivable_held():
-    s,*_=lifecycle_fixture(1);p=await create(s);assert p.growth_ratio_ex_cash is None and p.model_view.slider_bounds is None
-    from scripts.wealth_portfolio_dev import services
-    f=services['F18'];p=await f.create(U,PortfolioCreate(context_id='fixture-context-F18'))
-    assert (p.basis_fen,p.model_view.available_cash_fen,p.model_view.receivable_fen,p.model_view.held_fen)==(1000000,700000,50000,100000)
-    assert sum(r.target_fen for r in p.advised_positions)+p.cash_residual_fen==p.basis_fen
-
 
 @pytest.mark.asyncio
 async def test_recommend_next_batch_keeps_selection_and_context_binding():
@@ -238,24 +230,6 @@ async def test_preference_missing_items_preserves_explicit_identities():
     p2=await s.revise(U,p.portfolio_id,edit(p,revision_kind='preference',items=[],growth_ratio_ex_cash='.65'))
     assert {r.product_id for r in p2.selected_positions}==original
 
-@pytest.mark.asyncio
-async def test_existing_access_adapter_reuses_plan_and_context_write_gate():
-    from backend.app.services.orchestration.wealth_portfolio_access import ExistingPortfolioAccess
-    from backend.app.services.orchestration import wealth_task
-    from unittest.mock import AsyncMock,patch
-    from types import SimpleNamespace
-    s,*_=lifecycle_fixture()
-    async def scope(u,c):return deepcopy(s.access.grant)
-    class Rows:
-        def all(self):return [SimpleNamespace(control_mode='HUMAN',status='WAITING',data={})]
-    db=SimpleNamespace(scalars=AsyncMock(return_value=Rows()))
-    adapter=ExistingPortfolioAccess(db,scope)
-    with patch.object(wealth_task,'require_plan_edit',new=AsyncMock()) as guard:
-        with pytest.raises(CandidateError,match='TASK_WRITE_BLOCKED'):await adapter.resolve(U,C,write=True,portfolio_id='example')
-        guard.assert_awaited_once_with(db,U,'example')
-    assert (await adapter.resolve(U,C,write=False))['user_id']==U
-    assert not hasattr(db,'commit')
-
 
 @pytest.mark.asyncio
 async def test_lifecycle_has_no_network_or_asset_order_mutations(monkeypatch):
@@ -267,18 +241,6 @@ async def test_lifecycle_has_no_network_or_asset_order_mutations(monkeypatch):
     p=await s.revise(U,p.portfolio_id,edit(p,revision_kind='preference',growth_ratio_ex_cash='.65'))
     assert (await s.get(U,p.portfolio_id,C)).version==3
     assert s.provider.asset_source.bundle==original
-
-@pytest.mark.asyncio
-async def test_existing_plan_write_error_adapted_to_business_error():
-    from backend.app.services.orchestration.wealth_portfolio_access import ExistingPortfolioAccess
-    from backend.app.services.orchestration import wealth_task
-    from backend.app.integrations.wealth_authorization import WealthPolicyError
-    from unittest.mock import AsyncMock,patch
-    s,*_=lifecycle_fixture()
-    async def scope(u,c):return deepcopy(s.access.grant)
-    with patch.object(wealth_task,'require_plan_edit',new=AsyncMock(side_effect=WealthPolicyError('人工接管','TASK_WRITE_BLOCKED'))):
-        with pytest.raises(CandidateError) as e:await ExistingPortfolioAccess(object(),scope).resolve(U,C,write=True,portfolio_id='example')
-        assert e.value.code=='TASK_WRITE_BLOCKED' and e.value.status_code==409
 
 
 @pytest.mark.asyncio

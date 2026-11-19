@@ -3,7 +3,7 @@ from copy import deepcopy
 import pytest
 from tests.integration.test_wealth_bank import store, http_store
 from tests.integration.test_wealth_portfolio_prepare import setup, SEVEN
-from tests.integration.test_wealth_actions import action, no_nlp
+from tests.integration.test_wealth_actions import action
 
 @pytest.mark.asyncio
 async def test_snapshot_and_actions_revision_prepare_keep_personal_scope(store,http_store,monkeypatch):

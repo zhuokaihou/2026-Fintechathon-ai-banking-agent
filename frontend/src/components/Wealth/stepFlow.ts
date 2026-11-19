@@ -23,7 +23,3 @@ export function activeStep(order:string[],registered:string[],completed:string[]
  return order.find(s=>registered.includes(s)&&!completed.includes(s));
 }
 
-export function affectedSteps(kind:string,stage:string):string[]{
- const order=stepOrder(kind);const index=order.indexOf(stage);if(index<0)return [];
- return ['cash_management','stable','growth'].includes(stage)?[stage,...order.slice(order.indexOf('selected'))]:order.slice(index);
-}

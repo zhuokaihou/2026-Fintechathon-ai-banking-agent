@@ -25,15 +25,6 @@ def text_chunk(text, finish=None):
     return {'choices': [{'delta': {'content': text}, 'finish_reason': finish}]}
 
 
-def tool_chunks(arguments_parts, name='get_current_time', call_id='call-time'):
-    first = {'index': 0, 'id': call_id, 'type': 'function', 'function': {'name': name, 'arguments': arguments_parts[0]}}
-    chunks = [{'choices': [{'delta': {'tool_calls': [first]}, 'finish_reason': None}]}]
-    chunks += [{'choices': [{'delta': {'tool_calls': [{'index': 0, 'function': {'arguments': part}}]}, 'finish_reason': None}]}
-               for part in arguments_parts[1:]]
-    chunks.append({'choices': [{'delta': {}, 'finish_reason': 'tool_calls'}]})
-    return chunks
-
-
 def parse_events(text: str) -> list[dict]:
     return [json.loads(line[5:]) for line in text.splitlines() if line.startswith('data:')]
 
@@ -78,67 +69,6 @@ async def test_generate_text_streams_model_deltas_without_tool_schema(monkeypatc
     assert result.data == '第一段第二段'
     assert deltas == ['第一段', '第二段']
     assert requests[0]['stream'] is True and 'tools' not in requests[0]
-
-
-@pytest.mark.asyncio
-async def test_loop_streams_progress_then_returns_model_answer(monkeypatch):
-    configure(monkeypatch)
-    calls = []
-    def handler(request):
-        body = json.loads(request.content)
-        calls.append(body)
-        if len(calls) == 1:
-            # 先说一句话再调用工具，且工具参数被拆成多段。
-            return sse(text_chunk('我先查一下。'), *tool_chunks(['{"timez', 'one":"America/', 'New_York"}']))
-        tool = body['messages'][-1]
-        assert tool['role'] == 'tool' and json.loads(tool['content'])['timezone'] == 'America/New_York'
-        return sse(text_chunk('纽约'), text_chunk('时间查询完成', 'stop'))
-    events = []
-    async def on_event(event):
-        events.append(event)
-    client = LLMService(httpx.MockTransport(handler))
-    try:
-        result = await nova.chat('纽约现在几点？', [], model=client, on_event=on_event)
-    finally:
-        await client.aclose()
-    assert result['reply'] == '纽约时间查询完成' and len(result['tool_calls']) == 1
-    assert events == [{'type': 'tool', 'name': 'get_current_time'},
-                      {'type': 'delta', 'text': result['reply']}]
-    assert '我先查一下' not in str(events)
-
-
-@pytest.mark.asyncio
-async def test_non_streaming_model_still_emits_final_answer(monkeypatch):
-    class Plain:
-        async def generate_with_tools(self, **kwargs):
-            class Result:
-                data = {'role': 'assistant', 'content': '一次性回答'}
-            return Result()
-    events = []
-    async def on_event(event):
-        events.append(event)
-    result = await nova.chat('你好', [], model=Plain(), on_event=on_event)
-    assert result['reply'] == '一次性回答'
-    assert events == [{'type': 'delta', 'text': result['reply']}]
-    assert 'grounding' not in result
-
-
-@pytest.mark.asyncio
-async def test_truncated_stream_never_executes_tools(monkeypatch):
-    configure(monkeypatch)
-    chunks = tool_chunks(['{"timezone":'])
-    chunks[-1]['choices'][0]['finish_reason'] = 'length'
-    client = LLMService(httpx.MockTransport(lambda _: sse(*chunks)))
-    async def must_not_execute(*args):
-        raise AssertionError('incomplete arguments must not execute')
-    monkeypatch.setattr(nova, 'execute_tool', must_not_execute)
-    async def on_event(event):
-        pass
-    try:
-        with pytest.raises(LLMError, match='MODEL_OUTPUT_INCOMPLETE'):
-            await nova.chat('现在几点', [], model=client, on_event=on_event)
-    finally:
-        await client.aclose()
 
 
 @pytest.mark.asyncio

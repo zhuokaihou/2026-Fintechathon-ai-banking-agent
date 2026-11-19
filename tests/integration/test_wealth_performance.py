@@ -14,6 +14,8 @@ from backend.app.services.bank.wealth_returns import Replay
 from backend.app.services.bank.wealth_performance import overview,measure
 from backend.app.schemas.wealth_returns import ReturnsQuery,WealthReturns
 from backend.app.services.ai import wealth_agent as agent,task_flow
+from backend.app.schemas import wealth_agent as wealth_schemas
+from tests.support.wealth_bank import patch_wealth_bank
 
 
 async def replay(db,now):
@@ -83,34 +85,13 @@ def test_modified_dietz_accounts_for_cashflow_not_current_balance():
 
 
 @pytest.mark.asyncio
-async def test_agent_compare_is_read_child_and_keeps_parent_selection(store,monkeypatch):
-    async with store() as db:
-        await conversation(db)
-        selected=[{'product_id':'P1','product_version':1,'name':'甲'},{'product_id':'P2','product_version':1,'name':'乙'}]
-        original={'nova_session_id':'NOVA-test-session','context_id':'test','command':{'kind':'recommend','products':selected},
-            'closed':False,'view_context':{'selected_products':selected,'completed_stages':['match','candidates','selected'],'amounts_yuan':{'P1':'100'}}}
-        db.add(WealthConversationORM(session_id='NW-parent',user_id='U1',version=1,data=original));await db.commit()
-        monkeypatch.setattr(agent.llm,'generate_structured',AsyncMock(return_value=SimpleNamespace(data=agent.IntentBatch(intents=[agent.WealthIntent(kind='compare',task_id='NW-parent')]))))
-        monkeypatch.setattr(agent,'HttpWealthBankApi',lambda:SimpleNamespace(assets=AsyncMock(return_value={'context_id':'test'}),
-            call=AsyncMock(return_value=[{'product_id':p['product_id'],'version':p['product_version'],'name':p['name']} for p in selected])))
-        ctx=replace(context(db),original_message='比较已选产品')
-        result=await agent.manage(agent.EmptyArguments(),ctx)
-        parent=await db.get(WealthConversationORM,'NW-parent')
-        assert parent.version==1 and parent.data==original
-        child=next(c for c in result['wealth_cards'] if c['task_id']!='NW-parent')
-        assert child['parent_task_id']=='NW-parent' and child['command']['products']==selected
-        await task_flow.observe(ctx,result)
-        assert (await task_flow.active(ctx))['id']=='NW-parent'
-
-
-@pytest.mark.asyncio
 async def test_agent_returns_fetches_actual_overall_facts_before_reply(store,monkeypatch):
     async with store() as db:
         await conversation(db)
-        monkeypatch.setattr(agent.llm,'generate_structured',AsyncMock(return_value=SimpleNamespace(data=agent.IntentBatch(intents=[agent.WealthIntent(kind='returns',period='month')]))))
+        monkeypatch.setattr(agent.llm,'generate_structured',AsyncMock(return_value=SimpleNamespace(data=wealth_schemas.IntentBatch(intents=[wealth_schemas.WealthIntent(kind='returns',period='month')]))))
         call=AsyncMock(return_value={'performance':{'start_date':'2026-09-24','end_date':'2026-10-23','amount_fen':1234,'rate_percent':'1.2','notice':''}})
-        monkeypatch.setattr(agent,'HttpWealthBankApi',lambda:SimpleNamespace(assets=AsyncMock(return_value={'context_id':'test'}),call=call))
-        result=await agent.manage(agent.EmptyArguments(),replace(context(db),original_message='近一个月理财赚了多少'))
+        patch_wealth_bank(monkeypatch, lambda:SimpleNamespace(assets=AsyncMock(return_value={'context_id':'test'}),call=call))
+        result=await agent.manage(wealth_schemas.EmptyArguments(),replace(context(db),original_message='近一个月理财赚了多少'))
         assert '12.34' in result['reply'] and '+1.20%' in result['reply']
         assert call.await_args.args[2]['overview'] is True and call.await_args.args[2]['scope']=='all'
         assert result['wealth_cards'][0]['read_result']['amount_fen']==1234

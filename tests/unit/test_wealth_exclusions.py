@@ -32,10 +32,3 @@ async def test_missing_exclusion_policy_fails_closed(monkeypatch):
     assert result=={'ok':False,'errors':[{'row':0,'code':'EXCLUSION_POLICY_UNAVAILABLE'}],'written':0}
 
 
-def test_cached_clarification_options_do_not_keep_excluded_product_reference():
-    from scripts.wealth_product_purge import scrub
-    excluded=json.loads((ROOT/'config/wealth/product_exclusions.json').read_bytes())['codes'][0]
-    cached={'required_fields':[{'options':[{'id':excluded+':4','label':'removed fund'},
-        {'id':'000001:5','label':'retained fund'}]}]}
-    cleaned=scrub(cached,{excluded})
-    assert cleaned['required_fields'][0]['options']==[{'id':'000001:5','label':'retained fund'}]

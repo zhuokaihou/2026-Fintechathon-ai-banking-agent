@@ -8,7 +8,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import StreamingResponse, Response, JSONResponse
+from fastapi.responses import StreamingResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..middleware.auth import get_current_user
@@ -190,7 +190,7 @@ async def _finish(request: ChatRequest, user_id: str, db: AsyncSession, reply: d
     if queue:reply={**reply,'execution_queue':execution_queue.public(queue)}
     from ..services.bank import nova_reference_context
     await nova_reference_context.save(db,user_id,request.session_id,reply.get('tool_calls',[]))
-    from ..services.ai.wealth_agent import cards
+    from ..services.ai.wealth_cards import cards
     wealth_cards = await cards(db, user_id, request.session_id)
     if wealth_cards:
         reply = {**reply, "wealth_cards": wealth_cards}
@@ -427,36 +427,6 @@ async def presentation_draft(session_id:str,request:PresentationDraft,
         raise _transfer_error(error) from error
 
 
-class ManualCandidate(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    task_id: str = Field(min_length=1,max_length=64)
-    candidate_id: str = Field(min_length=1,max_length=64)
-
-
-@router.post('/presentation/{session_id}/candidate')
-async def manual_candidate(session_id: str, request: ManualCandidate,
-                           current_user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    from ..services.ai.task_presentation import released
-    from ..services.ai.transfer_manager import process_message
-    from ..models.nova_task import NovaSessionORM
-    from types import SimpleNamespace
-    ctx=ToolContext(current_user['user_id'],db,PageContext(),session_id=session_id)
-    receipt=(await released(ctx)).get('transfer:'+request.task_id)
-    if not receipt or receipt['mode']!='manual':
-        raise HTTPException(409,detail={'message':'请先人工接管这笔任务。'})
-    row=await db.get(NovaSessionORM,session_id,populate_existing=True)
-    task=next((t for t in row.state.get('tasks',[]) if t['chat_task_id']==request.task_id),None)
-    if not task or not any(c['candidate_id']==request.candidate_id for c in task.get('candidate_map',[])):
-        raise HTTPException(409,detail={'message':'候选已变化，请重新核对。'})
-    try:
-        return await process_message(db,get_bank_api(),SimpleNamespace(mode='offline'),user_id=current_user['user_id'],
-            message='手动选择收款账户',request_id=uuid4().hex,session_id=session_id,
-            session_version=row.version,allowed_task_id=request.task_id,candidate_id=request.candidate_id)
-    except ManagerError as error:
-        await db.rollback()
-        raise _transfer_error(error) from error
-
-
 @router.post('/presentation/{session_id}/release')
 async def presentation_release(session_id: str, request: PresentationAction,
                                current_user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
@@ -632,54 +602,6 @@ async def task_graphs(session_id: str, current_user: dict = Depends(get_current_
         raise HTTPException(error.status_code, detail={'code': 'CONVERSATION_NOT_FOUND', 'message': error.message}) from error
 
 
-@router.get('/conversations/{session_id}/task-space')
-async def task_space(session_id: str, current_user: dict = Depends(get_current_user),
-                     db: AsyncSession = Depends(get_db)) -> dict:
-    """The conversation's current task space: every graph with live node status."""
-    from ..services.bank import nova_task_graphs
-    from ..services.ai import task_graph, task_graph_status
-    try:
-        space = await nova_task_graphs.space(db, current_user['user_id'], session_id)
-        states = await task_graph_status.card_states(ToolContext(
-            current_user['user_id'], db, PageContext(), session_id=session_id)) if space['graphs'] else {}
-        return {'version': space.get('version', 0), 'request_id': space.get('request_id'),
-                'graphs': [task_graph_status.derive(task_graph.public(graph), states) for graph in space['graphs']]}
-    except bank_conversations.ConversationError as error:
-        raise HTTPException(error.status_code, detail={'code': 'CONVERSATION_NOT_FOUND', 'message': error.message}) from error
-
-
-@router.get('/debug/{request_id}')
-async def download_debug(request_id: str, current_user: dict = Depends(get_current_user)) -> Response:
-    try:
-        content = debug_trace.read(current_user['user_id'], request_id)
-    except (FileNotFoundError, ValueError):
-        raise HTTPException(404, detail={'code': 'DEBUG_TRACE_NOT_FOUND', 'message': '调试记录不存在'}) from None
-    return Response(content, media_type='application/json', headers={
-        'Content-Disposition': f'attachment; filename="nova-debug-{request_id}.json"',
-        'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
-
-
-@router.get('/debug/{request_id}/view')
-async def view_debug(request_id: str, current_user: dict = Depends(get_current_user)) -> Response:
-    try:
-        content = debug_trace.read(current_user['user_id'], request_id)
-    except (FileNotFoundError, ValueError):
-        raise HTTPException(404, detail={'code': 'DEBUG_TRACE_NOT_FOUND', 'message': '调试记录不存在'}) from None
-    return Response(content, media_type='application/json', headers={
-        'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
-
-
-@router.get('/debug/conversations/{session_id}')
-async def list_debug_for_conversation(session_id: str,
-                                      current_user: dict = Depends(get_current_user),
-                                      db: AsyncSession = Depends(get_db)) -> dict:
-    try:
-        await bank_conversations.get(db, current_user['user_id'], session_id)
-    except bank_conversations.ConversationError as error:
-        raise _transfer_error(error) from error
-    return {'traces': debug_trace.list_recent(current_user['user_id'], session_id)}
-
-
 class WealthCardState(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     version: int = Field(ge=1)
@@ -720,7 +642,7 @@ async def execution_advance(session_id:str,request:ExecutionAction,current_user:
             debug_trace.record('queue_advance', {'session_id': session_id, 'version': request.version, 'queue': queue.public(row)})
             reply=await queue.advance(context)
             reply.pop('_execution_grounded',None)
-            from ..services.ai.wealth_agent import cards
+            from ..services.ai.wealth_cards import cards
             reply['wealth_cards']=await cards(db,current_user['user_id'],session_id)
             if await db.get(NovaSessionORM,session_id):reply.update(await get_session(db,current_user['user_id'],session_id))
             from ..services.bank import nova_bill_results
@@ -743,7 +665,7 @@ async def execution_stop(session_id:str,request:ExecutionAction,current_user:dic
 @router.get("/wealth-sessions/{session_id}")
 async def wealth_session(session_id: str, current_user: dict = Depends(get_current_user),
                          db: AsyncSession = Depends(get_db)):
-    from ..services.ai.wealth_agent import cards
+    from ..services.ai.wealth_cards import cards
     from ..integrations.wealth_authorization import WealthPolicyError
     try:
         return await cards(db, current_user['user_id'], session_id)
@@ -754,7 +676,7 @@ async def wealth_session(session_id: str, current_user: dict = Depends(get_curre
 @router.post("/wealth-sessions/{session_id}/cards/{task_id}")
 async def wealth_card_state(session_id: str, task_id: str, request: WealthCardState,
                             current_user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    from ..services.ai.wealth_agent import save_state
+    from ..services.ai.wealth_cards import save_state
     from ..integrations.wealth_authorization import WealthPolicyError
     try:
         return await save_state(db, current_user['user_id'], session_id, task_id, request.version, request)
@@ -813,7 +735,7 @@ async def wealth_card_view(session_id:str,task_id:str,request:WealthViewContext,
         current_user:dict=Depends(get_current_user),db:AsyncSession=Depends(get_db)):
     from sqlalchemy import update
     from ..models.wealth import WealthConversationORM
-    from ..services.ai.wealth_agent import require_card
+    from ..services.ai.wealth_cards import require_card
     from ..integrations.wealth_authorization import WealthPolicyError, lock_profile
     try:
         await lock_profile(db,current_user['user_id'])

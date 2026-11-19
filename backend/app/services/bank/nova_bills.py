@@ -55,14 +55,6 @@ async def cards(db, user_id, session_id):
     return [public(row) for row in reversed(rows)]
 
 
-async def pending_context(db, user_id, session_id):
-    """Internal task-only sessions may predate conversations; absence is empty."""
-    rows = (await db.scalars(select(Action).where(Action.user_id == user_id,
-        Action.session_id == session_id, Action.status == 'pending', Action.expires_at > utc_now())
-        .order_by(Action.created_at.desc(), Action.action_id).limit(10))).all()
-    return [public(row) for row in reversed(rows)]
-
-
 async def budget_reference(db, user_id, budget_id):
     from ...models.bill_features import BillBudgetORM
     row = await db.get(BillBudgetORM, budget_id, populate_existing=True)

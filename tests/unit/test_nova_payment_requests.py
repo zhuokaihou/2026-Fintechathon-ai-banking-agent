@@ -87,36 +87,3 @@ def test_payment_request_time_filters_require_timezone():
             action='cancel', created_from=datetime(2026, 10, 26, 9))
 
 
-@pytest.mark.asyncio
-async def test_agent_can_open_incoming_request_card_without_paying(context, monkeypatch):
-    request = dict(payment_request_id='IN-2', requester_user_id='U2', payer_user_id='U1',
-                   requester_name='李四', payer_name='我', amount_fen=5000, amount=50,
-                   created_at=datetime.now(timezone.utc), status='PENDING', state_version=1)
-
-    async def bank_list(*, user_id, role='all'):
-        assert user_id == 'U1'
-        return [request] if role in {'all', 'incoming'} else []
-
-    monkeypatch.setattr(payment_request_tools, 'list_payment_requests', bank_list)
-
-    class Model:
-        async def generate_structured(self, **kwargs):
-            schema = kwargs['schema']
-            if schema is nova_runtime.ToolSelection:
-                value = schema(tool_names=['manage_payment_requests'])
-            else:
-                value = schema(calls=[nova_runtime.PlannedCall(
-                    name='manage_payment_requests', arguments={'action': 'respond', 'name': '李四'})])
-            return SimpleNamespace(data=value)
-
-        async def generate_text(self, **_kwargs):
-            return SimpleNamespace(data='已打开待处理申请，请在卡片中选择支付或拒绝。')
-
-    result = await nova_runtime.chat('查看李四向我发出的收款申请', [], model=Model(),
-                                     context=replace(context, original_message='查看李四向我发出的收款申请'))
-    assert any(call['name'] == 'manage_payment_requests' and call['result'].get('matched_count') == 1
-               for call in result['tool_calls'])
-    assert result['tool_calls'][-1]['result']['outcome'] == 'waiting_user'
-    view = await get_session(context.db, 'U1', context.session_id)
-    assert view['payment_request_tasks'][0]['requests'][0]['payment_request_id'] == 'IN-2'
-    assert request['status'] == 'PENDING'

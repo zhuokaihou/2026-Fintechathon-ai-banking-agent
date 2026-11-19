@@ -16,74 +16,6 @@ from tests.integration.test_task_transfer_flow import db
 
 
 @pytest.mark.asyncio
-async def test_contact_lifecycle_is_owner_scoped_and_resolves_current_account(db, monkeypatch):
-    monkeypatch.setattr(contacts, "AsyncSessionLocal", async_sessionmaker(db.bind, expire_on_commit=False))
-    monkeypatch.setattr(data_service, "AsyncSessionLocal", async_sessionmaker(db.bind, expire_on_commit=False))
-    identity = {"user_id": "U1"}
-    app.dependency_overrides[get_current_user] = lambda: identity
-    try:
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-            assert (await client.get("/api/v1/users/recipients")).json() == []
-            number = transfer_card_number("A2")
-            assert len(number) == 16 and number.isdigit()
-            found = await client.post("/api/v1/users/recipients/card", json={"card_number": number})
-            assert found.status_code == 200 and found.json()[0]["account_id"] == "A2"
-            assert "139" not in found.json()[0]["label"]
-            phone_found = await client.post("/api/v1/users/recipients/phone", json={"phone": "13900000002"})
-            assert phone_found.status_code == 200
-            assert number[-4:] not in phone_found.json()[0]["label"]
-            assert (await client.post("/api/v1/users/recipients/card", json={"card_number": number[-4:]})).status_code == 422
-            assert (await client.post("/api/v1/users/recipients/card", json={"card_number": "6214****0002"})).status_code == 422
-            created = await client.post("/api/v1/users/contacts", json={
-                "phone": "+86 139-0000-0002", "account_id": "A2", "nickname": "房东",
-            })
-            assert created.status_code == 201, created.text
-            contact = created.json()
-            contact_id = contact["contact_id"]
-            assert contact["phone_masked"] == "139****0002"
-            assert contact["card_masked"] is None
-            assert "phone" not in contact and "account_number" not in contact
-            saved = (await client.get("/api/v1/users/recipients")).json()
-            assert len(saved) == 1 and saved[0]["contact_id"] == contact_id
-            assert saved[0]["nickname"] == "房东"
-            resolved = (await client.post(f"/api/v1/users/contacts/{contact_id}/resolve")).json()[0]
-            assert resolved["account_id"] == "A2"
-            assert resolved["card_number"] is None
-            assert resolved["phone_number"] == "13900000002"
-            upgraded = await client.post("/api/v1/users/contacts", json={
-                "name": "李四", "card_number": number,
-            })
-            assert upgraded.status_code == 201
-            assert upgraded.json()["contact_id"] == contact_id
-            assert upgraded.json()["card_masked"].endswith(number[-4:])
-            assert (await client.post("/api/v1/users/contacts", json={
-                "phone": "13900000002", "account_id": "A2",
-            })).status_code == 409
-            assert (await client.post("/api/v1/users/contacts", json={
-                "phone": "13900000002", "account_id": "A1",
-            })).status_code == 422
-
-            identity["user_id"] = "U2"
-            assert (await client.get("/api/v1/users/contacts")).json() == []
-            assert (await client.get("/api/v1/users/recipients")).json() == []
-            assert (await client.patch(f"/api/v1/users/contacts/{contact_id}", json={"nickname": "其他"})).status_code == 404
-            assert (await client.delete(f"/api/v1/users/contacts/{contact_id}")).status_code == 404
-            assert (await client.post(f"/api/v1/users/contacts/{contact_id}/resolve")).status_code == 404
-
-            identity["user_id"] = "U1"
-            assert (await client.patch(f"/api/v1/users/contacts/{contact_id}", json={"nickname": "朋友"})).json()["nickname"] == "朋友"
-            recipient = await db.get(UserORM, "U2")
-            recipient.status = "inactive"
-            await db.commit()
-            assert (await client.post(f"/api/v1/users/contacts/{contact_id}/resolve")).status_code == 409
-            assert (await client.delete(f"/api/v1/users/contacts/{contact_id}")).status_code == 204
-            assert (await client.get("/api/v1/users/contacts")).json() == []
-            assert (await client.get("/api/v1/users/recipients")).json() == []
-    finally:
-        app.dependency_overrides.clear()
-
-
-@pytest.mark.asyncio
 async def test_ai_name_or_alias_requires_saved_contact(db):
     assert (await transfer_directory(db, subject_user_id="U1", recipient_name="李四",
                                      contacts_only=True))["recipients"] == []
@@ -104,30 +36,6 @@ async def test_ai_name_or_alias_requires_saved_contact(db):
     recipient.name = "新名字"
     await db.commit()
     assert (await transfer_directory(db, subject_user_id="U1", recipient_name="老李"))["recipients"] == []
-
-
-@pytest.mark.asyncio
-async def test_saved_name_lookup_uses_owner_contacts(db):
-    async def session_override():
-        yield db
-
-    app.dependency_overrides[get_db] = session_override
-    identity = {"user_id": "U1"}
-    app.dependency_overrides[get_current_user] = lambda: identity
-    try:
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-            assert (await client.post("/api/v1/users/recipients/saved-name", json={"name": "老李"})).json() == []
-            db.add(ContactORM(contact_id="C1", user_id="U1", name="李四", nickname="老李",
-                              phone="13900000002", account_number="2", bank="AI 模拟银行", transfer_count=0))
-            await db.commit()
-            saved = await client.post("/api/v1/users/recipients/saved-name", json={"name": "老李"})
-            assert saved.status_code == 200
-            assert saved.json()[0]["account_id"] == "A2"
-            assert saved.json()[0]["name"] == "李四"
-            identity["user_id"] = "U2"
-            assert (await client.post("/api/v1/users/recipients/saved-name", json={"name": "老李"})).json() == []
-    finally:
-        app.dependency_overrides.clear()
 
 
 @pytest.mark.asyncio

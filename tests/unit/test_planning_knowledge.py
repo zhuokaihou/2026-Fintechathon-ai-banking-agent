@@ -8,7 +8,7 @@ import httpx
 
 from backend.app.services.ai import nova, nova_runtime, planning_knowledge as knowledge, wealth_agent
 from backend.app.services.ai.llm import LLMService
-from tests.unit.test_nova_runtime import context, FakeModel
+from tests.unit.test_nova_runtime import context
 
 GENERATED = '理财规划可以先梳理资金的流动性与投资安排，帮助你看清各部分的取舍。'
 QUOTE = '先梳理整体配置，再考虑具体产品，可以把资金安排中的取舍表达清楚：哪些部分需要保持流动性，哪些部分用于较稳健的投资，哪些部分愿意承担更大的波动。'
@@ -39,18 +39,6 @@ async def test_planning_explanation_is_a_read_only_wealth_tool(context, monkeypa
     payload = json.loads(model.seen[0]['messages'][1]['content'])
     assert json.loads(payload['authorized_local_data_text']) == {
         'phase': 'followup', 'active_wealth_tasks': []}
-
-
-@pytest.mark.asyncio
-async def test_runtime_selects_wealth_discussion_without_decision_call(context, monkeypatch):
-    execute = AsyncMock(return_value={'reply': GENERATED, 'trusted_reply': GENERATED})
-    monkeypatch.setattr(nova, 'execute_tool', execute)
-    model = FakeModel(False, ['discuss_wealth_planning'], [
-        nova_runtime.PlannedCall(name='discuss_wealth_planning', arguments={'mode': 'explain'})])
-    result = await nova_runtime.chat('理财规划有什么作用？', [], model=model, context=context)
-    assert result['reply'] == GENERATED
-    assert model.schemas[:2] == [nova_runtime.ToolSelection, nova_runtime.ToolPlan]
-    execute.assert_awaited_once()
 
 
 @pytest.mark.asyncio

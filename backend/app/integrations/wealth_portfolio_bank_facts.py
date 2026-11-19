@@ -2,9 +2,7 @@
 from copy import deepcopy
 from datetime import datetime
 from typing import Protocol
-from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
-import httpx
 from ..schemas.wealth_portfolio_candidates import CurrentFacts, FormalAssessment, BankPurchaseFact,CurrentSimulationEvidence
 from ..services.orchestration.wealth_portfolio import SnapshotError, build_snapshot
 from ..services.orchestration.wealth_portfolio_candidates import CandidateError
@@ -14,33 +12,6 @@ from ..schemas.wealth_portfolio import AccountFact
 
 class ReadTransport(Protocol):
     async def get(self, path: str) -> object: ...
-
-
-class LocalBankReads:
-    """只允许既有本地GET；身份由原银行校验，不签发令牌。"""
-    PATHS = {'/api/v1/auth/me', '/api/v1/wealth/assets', '/api/v1/wealth/products',
-             '/api/v1/wealth/assessments/current', '/api/v1/wealth/contexts', '/api/v1/wealth/tasks'}
-
-    def __init__(self, base_url: str, token: str) -> None:
-        parsed = urlparse(base_url)
-        if parsed.scheme != 'http' or parsed.hostname not in {'127.0.0.1', 'localhost', '::1'} or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in ('', '/'):
-            raise ValueError('loopback bank URL required')
-        self.base_url, self.token = base_url.rstrip('/'), token
-        self.requests = 0
-
-    async def get(self, path: str) -> object:
-        if path not in self.PATHS:
-            raise ValueError('read path not allowed')
-        self.requests += 1
-        try:
-            async with httpx.AsyncClient(timeout=15, follow_redirects=False, trust_env=False) as client:
-                response = await client.get(self.base_url+path, headers={'Authorization': 'Bearer '+self.token})
-        except httpx.RequestError as error:
-            raise CandidateError('BANK_READ_UNAVAILABLE', 503) from error
-        if response.status_code != 200:
-            raise CandidateError('BANK_READ_HTTP_'+str(response.status_code), response.status_code,
-                                 {'path': path})
-        return response.json()
 
 
 def business_content(value: object) -> object:
@@ -213,7 +184,7 @@ class BankPortfolioFacts:
                 'offers_version':'adapter:'+digest(observed['products'])}}
 
     async def read_current(self, user_id: str, at: datetime) -> CurrentFacts:
-        from ..services.orchestration.wealth_portfolio_evidence import product_content
+        from ..domain.wealth_product_content import product_content
         value = await self._read_groups(user_id, [('assessment', 'assessments/current'), ('products', 'products')])
         raw = value['assessment']
         business = await self.transport.get('/api/v1/wealth/assets') if value['products'] else None
@@ -274,56 +245,3 @@ class BankPortfolioFacts:
             assessment_current_proven=bool(raw and raw.get('current_profile_verified') is True), offers=offers)
 
 
-class BankPortfolioAccess:
-    """使用银行HTTP控制事实；既有列表缺写锁/会话证明时不颁发权限。"""
-    def __init__(self, source: BankPortfolioFacts) -> None:
-        self.source = source
-
-    async def resolve(self, user_id: str, context_id: str, *, write: bool, portfolio_id: str | None = None) -> dict:
-        groups = [('contexts', 'contexts'), ('assets', 'assets')]
-        if write or portfolio_id: groups.append(('tasks','tasks'))
-        value = await self.source._read_groups(user_id, groups)
-        contexts = value['contexts']
-        if contexts.get('selected') != context_id:
-            raise CandidateError('PORTFOLIO_CONTEXT_FORBIDDEN', 403)
-        try:
-            _, ids, _, _, selected = self.source._run_accounts(value['assets'], contexts)
-        except SnapshotError as error:
-            raise CandidateError(error.code,error.status_code) from error
-        switch = contexts.get('version')
-        if type(switch) is not int or switch < 1:
-            raise CandidateError('PORTFOLIO_SWITCH_VERSION_UNPROVEN',503)
-        if selected.get('session_closed') is True:
-            raise CandidateError('PORTFOLIO_SESSION_CLOSED',409)
-        grant = {'user_id':user_id,'context_id':context_id,'context_epoch':selected.get('context_epoch'),
-            'selection_version':switch,'asset_scope_id':'bank-run:'+digest({'user_id':user_id,
-                'run_id':selected['run_id'],'account_ids':ids}),'account_ids':ids,'can_read':True}
-        # 与既有require_plan_edit/ExistingPortfolioAccess相同的可见控制拒绝；
-        # 未暴露的停止/会话字段仍不能据列表缺省推断可写。
-        for task in value.get('tasks',{}).get('items',[]):
-            if not isinstance(task, dict) or task.get('context_id') != context_id:
-                raise CandidateError('BANK_TASK_SCOPE_UNPROVEN', 503)
-            if task.get('status') not in {'COMPLETED', 'PARTIAL_COMPLETED', 'FAILED', 'CANCELLED'}:
-                if write and (task.get('status') == 'PAUSED' or task.get('control_mode') != 'AGENT'):
-                    raise CandidateError('TASK_WRITE_BLOCKED', 409)
-            if write and portfolio_id and task.get('plan_id') == portfolio_id and task.get('control_mode') != 'AGENT':
-                raise CandidateError('TASK_WRITE_BLOCKED', 409)
-            linked = bool(portfolio_id and task.get('plan_id') == portfolio_id)
-            active = task.get('status') not in {'COMPLETED','PARTIAL_COMPLETED','FAILED','CANCELLED'}
-            if linked or write and active:
-                if task.get('session_closed') is True or write and task.get('stop_new_submissions') is True:
-                    raise CandidateError('TASK_WRITE_BLOCKED' if write else 'PORTFOLIO_SESSION_CLOSED',409)
-                needed = ['session_closed'] + (['stop_new_submissions'] if write else [])
-                if any(type(task.get(k)) is not bool for k in needed):
-                    raise CandidateError('PORTFOLIO_WRITE_CONTROL_UNPROVEN' if write else 'PORTFOLIO_LINKED_SESSION_UNPROVEN',
-                        503,{'missing_fields':needed,'task_id':task.get('task_id')})
-                if type(task.get('version')) is not int or task['version'] < 1:
-                    raise CandidateError('PORTFOLIO_LINKED_VERSION_UNPROVEN',503)
-                if linked:
-                    if 'related_task_version' in grant:
-                        raise CandidateError('PORTFOLIO_LINKED_TASK_AMBIGUOUS',503)
-                    grant['related_task_version'] = (task.get('task_id'),task['version'],task.get('session_id'))
-        if write:
-            # 完整任务查询无适用锁，或所有适用锁均有明确否定证据；不由AGENT推断隐藏字段。
-            grant['can_edit'] = True
-        return grant

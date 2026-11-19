@@ -6,9 +6,6 @@ from backend.app.models.wealth import WealthNavORM
 from backend.app.models import AccountORM
 from backend.app.models.wealth_research import WealthContextORM, WealthContextSelectionORM, WealthDatasetORM
 from backend.app.services.bank.nova_reads import financial_overview
-from backend.app.services.ai.nova import offline_business
-from backend.app.services.ai.nova_tools import ToolContext
-from backend.app.schemas.nova import PageContext
 from tests.integration.test_wealth_bank import store
 from tests.integration.test_wealth_bank import NOW
 from tests.integration.test_wealth_asset_summary import seed_f18, summary
@@ -31,9 +28,6 @@ async def test_nova_total_matches_shared_summary_with_checking_holds_and_receiva
         assert actual['redemption_receivable_fen'] == 50_000
         assert actual['total_assets_fen'] == 1_000_000
         assert result['totals']['balance_fen'] != actual['total_assets_fen']
-        reply = await offline_business('我的总资产是多少？', ToolContext('U1', db, PageContext(page='home')))
-        assert '¥10,000.00' in reply['reply']
-        assert '不等于可支付现金' in reply['reply']
 
 
 @pytest.mark.asyncio
@@ -45,8 +39,6 @@ async def test_nova_missing_valuation_is_not_zero_assets(store):
         result = await financial_overview(db, 'U1')
         assert result['asset_summary']['total_assets_fen'] is None
         assert result['asset_summary']['valuation_complete'] is False
-        reply = await offline_business('总资产', ToolContext('U1', db, PageContext(page='wealth')))
-        assert '暂不能完整计算' in reply['reply']
 
 
 @pytest.mark.asyncio

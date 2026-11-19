@@ -85,12 +85,6 @@ export interface TransferHistoryRecipient { user_id: string; account_id: string;
 export interface TransferContact {
   contact_id: string; name: string; nickname: string | null; phone_masked: string | null; card_masked: string | null; bank: string;
 }
-export const lookupPhoneRecipients = (phone: string) =>
-  apiClient.post<PhoneRecipientCandidate[]>('/users/recipients/phone', { phone }).then(r => r.data);
-export const lookupCardRecipients = (cardNumber: string) =>
-  apiClient.post<PhoneRecipientCandidate[]>('/users/recipients/card', { card_number: cardNumber }).then(r => r.data);
-export const lookupSavedNameRecipients = (name: string) =>
-  apiClient.post<PhoneRecipientCandidate[]>('/users/recipients/saved-name', { name }).then(r => r.data);
 export const resolveTransferRecipient = (name: string, mode: 'card' | 'phone', number: string, accountId?: string | null) =>
   apiClient.post<PhoneRecipientCandidate>('/users/recipients/resolve', { name, mode, number: number || null, account_id: accountId || null }).then(r => r.data);
 export const listContacts = () => apiClient.get<TransferContact[]>('/users/contacts').then(r => r.data);
@@ -134,9 +128,6 @@ export const simulateSubscriptionCharge = (subscription: Subscription, idempoten
     state_version: subscription.state_version,
     idempotency_key: idempotencyKey,
   }).then(r => r.data);
-export const createPaymentRequest = (payload: {
-  payer_user_id: string; receive_account_id: string; amount: number; note?: string; idempotency_key: string;
-}) => apiClient.post<PaymentRequest>('/payment-requests', payload).then(r => r.data);
 export const createPaymentRequestBatch = (payload: {
   payer_user_ids: string[]; receive_account_id: string; amount: number;
   split_equally: boolean; note?: string; idempotency_key: string;

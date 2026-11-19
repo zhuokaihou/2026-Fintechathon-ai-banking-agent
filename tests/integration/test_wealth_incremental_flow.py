@@ -12,7 +12,7 @@ from backend.app.models import AccountORM
 from backend.app.models.wealth import WealthProductVersionORM,WealthOrderORM,WealthCashHoldORM,WealthTaskORM
 from backend.app.integrations.wealth_authorization import WealthPolicyError
 from backend.app.domain.wealth_incremental_planning import incremental_targets
-from backend.app.services.orchestration.wealth_planning_continuation import assert_redemption_effects
+from backend.app.services.orchestration.wealth.planning import assert_redemption_effects
 from tests.integration.test_wealth_bank import store,http_store,command,authorize
 from tests.integration.test_wealth_instant import setup,bound
 from tests.integration.test_wealth_portfolio_prepare import RecordedSource

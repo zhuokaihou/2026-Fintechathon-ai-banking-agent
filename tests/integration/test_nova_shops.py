@@ -17,6 +17,7 @@ from backend.app.services.flower_shop import order_service as flowers, catalog a
 from backend.app.services.cake_shop import order_service as cakes, catalog as cake_catalog
 from backend.app.services.ai import nova
 from backend.app.services.ai import nova_runtime
+from backend.app.services.ai import task_adapters
 from backend.app.services.ai.llm import LLMService
 from backend.app.services.ai.nova_tools import ToolContext
 from backend.app.schemas.nova import PageContext, ShopContext, ShopSelection
@@ -140,60 +141,6 @@ async def test_order_price_snapshot_pagination_and_user_shop_isolation(store, mo
 
 
 @pytest.mark.asyncio
-async def test_offline_context_and_native_authenticated_tool_loop(store, monkeypatch):
-    created = await cakes.create_order(customer_user_id='U1', product_id='STRAWBERRY_CREAM', quantity=1, idempotency_key='nova-api-order')
-    async with store() as db:
-        ctx = context(db, selected=ShopSelection(type='order', id=created['order_id']))
-        reply = await nova.chat('这个订单付款了吗？', [], context=ctx)
-        assert reply['mode'] == 'offline' and reply['tool_calls'][0]['name'] == 'get_shop_order'
-        assert '等待付款' in reply['reply']
-        balance = await nova.chat('查询账户余额', [], context=ctx)
-        assert balance['tool_calls'][0]['name'] == 'get_financial_overview'
-        calendar = await nova.chat('今天有什么日程安排？', [], context=ctx)
-        assert calendar['tool_calls'][0]['name'] == 'list_calendar_events'
-        assert not (await nova.chat('帮我购买这款蛋糕', [], context=ctx))['tool_calls']
-    seen = []
-    class ReadModel:
-        async def generate_structured(self, **kwargs):
-            from types import SimpleNamespace
-            schema = kwargs['schema']
-            seen.append(schema)
-            if schema is nova_runtime.ToolSelection:
-                return SimpleNamespace(data=schema(tool_names=['get_shop_order']))
-            return SimpleNamespace(data=schema(calls=[nova_runtime.PlannedCall(
-                name='get_shop_order', arguments={})]))
-        async def generate_text(self, **kwargs):
-            from types import SimpleNamespace
-            reply = '该订单正在等待付款。'
-            if kwargs.get('on_delta'):
-                await kwargs['on_delta'](reply)
-            return SimpleNamespace(data=reply)
-    monkeypatch.setenv('LLM_MODE', 'model')
-    monkeypatch.setenv('LLM_API_KEY', 'test-secret')
-    model = ReadModel()
-    monkeypatch.setattr(nova_runtime, 'llm', model)
-    app = FastAPI()
-    app.include_router(router)
-    async def get_session():
-        async with store() as db:
-            yield db
-    app.dependency_overrides[get_db] = get_session
-    try:
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
-            client.headers['Authorization'] = 'Bearer ' + create_access_token({'sub': 'U1'})
-            shop = {'shop': 'cake', 'selected': {'type': 'order', 'id': created['order_id']}}
-            result = await client.post('/api/v1/nova/chat', json={'message': '这个订单付款了吗？', 'page_context': {'page': 'thirdParty', 'shop': shop}})
-            assert result.status_code == 200 and '等待付款' in result.json()['reply']
-            assert seen == [nova_runtime.ToolSelection, nova_runtime.ToolPlan]
-            assert 'grounding' not in result.json()
-            for bad in ({'shop': 'other'}, {'shop': 'cake', 'user_id': 'U2'}, {'shop': 'cake', 'selected': {'type': 'order', 'id': 'x', 'quantity': 2}}):
-                assert (await client.post('/api/v1/nova/chat', json={'message': '查询', 'page_context': {'page': 'thirdParty', 'shop': bad}})).status_code == 422
-            assert (await client.post('/api/v1/nova/chat', json={'message': '查询', 'page_context': {'page': 'home', 'shop': shop}})).status_code == 422
-    finally:
-        app.dependency_overrides.clear()
-
-
-@pytest.mark.asyncio
 async def test_purchase_orders_when_complete_otherwise_prefilled_form_and_never_pays(store):
     from backend.app.middleware.auth import get_current_user
     from backend.app.services.ai.nova_session_view import get_session
@@ -254,7 +201,7 @@ async def test_purchase_orders_when_complete_otherwise_prefilled_form_and_never_
             assert linked[1]['order']['order_id'] == placed['order_id']
             assert (await client.post(f"{base}/{tasks[0]['entry_id']}/dismiss")).status_code == 409
             assert (await client.post(f"{base}/{tasks[3]['entry_id']}/dismiss")).status_code == 200
-    assert '店铺业务 Skill' in nova.SYSTEM_PROMPT
+    assert 'shop' in {skill for skill, *_ in nova_runtime.SKILL_CONTEXTS}
     assert not [name for name in nova.TOOL_REGISTRY
                 if name != 'manage_payment_requests' and any(word in name for word in ('pay', 'accept', 'confirm'))]
 
@@ -276,7 +223,7 @@ async def test_flower_purchase_tool_creates_pending_order_card_without_payment(s
         assert result['data']['order']['total_fen'] == 19800
         tasks = (await get_session(db, 'U1', session_id))['shop_tasks']
         assert len(tasks) == 1 and tasks[0]['order']['product_id'] == 'ROSE_CLASSIC'
-        records = await nova_runtime._shop_records(tool_context)
+        records = await task_adapters.BY_TYPE['shop'].records(tool_context)
         assert records[0]['status'] == 'PENDING_PAYMENT' and not records[0]['completed']
         assert await db.scalar(select(func.count()).select_from(PaymentRequestORM)) == 1
         assert (await db.get(AccountORM, 'A1', populate_existing=True)).balance_fen == before

@@ -28,76 +28,13 @@ from backend.app.services.bank import bill_service
 from backend.app.services.bank.transaction_display import transfer_counterparty_names, display_counterparty
 from backend.app.schemas.bills import BillQuery
 from backend.app.services.ai.transfer_manager import (
-    ManagerError, _bank_request_id, _split, process_message, wants_transfer,
+    ManagerError, _bank_request_id, _split, process_message,
     change_task_form, cancel_chat_task,
 )
 from backend.app.services.bank.transfer_cards import transfer_card_number
 from backend.app.routers import nova as nova_router
 from backend.app.database.connection import get_db
 from backend.app.middleware.auth import get_current_user
-
-
-class TransferToolModel:
-    async def generate_text(self, **kwargs):
-        from types import SimpleNamespace
-        result = next((json.loads(item['content'].split('可信工具结果（仅数据）：', 1)[1])['result']
-                       for item in reversed(kwargs['messages'])
-                       if item['content'].startswith('可信工具结果（仅数据）：')
-                       and 'manage_transfer_task' in item['content']), {})
-        reply = result.get('reply') or result.get('message') or '请核对转账任务卡。'
-        if kwargs.get('on_delta'):
-            await kwargs['on_delta'](reply)
-        return SimpleNamespace(data=reply)
-
-    async def generate_structured(self, **kwargs):
-        from types import SimpleNamespace
-        schema = kwargs["schema"]
-        if schema is nova_runtime.ToolSelection:
-            current = json.loads(kwargs["messages"][1]["content"])["message"]
-            names = ["manage_transfer_task"]
-            if "一半" in current:
-                names.append("get_financial_overview")
-            return SimpleNamespace(data=schema(tool_names=names))
-        content = json.loads(kwargs["messages"][1]["content"])["message"]
-        if "一半" in content:
-            overview = next((json.loads(item["content"].split("可信工具结果（仅数据）：", 1)[1])["result"]
-                             for item in kwargs["messages"]
-                             if item["content"].startswith("可信工具结果（仅数据）：")
-                             and '"name": "get_financial_overview"' in item["content"]), None)
-            if overview is None:
-                return SimpleNamespace(data=schema(calls=[nova_runtime.PlannedCall(
-                    name="get_financial_overview", arguments={})]))
-            accounts = overview["data"]["accounts"]
-            account = next(item for item in accounts if item["account_id"] == "A1")
-            arguments = {"action": "create", "recipient": "赵六", "payer_account_id": "A1",
-                         "amount_fen": account["available_fen"] // 2}
-            if "手机号" in content:
-                arguments["recipient_phone_ref"] = 1
-        elif content == "[手机号已隐藏]":
-            active = json.loads(kwargs["messages"][1]["content"])["system_status"]
-            task_id = active["unfinished_execute_tasks"][0]["id"]
-            arguments = {"action": "update", "chat_task_id": task_id,
-                         "recipient_phone_ref": 1}
-        elif "给李四转100元" in content:
-            arguments = {"action": "create", "recipient": "李四", "amount_fen": 10000}
-        else:
-            arguments = {"action": "create"}
-        return SimpleNamespace(data=schema(calls=[nova_runtime.PlannedCall(
-            name="manage_transfer_task", arguments=arguments)]))
-
-
-def use_transfer_planner(monkeypatch):
-    monkeypatch.setattr(nova, "get_mode", lambda: "model")
-    monkeypatch.setattr(nova_runtime, "get_mode", lambda: "model")
-    monkeypatch.setattr(nova, "llm", TransferToolModel())
-    monkeypatch.setattr(nova_runtime, "llm", TransferToolModel())
-    # The public tool uses only its structured arguments; no extraction model is invoked.
-    async def overview(_arguments, context):
-        funding = await context.bank_api.transfer_funding_accounts(subject_user_id=context.user_id)
-        return {"source": "accounts", "data": {"accounts": funding["accounts"]}}
-
-    monkeypatch.setitem(nova.TOOL_REGISTRY, "get_financial_overview",
-                        {**nova.TOOL_REGISTRY["get_financial_overview"], "execute": overview})
 
 
 async def send(db, message, previous=None, **kwargs):
@@ -445,115 +382,6 @@ async def test_duplicate_saved_contacts_can_be_resolved_by_model_tool_choice(db)
     assert selected["transfer_tasks"][0]["task"]["operation"]["to_account"] == "A4"
 
 
-@pytest.mark.asyncio
-async def test_nova_http_transfer_reply_and_restore(db, monkeypatch):
-    use_transfer_planner(monkeypatch)
-    monkeypatch.setattr(nova_router, "get_bank_api", lambda: InProcessBankApi(db))
-    app = FastAPI()
-    app.include_router(nova_router.router)
-    async def current_user():
-        return {"user_id": "U1"}
-    async def current_db():
-        yield db
-    app.dependency_overrides[get_current_user] = current_user
-    app.dependency_overrides[get_db] = current_db
-    first_request_id = uuid4().hex
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.post("/api/v1/nova/chat", json={
-            "message": "给李四转100元", "request_id": first_request_id,
-        })
-        assert response.status_code == 200
-        draft = response.json()
-        assert 'transfer_tasks' in draft,draft
-        assert 'tasks' not in draft
-        assert draft["transfer_tasks"][0]["status"] == "COLLECTING"
-        assert draft["transfer_tasks"][0]["origin_request_id"] == first_request_id
-        history = await bank_conversations.get(db, "U1", draft["session_id"])
-        assert history["messages"][0]["request_id"] == first_request_id
-        assert history["messages"][1]["request_id"] == first_request_id
-        restored = await client.get(f"/api/v1/nova/task-sessions/{draft['session_id']}")
-        assert restored.status_code == 200
-        assert restored.json()["transfer_tasks"][0]["chat_task_id"] == draft["transfer_tasks"][0]["chat_task_id"]
-        assert restored.json()["transfer_tasks"][0]["origin_request_id"] == first_request_id
-        streamed = await client.post("/api/v1/nova/chat/stream", json={
-            "message": "13900000002", "request_id": uuid4().hex,
-            "session_id": draft["session_id"], "session_version": draft["session_version"],
-        })
-        assert streamed.status_code == 200
-        assert "event: done" in streamed.text
-        assert "WAITING_CONFIRMATION" in streamed.text
-
-
-@pytest.mark.asyncio
-async def test_nova_http_inline_form_and_cancel(db, monkeypatch):
-    use_transfer_planner(monkeypatch)
-    monkeypatch.setattr(nova_router, "get_bank_api", lambda: InProcessBankApi(db))
-    app = FastAPI()
-    app.include_router(nova_router.router)
-
-    async def current_user():
-        return {"user_id": "U1"}
-
-    async def current_db():
-        yield db
-
-    app.dependency_overrides[get_current_user] = current_user
-    app.dependency_overrides[get_db] = current_db
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-        draft = (await client.post("/api/v1/nova/chat", json={
-            "message": "转钱", "request_id": uuid4().hex,
-        })).json()
-        session_id = draft["session_id"]
-        task_id = draft["transfer_tasks"][0]["chat_task_id"]
-        saved = await client.post(f"/api/v1/nova/task-sessions/{session_id}/tasks/{task_id}/form", json={
-            "request_id": uuid4().hex, "session_version": draft["session_version"],
-            "recipient": "李四", "amount_yuan": "100", "phone": "13900000002",
-            "payer_account_id": "A1",
-        })
-        assert saved.status_code == 200, saved.text
-        planned = saved.json()
-        assert planned["transfer_tasks"][0]["transfer_task_id"]
-        closed = await client.post(f"/api/v1/nova/task-sessions/{session_id}/tasks/{task_id}/cancel", json={
-            "request_id": uuid4().hex, "session_version": planned["session_version"],
-        })
-        assert closed.status_code == 200, closed.text
-        assert closed.json()["transfer_tasks"][0]["status"] == "CANCELLED"
-
-
-@pytest.mark.asyncio
-async def test_nova_http_half_balance_request_returns_task_card(db, monkeypatch):
-    use_transfer_planner(monkeypatch)
-    monkeypatch.setattr(nova_router, "get_bank_api", lambda: InProcessBankApi(db))
-    app = FastAPI()
-    app.include_router(nova_router.router)
-
-    async def current_user():
-        return {"user_id": "U1"}
-
-    async def current_db():
-        yield db
-
-    app.dependency_overrides[get_current_user] = current_user
-    app.dependency_overrides[get_db] = current_db
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.post("/api/v1/nova/chat", json={
-            "message": "把我银行卡里一半的钱转给赵六。", "request_id": uuid4().hex,
-        })
-    assert response.status_code == 200, response.text
-    task = response.json()["transfer_tasks"][0]
-    assert task["amount_fen"] == 250000
-    assert "完整手机号或完整银行卡号" in task["missing_fields"]
-
-
-def test_transfer_intent_does_not_capture_read_only_transfer_history():
-    assert wants_transfer("转钱")
-    assert wants_transfer("发起转账")
-    assert wants_transfer("给李四转100元")
-    assert wants_transfer("把我银行卡里一半的钱转给赵六")
-    assert not wants_transfer("请查看我的转账记录")
-    assert not wants_transfer("我给李四转过多少钱")
-
-
 def test_single_transfer_with_fronted_conditions_is_not_split_at_recipient_clause():
     message = "按照最近一次转的钱数，从我第二张银行卡里，给赵六转钱"
     assert _split(message) == [message]
@@ -654,59 +482,6 @@ async def test_manage_transfer_task_empty_draft_update_and_cancel(db, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_manage_transfer_task_scheduled_and_form_switches_execution_mode(db):
-    scheduled_at = datetime.now(timezone.utc) + timedelta(hours=2)
-    context = ToolContext(
-        "U1", db, PageContext(), original_message="两小时后给李四手机号13900000002转100元",
-        request_id=uuid4().hex, session_id="NOVA-SCHEDULED-TRANSFER",
-        bank_api=InProcessBankApi(db),
-    )
-    result = await nova.manage_transfer_task(nova.ManageTransferTaskArguments(
-        action="create", recipient="李四", recipient_phone_ref=1, amount_fen=10000,
-        execution_mode="scheduled", scheduled_at=scheduled_at,
-    ), context)
-    task = result["transfer_tasks"][0]
-    assert task["form"]["execution_mode"] == "scheduled"
-    assert datetime.fromisoformat(task["form"]["scheduled_at"]) == scheduled_at
-    assert datetime.fromisoformat(task["task"]["scheduled_at"]) == scheduled_at
-    assert task["task"]["phase"] == "WAITING_CONFIRMATION"
-    assert (await db.get(AccountORM, "A1")).balance == 5000
-
-    form = dict(user_id="U1", session_id=result["session_id"],
-                chat_task_id=task["chat_task_id"],
-                session_version=result["session_version"], request_id=uuid4().hex,
-                recipient="李四", amount_yuan="100", phone=None, card=None,
-                clear_phone=False, clear_card=False, payer_account_id="A1", note="")
-    instant = await change_task_form(db, context.bank_api, **form,
-                                     execution_mode="instant", scheduled_at=None)
-    instant_task = instant["transfer_tasks"][0]
-    assert instant_task["form"]["execution_mode"] == "instant"
-    assert instant_task["task"]["scheduled_at"] is None
-
-    form["session_version"] = instant["session_version"]
-    form["request_id"] = uuid4().hex
-    new_time = scheduled_at + timedelta(hours=1)
-    scheduled = await change_task_form(db, context.bank_api, **form,
-                                       execution_mode="scheduled", scheduled_at=new_time)
-    assert datetime.fromisoformat(scheduled["transfer_tasks"][0]["task"]["scheduled_at"]) == new_time
-
-    db.add(NovaConversationORM(conversation_id=context.session_id, user_id="U1", title_ciphertext="test"))
-    await db.commit()
-    pending = scheduled["transfer_tasks"][0]["task"]
-    confirmed = await confirm_task(
-        db, task_id=pending["task_id"], user_id="U1", request_id=uuid4().hex,
-        state_version=pending["state_version"], plan_version=pending["plan_version"], bank=InProcessBankApi(db))
-    assert confirmed["phase"] == "WAITING_EXECUTION"
-    assert (await db.get(AccountORM, "A1")).balance == 5000
-    assert (await nova_runtime.inspect_active_tasks(context))["unfinished_execute_tasks"] == []
-    assert await task_flow.active(context) is None
-    finish = await nova_runtime.llm_finish_tool(context, [{"name": "manage_transfer_task", "result": {}}])
-    assert finish["outcome"] == "completed"
-    assert finish["target_execute_task_ids"] == []
-    assert finish["execute_tasks"][0]["completed"] is True
-
-
-@pytest.mark.asyncio
 async def test_manage_transfer_task_scheduled_without_time_keeps_editable_draft(db):
     context = ToolContext(
         "U1", db, PageContext(), original_message="给李四定时转100元",
@@ -722,47 +497,6 @@ async def test_manage_transfer_task_scheduled_without_time_keeps_editable_draft(
     assert task["form"]["scheduled_at"] is None
     assert "定时执行时间" in task["missing_fields"]
     assert task["task"] is None
-
-
-@pytest.mark.asyncio
-async def test_scheduled_transfer_can_open_beside_unfinished_calendar_card(db):
-    from zoneinfo import ZoneInfo
-    from backend.app.models.nova_task import NovaSessionORM
-
-    conversation = await bank_conversations.create(db, "U1")
-    session_id = conversation["session_id"]
-    scheduled = datetime.now(ZoneInfo("Asia/Shanghai")) + timedelta(days=7)
-    scheduled = scheduled.replace(hour=10, minute=0, second=0, microsecond=0)
-    calendar_id = uuid4().hex
-    db.add(NovaSessionORM(session_id=session_id, user_id="U1", version=0, state={
-        "tasks": [], "calendar_tasks": [{
-            "kind": "mutation", "entry_id": calendar_id,
-            "origin_request_id": "birthday-request", "action": "add",
-            "timezone": "Asia/Shanghai", "filters": {},
-            "changes": {"title": "朋友生日", "start_date": scheduled.date().isoformat(),
-                        "start_time": "10:00"},
-            "targets": [], "snapshots": {}, "status": "PENDING", "closed": False,
-        }],
-    }))
-    await db.commit()
-    context = ToolContext("U1", db, PageContext(),
-                          original_message="同一时间设置一个定时向王五的转账",
-                          request_id=uuid4().hex, session_id=session_id,
-                          bank_api=InProcessBankApi(db))
-    context = await task_flow.focus(context)
-    result = await nova.execute_tool({"function": {
-        "name": "manage_transfer_task", "arguments": json.dumps({
-            "action": "create", "recipient": "王五", "execution_mode": "scheduled",
-            "scheduled_at": scheduled.isoformat(),
-        })}}, context)
-    assert not result.get("error"), result
-    assert result["transfer_tasks"][0]["form"]["execution_mode"] == "scheduled"
-    assert datetime.fromisoformat(result["transfer_tasks"][0]["form"]["scheduled_at"]) == scheduled.astimezone(timezone.utc)
-    session = await db.get(NovaSessionORM, session_id, populate_existing=True)
-    assert session.state["calendar_tasks"][0]["entry_id"] == calendar_id
-    assert session.state["calendar_tasks"][0]["closed"] is False
-    assert len(session.state["tasks"]) == 1
-    assert (await task_flow.active(context))["type"] == "ambiguous"
 
 
 @pytest.mark.asyncio
@@ -821,60 +555,6 @@ async def test_saved_contact_autofill_respects_conflicting_phone(db):
 
 
 @pytest.mark.asyncio
-async def test_model_plans_relative_transfer_before_bank_read_and_redacts_identifiers(db, monkeypatch):
-    events = []
-
-    class PlanningModel(TransferToolModel):
-        async def generate_structured(self, **kwargs):
-            if kwargs["schema"] is nova_runtime.ToolPlan:
-                events.append("model_plan")
-                assert "13900000002" not in kwargs["messages"][1]["content"]
-                assert "manage_transfer_task" in kwargs["messages"][-1]["content"]
-            return await super().generate_structured(**kwargs)
-
-    class ObservedBank(InProcessBankApi):
-        async def transfer_funding_accounts(self, **kwargs):
-            events.append("read_funding_accounts")
-            return await super().transfer_funding_accounts(**kwargs)
-
-    use_transfer_planner(monkeypatch)
-    monkeypatch.setattr(nova_runtime, "llm", PlanningModel())
-    monkeypatch.setattr(nova_router, "get_bank_api", lambda: ObservedBank(db))
-    app = FastAPI()
-    app.include_router(nova_router.router)
-
-    async def current_user():
-        return {"user_id": "U1"}
-
-    async def current_db():
-        yield db
-
-    app.dependency_overrides[get_current_user] = current_user
-    app.dependency_overrides[get_db] = current_db
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.post("/api/v1/nova/chat", json={
-            "message": "把我银行卡里一半的钱转给赵六，手机号13900000002", "request_id": uuid4().hex,
-        })
-    assert response.status_code == 200, response.text
-    assert events == ["model_plan", "read_funding_accounts", "model_plan", "read_funding_accounts"]
-    assert response.json()["transfer_tasks"][0]["amount_fen"] == 250000
-
-
-@pytest.mark.asyncio
-async def test_model_keeps_transfer_history_read_only_by_not_calling_write_tool(monkeypatch):
-    class ReadPlanner:
-        async def generate_with_tools(self, **kwargs):
-            class Result:
-                data = {"role": "assistant", "content": "我会先查询转账流水。"}
-            return Result()
-
-    monkeypatch.setattr(nova, "get_mode", lambda: "model")
-    result = await nova.chat("请查看我的转账记录", [], model=ReadPlanner())
-    assert result['reply'] == '我会先查询转账流水。'
-    assert result["tool_calls"] == []
-
-
-@pytest.mark.asyncio
 async def test_vague_transfer_creates_visible_draft_and_confirmation_requests_missing_fields(db):
     draft = await send(db, "转钱")
     assert len(draft["transfer_tasks"]) == 1
@@ -886,94 +566,3 @@ async def test_vague_transfer_creates_visible_draft_and_confirmation_requests_mi
     assert await db.scalar(select(func.count()).select_from(TransferTaskORM)) == 0
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["offline", "model"])
-@pytest.mark.parametrize("endpoint", ["chat", "chat/stream"])
-async def test_nova_launch_transfer_returns_empty_chat_card(db, monkeypatch, mode, endpoint):
-    monkeypatch.setenv("LLM_MODE", mode)
-    if mode == "model":
-        use_transfer_planner(monkeypatch)
-    monkeypatch.setattr(nova_router, "get_bank_api", lambda: InProcessBankApi(db))
-    app = FastAPI()
-    app.include_router(nova_router.router)
-
-    async def current_user():
-        return {"user_id": "U1"}
-
-    async def current_db():
-        yield db
-
-    app.dependency_overrides[get_current_user] = current_user
-    app.dependency_overrides[get_db] = current_db
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.post(f"/api/v1/nova/{endpoint}", json={
-            "message": "发起转账", "request_id": uuid4().hex,
-        })
-        assert response.status_code == 200, response.text
-        result = (next(json.loads(line[6:]) for line in response.text.splitlines()
-                       if line.startswith("data: ") and json.loads(line[6:]).get("type") == "done")
-                  if endpoint.endswith("stream") else response.json())
-        assert result["mode"] == mode
-        if mode == "offline":
-            assert result["tool_calls"] == []
-            assert result.get("transfer_tasks", []) == []
-            return
-        assert any(t["name"] == "manage_transfer_task" for t in result["tool_calls"])
-        assert len(result["transfer_tasks"]) == 1
-        task = result["transfer_tasks"][0]
-        assert task["status"] == "COLLECTING"
-        assert task["form"]["recipient"] == ""
-        assert task["form"]["amount_yuan"] == ""
-        assert {"收款人姓名", "转账金额"} <= set(task["missing_fields"])
-        assert task["transfer_task_id"] is None
-        assert await db.scalar(select(func.count()).select_from(TransferTaskORM)) == 0
-
-
-@pytest.mark.asyncio
-async def test_capability_read_does_not_end_a_requested_empty_transfer_card(db, monkeypatch):
-    from types import SimpleNamespace
-
-    class CatalogFirstModel(TransferToolModel):
-        plans = 0
-
-        async def generate_structured(self, **kwargs):
-            schema = kwargs['schema']
-            if schema is nova_runtime.ToolSelection:
-                return SimpleNamespace(data=schema(tool_names=[
-                    'describe_bank_capabilities', 'manage_transfer_task']))
-            if schema is nova_runtime.ToolPlan:
-                self.plans += 1
-                if self.plans == 1:
-                    return SimpleNamespace(data=schema(calls=[nova_runtime.PlannedCall(
-                        name='describe_bank_capabilities', arguments={})]))
-            return await super().generate_structured(**kwargs)
-
-        async def generate_with_tools(self, **kwargs):
-            return SimpleNamespace(data={'role': 'assistant', 'content': None, 'tool_calls': [{
-                'function': {'name': 'describe_bank_capabilities', 'arguments': '{}'}}]})
-
-    use_transfer_planner(monkeypatch)
-    model = CatalogFirstModel()
-    monkeypatch.setattr(nova_runtime, 'llm', model)
-    monkeypatch.setattr(nova_router, 'get_bank_api', lambda: InProcessBankApi(db))
-    app = FastAPI()
-    app.include_router(nova_router.router)
-    app.dependency_overrides[get_current_user] = lambda: {'user_id': 'U1'}
-    async def current_db():
-        yield db
-    app.dependency_overrides[get_db] = current_db
-
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
-        response = await client.post('/api/v1/nova/chat/stream', json={
-            'message': '我要进行转账', 'request_id': uuid4().hex})
-    assert response.status_code == 200, response.text
-    events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')]
-    assert [event['name'] for event in events if event['type'] == 'tool'] == ['manage_transfer_task']
-    assert any(event['type'] == 'status' and event['text'] == '正在整理回复' for event in events)
-    result = next(event for event in events if event['type'] == 'done')
-    assert model.plans == 2
-    assert [item['name'] for item in result['tool_calls'] if item['name'] == 'manage_transfer_task'] == ['manage_transfer_task']
-    assert len(result['transfer_tasks']) == 1
-    assert result['transfer_tasks'][0]['status'] == 'COLLECTING'
-    assert {'收款人姓名', '转账金额'} <= set(result['transfer_tasks'][0]['missing_fields'])
-    assert await db.scalar(select(func.count()).select_from(TransferTaskORM)) == 0

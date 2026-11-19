@@ -295,20 +295,6 @@ async def create_collection_draft(context, *, decision: ManageCollectionRequestA
             "session_id": row.session_id, "session_version": row.version,
             "collection_cards": await collection_cards(context.db, context.user_id, row.session_id)}
 
-
-async def open_collection_drafts(db, user_id: str, session_id: str | None) -> list[dict]:
-    """Open-draft summaries the router needs to recognise a continuation."""
-    if not session_id:
-        return []
-    row = await db.get(NovaSessionORM, session_id)
-    if not row or row.user_id != user_id:
-        return []
-    return [{"index": index, "requested_names": card.get("requested_names", []),
-             "payer_count": len(card.get("selected_payer_user_ids", [])),
-             "amount_fen": card.get("amount_fen")}
-            for index, card in enumerate((card for card in row.state.get("collection_cards", [])
-                                          if card.get("status") == "DRAFT" and not card.get('agent_released')), 1)]
-
 def _match(names: list[str], contacts: list[dict]) -> tuple[list[str], list[str], list[str]]:
     selected, missing, ambiguous = [], [], []
     for name in names:

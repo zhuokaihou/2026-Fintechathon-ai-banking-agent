@@ -12,14 +12,15 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from backend.app.models import AccountORM, AuditLogORM, Base, CardORM, SmsChallengeORM, UserORM
 from backend.app.security import sms
 from backend.app.services.bank import BankError, send_sms_challenge, verify_sms_for_operation
+from tests.support import sms as sms_support
 
 
 @pytest.fixture(autouse=True)
 def provider():
     mock = sms.MockSmsProvider()
-    sms.set_sms_provider(mock)
+    sms_support.set_sms_provider(mock)
     yield mock
-    sms.set_sms_provider(None)
+    sms_support.set_sms_provider(None)
 
 
 @pytest_asyncio.fixture

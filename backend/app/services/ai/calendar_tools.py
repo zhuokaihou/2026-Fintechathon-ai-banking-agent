@@ -1,8 +1,6 @@
 """本人日历查询工具；事件系列搜索与实际发生时间分开返回。"""
 from datetime import date, datetime, time, timedelta, timezone as utc_zone
 import json
-import re
-from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, field_validator
@@ -11,7 +9,6 @@ from sqlalchemy import select
 from ...domain.time import utc_iso, utc_now
 from ...schemas.nova import StrictModel
 from ...models import CalendarEventORM
-from ...schemas.calendar import CalendarEventCreate
 from ..calendar import events, reads
 
 
@@ -69,34 +66,6 @@ class DetailArguments(WindowArguments):
     def aware(cls, value):
         if value is not None and value.tzinfo is None:
             raise ValueError('发生时间须带时区')
-        return value
-
-
-class CreateEventArguments(StrictModel):
-    title: str | None = Field(default=None, min_length=1, max_length=200, description='简短事件名称，概括用户要安排的事')
-    start_date: str | None = Field(default=None, pattern=r'^\d{4}-\d{2}-\d{2}$', description='开始日期，按当前时间换算为YYYY-MM-DD')
-    start_time: str | None = Field(default=None, pattern=r'^([01]\d|2[0-3]):[0-5]\d$', description='开始时间HH:MM（24小时制）')
-    end_date: str | None = Field(default=None, pattern=r'^\d{4}-\d{2}-\d{2}$')
-    end_time: str | None = Field(default=None, pattern=r'^([01]\d|2[0-3]):[0-5]\d$')
-    location: str | None = Field(default=None, min_length=1, max_length=500, description='地点，逐字摘自用户原话')
-    description: str | None = Field(default=None, min_length=1, max_length=2000, description='备注，逐字摘自用户原话')
-    timezone: str | None = Field(default=None, max_length=80)
-
-    @field_validator('start_date', 'end_date')
-    @classmethod
-    def valid_date(cls, value):
-        if value is not None:
-            date.fromisoformat(value)
-        return value
-
-    @field_validator('timezone')
-    @classmethod
-    def valid_zone(cls, value):
-        if value is not None:
-            try:
-                ZoneInfo(value)
-            except (ValueError, ZoneInfoNotFoundError):
-                raise ValueError('请使用合法 IANA 时区') from None
         return value
 
 
@@ -201,73 +170,6 @@ async def detail_calendar(arguments, context):
     return envelope('calendar.event', data, zone)
 
 
-CALENDAR_FIELD_LABELS = {'title': '事件名称', 'start_date': '日期', 'start_time': '开始时间', 'location': '地点', 'description': '备注'}
-MAX_CHAT_CALENDAR_TASKS = 30
-
-
-def _event_view(event: dict, zone: str) -> dict:
-    tz = ZoneInfo(zone)
-    starts = events.utc(event['starts_at']).astimezone(tz)
-    ends = events.utc(event['ends_at']).astimezone(tz) if event.get('ends_at') else None
-    return dict(event_id=event['event_id'], title=event['title'], location=event['location'],
-                description=event['description'], starts_at_local=starts.isoformat(),
-                ends_at_local=ends.isoformat() if ends else None)
-
-
-async def _register_calendar_task(context, *, prefill: dict, zone: str, notice: str | None, event_id: str | None) -> None:
-    if not (context.session_id and context.request_id):
-        return
-    from .card_subscription_tools import _owned_session
-    row = await _owned_session(context.db, context.user_id, context.session_id, create=True)
-    state = json.loads(json.dumps(row.state or {}))
-    entries = list(state.get('calendar_tasks', []))
-    from .task_presentation import replace_or_append
-    entries = replace_or_append(entries, {'entry_id': uuid4().hex, 'origin_request_id': context.request_id, 'prefill': prefill,
-                    'timezone': zone, 'notice': notice, 'event_id': event_id, 'closed': False}, context, 'calendar')
-    state['calendar_tasks'] = entries[-MAX_CHAT_CALENDAR_TASKS:]
-    row.state = state
-    await context.db.commit()
-
-
-async def create_calendar_event(arguments, context):
-    """信息完整时直接创建本人日程；缺项或时间无法核验时在聊天中打开预填表单，由本人补全。"""
-    from .task_presentation import continuation_entry
-    previous = await continuation_entry(context, 'calendar')
-    if previous and previous.get('event_id'):
-        return {'error':'TASK_ALREADY_ACCEPTED','message':'该日程已创建，请在原日程核对，不会重复创建。'}
-    zone = arguments.timezone or (context.page.calendar.timezone if context.page.calendar else 'Asia/Shanghai')
-    values = arguments.model_dump(exclude_none=True, exclude={'timezone'})
-    notice = None
-    if previous: values = {**previous.get('prefill', {}), **values}
-    starts = ends = None
-    if 'start_date' in values and 'start_time' in values:
-        tz = ZoneInfo(zone)
-        starts = datetime.combine(date.fromisoformat(values['start_date']), time.fromisoformat(values['start_time']), tz)
-        if 'end_time' in values:
-            ends = datetime.combine(date.fromisoformat(values.get('end_date', values['start_date'])),
-                                    time.fromisoformat(values['end_time']), tz)
-            if ends <= starts:
-                values.pop('end_time'); values.pop('end_date', None); ends = None
-                notice = (notice or '') + '结束时间须晚于开始时间，请在表单中调整。'
-        if starts.astimezone(utc_zone.utc) < utc_now():
-            notice = (notice or '') + '开始时间已经过去，请确认日期和时间。'
-    missing = [key for key in ('title', 'start_date', 'start_time') if key not in values]
-    created = None
-    if not missing and notice is None:
-        created = await events.create_event(context.user_id, CalendarEventCreate(
-            title=values['title'], location=values.get('location', ''), description=values.get('description', ''),
-            starts_at=starts, ends_at=ends))
-    await _register_calendar_task(context, prefill=values, zone=zone, notice=notice,
-                                  event_id=created['event_id'] if created else None)
-    if created:
-        return envelope('calendar.created', dict(created=True, event=_event_view(created, zone),
-            next_step='日程已创建；如有误可在聊天中的日程卡片删除。'), zone)
-    return envelope('calendar.form', dict(created=False, form_opened=True, prefill=values,
-        missing_fields=[CALENDAR_FIELD_LABELS[key] for key in missing], notice=notice,
-        next_step='尚未创建。请在聊天中的日程表单补全' + '、'.join(CALENDAR_FIELD_LABELS[key] for key in missing)
-                  + ('并核对' if missing else '核对') + '后点击创建。'), zone)
-
-
 async def chat_calendar_tasks(db, user_id: str, state: dict) -> list[dict]:
     views = []
     for entry in state.get('calendar_tasks', []):
@@ -328,82 +230,3 @@ def calendar_tools():
     return {name: dict(schema={'type': 'function', 'function': dict(name=name, description=description,
         parameters=model.model_json_schema())}, arguments=model, execute=function, requires_identity=True)
         for name, model, function, description in entries}
-
-
-async def offline_reply(message, context, execute):
-    """常用日历措辞的有限离线查询；其余交给模型或提示补充。"""
-    if context is None or re.search(r'添加|新建|创建|删除|取消|修改|改期|预约|转账', message):
-        return None
-    selected = context.page.calendar
-    zone = selected.timezone if selected else 'Asia/Shanghai'
-    today = utc_now().astimezone(ZoneInfo(zone)).date()
-    args = {}
-    name = None
-    if re.search(r'这场|这个活动|选中.*活动', message):
-        name = 'get_calendar_event'
-    elif re.search(r'什么时候|何时|几时', message):
-        keyword = re.split(r'(?:在)?什么时候|何时|几时', message)[0].strip(' “”"？?')
-        keyword = re.sub(r'^(?:(?:请)?(?:帮我|告诉我|查看|查询|查一下|看一下|帮忙)\s*)+', '', keyword).strip()
-        keyword = re.sub(r'^(?:下次|下一次)', '', keyword).strip()
-        if keyword:
-            name, args = 'search_calendar_events', {'keyword': keyword}
-    elif re.search(r'日历|日程|安排|规划|活动', message):
-        first = None
-        last = None
-        match = re.search(r'(\d{4})-(\d{2})-(\d{2})', message) or re.search(r'(?:(\d{4})年)?(\d{1,2})月(\d{1,2})[日号]', message)
-        try:
-            if match:
-                first = date(int(match[1] or today.year), int(match[2]), int(match[3]))
-            elif '后天' in message:
-                first = today + timedelta(days=2)
-            elif '明天' in message:
-                first = today + timedelta(days=1)
-            elif '今天' in message:
-                first = today
-            elif re.search(r'下周|本周|这周', message):
-                first = today - timedelta(days=today.weekday()) + timedelta(days=7 if '下周' in message else 0)
-                last = first + timedelta(days=7)
-            elif re.search(r'这天|这一天|选中日期|当天', message):
-                if selected is None:
-                    return dict(reply='请先在日历中选择日期，或说明要查询哪一天。', mode='offline', tool_calls=[])
-                first = date.fromisoformat(selected.selected_date)
-        except ValueError:
-            return dict(reply='请提供有效日期，例如2026-10-15。', mode='offline', tool_calls=[])
-        if first:
-            name = 'list_calendar_events'
-            args = dict(start_date=first.isoformat(), end_date=(last or first + timedelta(days=1)).isoformat(), timezone=zone)
-    if name is None:
-        return None
-    async def run(tool_name, arguments):
-        import json
-        return await execute({'function': {'name': tool_name, 'arguments': json.dumps(arguments)}}, context)
-    trace = []
-    result = await run(name, args)
-    trace.append(dict(name=name, result=result))
-    if result.get('error'):
-        return dict(reply=result.get('message', '日历查询暂时无法完成。'), mode='offline', tool_calls=trace)
-    data = result['data']
-    if name == 'search_calendar_events':
-        if data['total'] == 1:
-            name = 'get_calendar_event'
-            result = await run(name, {'event_id': data['items'][0]['event_id']})
-            trace.append(dict(name=name, result=result))
-            if result.get('error'):
-                return dict(reply=result.get('message', '活动详情未能查询。'), mode='offline', tool_calls=trace)
-            data = result['data']
-        elif data['total'] == 0:
-            return dict(reply=f"本人已保存日历中没有找到名称或地点包含“{args['keyword']}”的活动。可以换个关键词查询。", mode='offline', tool_calls=trace)
-        else:
-            return dict(reply=f"找到多个匹配活动（共{data['total']}项，当前第{data['page']}页），请在日历中选择一项后问‘这个活动什么时候举行’：\n" + '\n'.join(
-                f"- {item['title']} · {item['location'] or '地点未填写'}{' · 重复日程' if item['recurring'] else ''}"
-                for item in data['items']), mode='offline', tool_calls=trace)
-    query = data['query']
-    reply = f"日历查询范围：{query['start']} 至 {query['end_exclusive']}（不含终点），共 {data['total']} 项。\n"
-    for item in data['items']:
-        when = f"{item['start_date']} 全天，结束日期 {item['end_date_exclusive']}（不含）" if item['all_day'] else item['starts_at_local'] + (f" 至 {item['ends_at_local']}" if item['ends_at_local'] else '')
-        reply += f"- {when} · {item['title']} · {item['location'] or '地点未填写'}\n"
-    if not data['total']:
-        reply += '该查询窗口内没有安排；可以指定其他日期范围继续查询。'
-    if data['has_more']:
-        reply += '还有更多结果，当前仅显示本页。'
-    return dict(reply=reply, mode='offline', tool_calls=trace)

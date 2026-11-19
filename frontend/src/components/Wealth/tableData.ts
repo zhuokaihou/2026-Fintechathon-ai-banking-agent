@@ -1,4 +1,4 @@
-import type { Assets, DailyMetric, OrderTableData, PositionRow, PositionTableData } from '../../services/wealth';
+import type {Assets, PositionRow, PositionTableData} from '../../services/wealth';
 
 /** Integer ten-thousandths; summing lots never uses binary floating point. */
 export function scaledUnits(value: string): bigint {
@@ -9,13 +9,6 @@ export function scaledUnits(value: string): bigint {
 const unitsText=(value:bigint)=>`${value/10000n}.${String(value%10000n).padStart(4,'0')}`;
 export function scopeKey(assets:Assets,userId:string):string {
   return JSON.stringify([userId,assets.asset_summary?.asset_scope_id??assets.context_id??'legacy-v1',assets.asset_summary?.account_ids??assets.cash.map(a=>a.account_id).sort()]);
-}
-export function orderTableData(assets:Assets,scope:string):OrderTableData {
-  return {object_type:'orders',scope_key:scope,rows:assets.orders.map(order=>{
-    const at=order.version_id.lastIndexOf(':');
-    return {...order,object_type:'orders' as const,product_id:order.product_id??order.version_id.slice(0,at),
-      product_version:order.product_version??Number(order.version_id.slice(at+1)),product_name:order.product_name??order.version_id};
-  }).sort((a,b)=>(b.accepted_at??'').localeCompare(a.accepted_at??'')||a.operation_id.localeCompare(b.operation_id))};
 }
 const sumKnown=(values:(number|null)[])=>values.some(v=>v==null)?null:values.reduce<number>((sum,v)=>sum+v!,0);
 export function positionTableData(assets:Assets,scope:string):PositionTableData {
@@ -50,8 +43,4 @@ export function pageRows<T>(rows:T[],page:number,pageSize:number):{rows:T[];page
 }
 export function togglePage(selected:string[],pageIds:string[],checked:boolean):string[] {
   return checked?Array.from(new Set([...selected,...pageIds])):selected.filter(id=>!pageIds.includes(id));
-}
-export function metricText(metric:DailyMetric|null|undefined):string {
-  if(!metric)return '缺少行情资料';
-  return metric.status==='ok'&&metric.value_percent!=null?`${metric.label} ${metric.value_percent}%`:(metric.reason??'暂无适用指标');
 }

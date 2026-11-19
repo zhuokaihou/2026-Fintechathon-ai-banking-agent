@@ -15,7 +15,8 @@ from tests.integration.test_wealth_bank import store
 from backend.app.database.connection import get_db
 from backend.app.middleware.auth import create_access_token
 from backend.app.routers.nova import router
-from backend.app.services.ai import nova, wealth_agent, wealth_model
+from backend.app.services.ai import nova, wealth_agent
+from backend.app.schemas import wealth_agent as wealth_schemas
 from backend.app.services.ai.llm import LLMService
 from backend.app.services.ai.nova_tools import ToolContext
 from backend.app.schemas.nova import PageContext
@@ -23,6 +24,7 @@ from backend.app.models import AccountORM
 from backend.app.models.wealth import WealthOrderORM, WealthCashHoldORM, WealthConversationORM
 from backend.app.models.wealth_research import WealthKnowledgeORM
 from backend.app.services.bank import nova_conversations, wealth_knowledge
+from tests.support.wealth_bank import patch_wealth_bank
 
 
 @pytest.mark.asyncio
@@ -87,18 +89,18 @@ async def test_visible_final_and_persisted_history_share_grounded_text(db, monke
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('intent,message', [
-    (wealth_agent.WealthIntent(kind='planning', cash_field='invest', cash_yuan='99999'), '帮我规划，金额还没想好'),
-    (wealth_agent.WealthIntent(kind='purchase', amounts_yuan=['100']), '查看基金000100资料'),
-    (wealth_agent.WealthIntent(kind='redeem', redemption_value='100', redemption_input='units'), '查看我的持仓'),
+    (wealth_schemas.WealthIntent(kind='planning', cash_field='invest', cash_yuan='99999'), '帮我规划，金额还没想好'),
+    (wealth_schemas.WealthIntent(kind='purchase', amounts_yuan=['100']), '查看基金000100资料'),
+    (wealth_schemas.WealthIntent(kind='redeem', redemption_value='100', redemption_input='units'), '查看我的持仓'),
 ])
 async def test_wealth_invented_quantities_leave_no_draft_order_or_hold(store, monkeypatch, intent, message):
     monkeypatch.setattr(wealth_agent.llm, 'generate_structured', AsyncMock(return_value=SimpleNamespace(
-        data=wealth_agent.IntentBatch(intents=[intent]))))
+        data=wealth_schemas.IntentBatch(intents=[intent]))))
     bank = AsyncMock(side_effect=AssertionError('must reject before reading or writing bank'))
-    monkeypatch.setattr(wealth_agent, 'HttpWealthBankApi', bank)
+    patch_wealth_bank(monkeypatch, bank)
     async with store() as session:
         await conversation(session)
-        result = await wealth_agent.manage(wealth_agent.EmptyArguments(), replace(context(session), original_message=message))
+        result = await wealth_agent.manage(wealth_schemas.EmptyArguments(), replace(context(session), original_message=message))
         assert result['error'] == 'PARAMETER_NOT_GROUNDED' and not result['wealth_cards']
         for table in (WealthOrderORM, WealthCashHoldORM, WealthConversationORM):
             assert await session.scalar(select(func.count()).select_from(table)) == 0
@@ -147,22 +149,3 @@ async def test_wrong_dataset_expired_future_and_tampered_documents_do_not_become
     assert [row['document_id'] for row in rows] == ['valid']
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize('answer', ['甲基金的费用为2%。', '保证本金', '资料未提供的结论'])
-async def test_real_citation_and_real_numbers_cannot_support_fabricated_conclusion(monkeypatch, answer):
-    monkeypatch.setattr(wealth_model.llm, 'generate_structured', AsyncMock(return_value=SimpleNamespace(
-        data=wealth_model.Explanation(answer=answer, citation_ids=['D1']), evidence={})))
-    text, citations, _ = await wealth_model.explain('甲基金的费用与风险？', [
-        {'document_id': 'D1', 'title': '产品说明', 'excerpt': '甲基金费用1%，乙基金费用2%。两者均不保证本金。'}])
-    assert '甲基金费用1%' in text and '乙基金费用2%' in text and '不保证本金' in text
-    assert '甲基金的费用为2%' not in text and len(citations) == 1
-
-
-@pytest.mark.asyncio
-async def test_fabricated_citation_and_no_sources_abstain_without_extra_model_call(monkeypatch):
-    model = AsyncMock(return_value=SimpleNamespace(data=wealth_model.Explanation(answer='任意结论', citation_ids=['missing']), evidence={}))
-    monkeypatch.setattr(wealth_model.llm, 'generate_structured', model)
-    no_source = await wealth_model.explain('问题', [])
-    assert not no_source[1] and model.await_count == 0
-    invented = await wealth_model.explain('问题', [{'document_id': 'D1', 'title': '资料', 'excerpt': '现有资料'}])
-    assert not invented[1] and '资料不足' in invented[0] and model.await_count == 1

@@ -84,12 +84,6 @@ def get_sms_provider() -> SmsProvider:
     return _provider
 
 
-def set_sms_provider(provider: SmsProvider | None) -> None:
-    """替换短信通道（测试或接入真实通道时使用）。"""
-    global _provider
-    _provider = provider
-
-
 def sms_enabled() -> bool:
     """``MFA_SMS_ENABLED=false`` 时只保留验证器 TOTP 一种第二因素。"""
     return os.getenv("MFA_SMS_ENABLED", "true").strip().lower() == "true"

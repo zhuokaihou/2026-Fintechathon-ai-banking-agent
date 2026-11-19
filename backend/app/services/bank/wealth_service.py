@@ -20,9 +20,7 @@ from ...integrations.wealth_authorization import (
 from ...models.account import AccountORM
 from ...models.user import UserORM
 from ...models.transaction import TransactionORM
-from ...models.wealth import (WealthCashHoldORM, WealthClockORM, WealthLotORM,
-    WealthNavORM, WealthOrderORM, WealthProductORM, WealthProductVersionORM,
-    WealthSettlementORM, WealthUnitHoldORM, WealthVerificationORM)
+from ...models.wealth import WealthClockORM, WealthLotORM, WealthNavORM, WealthOrderORM, WealthProductORM, WealthProductVersionORM, WealthSettlementORM, WealthUnitHoldORM, WealthVerificationORM
 from ...schemas.wealth import InvestmentCommand
 from ...domain.time import utc_now, as_utc, utc_iso
 from .available_funds import available_cash, held_cash
@@ -78,11 +76,11 @@ async def verify_authorizations(db: AsyncSession, user_id: str, authorization_id
     if not 1 <= len(authorization_ids) <= MAX_EXECUTION_ITEMS or len(set(authorization_ids)) != len(authorization_ids):
         raise BankError("验证项不能重复或遗漏", "INVALID_PLAN", 422)
     await policy.lock_profile(db, user_id)
-    from ..orchestration.wealth_nova_guard import require_no_pending_backtrack
+    from ..orchestration.wealth.trading import require_no_pending_backtrack
     await require_no_pending_backtrack(db,user_id,plan_id)
     rows = [await policy.owned_authorization(db, user_id, aid) for aid in authorization_ids]
     if plan_id:
-        from ..orchestration.wealth_plan import confirmation_commands
+        from ..orchestration.wealth.planning import confirmation_commands
         commands = await confirmation_commands(db, user_id, plan_id, version)
         if {r.operation_id for r in rows} != {c.operation_id for c in commands}:
             raise WealthPolicyError("必须验证整份当前方案", "STALE_PLAN")
@@ -101,7 +99,7 @@ async def verify_authorizations(db: AsyncSession, user_id: str, authorization_id
     simulated = method == "sms" and get_sms_provider().name == "mock"
     now = datetime.now(timezone.utc)
     for row in rows:
-        from ..orchestration.wealth_task import require_write_control
+        from ..orchestration.wealth.tasks import require_write_control
         row.status, row.verified_at = "VALID", now
         await require_write_control(db, user_id, InvestmentCommand.model_validate(row.command), row)
         db.add(WealthVerificationORM(authorization_id=row.authorization_id, method=method.upper(),
@@ -114,30 +112,6 @@ async def verify_authorizations(db: AsyncSession, user_id: str, authorization_id
             decision_chain=["personal_confirmation_checked","unified_second_factor_verified","bound_authorization_verified"]))
     await db.commit()
     return {"status": "VALID", "authorization_ids": authorization_ids}
-
-
-@audited("wealth")
-async def advance_clock(db: AsyncSession, business_at: datetime, user_id: str | None = None, context_id: str | None = None) -> dict:
-    """隔离管理员推进业务时间并留痕，不改变安全时钟。"""
-    if business_at.tzinfo is None:
-        raise BankError("业务时间必须带时区", "INVALID_TIME", 422)
-    if not user_id or not context_id:
-        raise BankError('必须指定本人可处置轮次，禁止推进全局普通账户时间', 'EXPLICIT_CONTEXT_REQUIRED', 422)
-    from .wealth_demo import context_owned
-    from ...integrations.wealth_authorization import lock_profile
-    await lock_profile(db, user_id)
-    context = await context_owned(db, user_id, context_id)
-    now = await business_now(db, context.account_id)
-    if now == business_at:
-        return {'business_at':business_at.isoformat(), 'context_id':context_id}
-    if business_at < now:
-        raise BankError("模拟业务时间不能倒退", "INVALID_TIME", 409)
-    context.data = {**context.data, 'business_at':business_at.isoformat()}
-    record_bank_event(db, event_key=context_id+business_at.isoformat(), subject_user_id=user_id,
-        action="investment_clock", result="success", facts={"business_at": business_at.isoformat(), 'context_id':context_id},
-        decision_chain=["isolated_database_admin", "monotonic_business_clock", "security_clock_unchanged"])
-    await db.commit()
-    return {"business_at": business_at.isoformat(), 'context_id':context_id}
 
 
 async def lock_accounts(db: AsyncSession, account_ids: list[str]) -> None:
@@ -579,39 +553,6 @@ async def cancellation_eligibility(db: AsyncSession, user_id: str, operation_id:
 
 
 @audited("wealth")
-async def cancel(db: AsyncSession, user_id: str, operation_id: str) -> dict:
-    """仅计价前可撤单；账户锁排除并发结算，重复撤单返回事实。"""
-    from ...integrations.wealth_authorization import lock_profile
-    from ...models.wealth import WealthTaskORM
-    await lock_profile(db, user_id)
-    initial = await owned_order(db, user_id, operation_id)
-    current_facts = await assets(db, user_id)
-    if not any(row['operation_id']==operation_id for row in current_facts['orders']):
-        raise BankError('订单不属于当前资产范围','ACCOUNT_CONTEXT_MISMATCH',409)
-    controlled = await db.scalars(select(WealthTaskORM).where(WealthTaskORM.user_id==user_id,
-        WealthTaskORM.account_id==initial.account_id,or_(WealthTaskORM.control_mode!='AGENT',WealthTaskORM.status=='PAUSED'),
-        WealthTaskORM.status.not_in({'COMPLETED','PARTIAL_COMPLETED','CANCELLED','FAILED'})))
-    if any(not task.data.get('workspace_detached') for task in controlled):
-        raise BankError('人工接管期间禁止通过旧入口撤单', 'TASK_WRITE_BLOCKED', 409)
-    await lock_accounts(db, [initial.account_id])
-    row = await owned_order(db, user_id, operation_id)
-    if row.status == "CANCELLED":
-        return order_view(row)
-    eligibility = await cancellation_eligibility(db, user_id, operation_id)
-    if eligibility["eligibility"] != "ALLOWED":
-        raise BankError(eligibility["reason"], "CANCELLATION_RULES_UNKNOWN" if eligibility["eligibility"] == "UNKNOWN" else "CANCELLATION_NOT_ALLOWED", 409)
-    await db.execute(update(WealthCashHoldORM).where(WealthCashHoldORM.operation_id == operation_id,
-        WealthCashHoldORM.status == "HELD").values(status="RELEASED"))
-    await db.execute(update(WealthUnitHoldORM).where(WealthUnitHoldORM.operation_id == operation_id,
-        WealthUnitHoldORM.status == "HELD").values(status="RELEASED"))
-    row.status = "CANCELLED"
-    record_bank_event(db, event_key=operation_id, subject_user_id=user_id, action="investment_cancel",
-        result="cancelled", facts={"operation_id": operation_id}, decision_chain=["owner_checked", "window_checked", "holds_released"])
-    await db.commit()
-    return order_view(row)
-
-
-@audited("wealth")
 async def settle(db: AsyncSession, operation_id: str) -> dict:
     """Compatibility endpoint: retire legacy waiting facts, never enqueue pricing."""
     from .wealth_retire_pending import retire
@@ -706,7 +647,6 @@ async def assets(db: AsyncSession, user_id: str, account_id: str | None = None) 
         from .wealth_asset_summary import build
         facts['asset_summary'] = build(user_id, facts)
     return facts
-
 
 
 async def external_evidence(db, user_id, account_id, event_reference):

@@ -176,7 +176,7 @@ async def test_nova_creates_scheduled_task_directly_or_opens_prefilled_form(db):
     from dataclasses import replace
     from backend.app.models import AccountORM
     from backend.app.schemas.nova import PageContext
-    from backend.app.services.ai import nova
+    from backend.app.services.ai import nova, nova_runtime
     from backend.app.services.ai.nova_tools import ToolContext
     from backend.app.services.ai.nova_session_view import get_session
     from backend.app.services.bank import nova_conversations
@@ -213,4 +213,4 @@ async def test_nova_creates_scheduled_task_directly_or_opens_prefilled_form(db):
     assert [bool(card["task"]) for card in cards] == [False, False, False, True]
     assert cards[0]["prefill"] == {"description": "提醒我交房租"}
     assert cards[2]["prefill"]["lock_account_id"] == "A1"
-    assert "定时任务业务 Skill" in nova.SYSTEM_PROMPT
+    assert "scheduled" in {skill for skill, *_ in nova_runtime.SKILL_CONTEXTS}

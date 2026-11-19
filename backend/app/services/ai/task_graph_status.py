@@ -6,62 +6,22 @@ domain-based link logic below so their saved history can still be displayed.
 import hashlib
 import json
 
-from . import task_graph
+from . import task_adapters, task_graph
 from .nova_tools import ToolContext
 
-WAITING, DONE, CANCELLED, FAILED = "waiting_user", "done", "cancelled", "failed"
-CARD_DOMAINS = {"execute": "transfer", "collection": "collection", "payment_request": "collection",
-                "card": "cards", "subscription": "subscriptions", "calendar": "calendar",
-                "shop": "shops", "wealth": "wealth", "scheduled": "scheduled_tasks", "bill": "bills"}
+WAITING, DONE, CANCELLED, FAILED = task_adapters.WAITING, task_adapters.DONE, task_adapters.CANCELLED, task_adapters.FAILED
+# 定时任务和账单卡片的状态由下方 _scheduled_states / _bill_states 直接给出，不经过任务卡适配器。
+CARD_DOMAINS = {**{adapter.type: adapter.domain for adapter in task_adapters.ADAPTERS},
+                "scheduled": "scheduled_tasks", "bill": "bills"}
 CARD_KINDS = {"prepare", "await_user"}
-
-
-def _record_state(record: dict) -> str:
-    kind, status, completed = record["type"], record["status"], record["completed"]
-    if kind == "execute":
-        if status == "CANCELLED":
-            return CANCELLED
-        if status == "FAILED":
-            return FAILED
-        return DONE if completed else WAITING
-    if kind == "collection":
-        return CANCELLED if status == "CANCELLED" else WAITING if status == "DRAFT" else DONE
-    if kind == "card":
-        if status == "COMPLETED":
-            return DONE
-        if status == "FAILED":
-            return FAILED
-        return CANCELLED if completed else WAITING
-    if kind == "subscription":
-        return DONE if status == "CANCELLED" else CANCELLED if completed else WAITING
-    if kind == "calendar":
-        return DONE if status == "COMPLETED" else CANCELLED if completed else WAITING
-    if kind == "shop":
-        if status in {"COMPLETED", "PARTIALLY_REFUNDED"}:
-            return DONE
-        return CANCELLED if completed else WAITING
-    return DONE if completed else WAITING
+_record_state = task_adapters.record_state
 
 
 async def card_states(context: ToolContext) -> dict[str, dict]:
     """Every task card of the conversation, in creation order within its type."""
-    from . import nova_runtime as runtime
-    from .transfer_manager import ManagerError
-    from .nova_session_view import get_session
     states: dict[str, dict] = {}
-    try:
-        transfers = (await get_session(context.db, context.user_id, context.session_id))["transfer_tasks"]
-    except ManagerError as error:
-        if error.code != "SESSION_NOT_FOUND":
-            raise
-        transfers = []
-    for record in runtime._transfer_records(transfers):
+    for record in await task_adapters.collect_records(context):
         states[record["id"]] = _card_state(record)
-    for records in (runtime._collection_records, runtime._card_records, runtime._subscription_records,
-                    runtime._calendar_records, runtime._shop_records, runtime._payment_request_records,
-                    runtime._wealth_records):
-        for record in await records(context):
-            states[record["id"]] = _card_state(record)
     states.update(await _scheduled_states(context))
     states.update(await _bill_states(context))
     return states
@@ -119,31 +79,6 @@ def _ancestors(nodes: list[dict], node_id: str) -> set[str]:
             seen.add(current)
             stack.extend(by_id[current]["depends_on"])
     return seen
-
-
-def link(graph: dict, before: set[str], after: dict[str, dict]) -> dict:
-    """Attach the cards created in this turn to the nodes whose domain produced them."""
-    created: dict[str, list[str]] = {}
-    for card_id, card in after.items():
-        if card_id not in before and card["type"] in CARD_DOMAINS:
-            created.setdefault(CARD_DOMAINS[card["type"]], []).append(card_id)
-    nodes = [{**node, "task_ids": list(node.get("task_ids", []))} for node in graph["nodes"]]
-    for domain, card_ids in created.items():
-        owners = ([n for n in nodes if n["kind"] == "prepare" and domain in n["domains"]]
-                  or [n for n in nodes if n["kind"] == "await_user" and domain in n["domains"]])
-        if len(owners) == len(card_ids):
-            for owner, card_id in zip(owners, card_ids):
-                owner["task_ids"].append(card_id)
-        else:
-            for owner in owners:
-                owner["task_ids"].extend(card_ids)
-    by_id = {node["id"]: node for node in nodes}
-    for node in nodes:
-        if node["kind"] == "await_user" and not node["task_ids"]:
-            # Confirming is the user's step on the card an earlier node prepared.
-            node["task_ids"] = list(dict.fromkeys(card for ancestor in sorted(_ancestors(nodes, node["id"]))
-                                                  for card in by_id[ancestor]["task_ids"]))
-    return {**graph, "nodes": nodes}
 
 
 def derive(graph: dict, states: dict[str, dict]) -> dict:

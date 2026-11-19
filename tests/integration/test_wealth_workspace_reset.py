@@ -3,8 +3,8 @@ import pytest
 from sqlalchemy import select
 from tests.integration.test_wealth_bank import store, command, assess, authorize
 from backend.app.models.wealth import WealthTaskNodeORM, WealthAuthorizationORM
-from backend.app.services.orchestration import wealth_task as tasks
-from backend.app.services.orchestration.wealth_task_worker import tick
+from backend.app.services.orchestration.wealth import tasks
+from backend.app.services.orchestration.wealth.lifecycle import tick
 from backend.app.services.bank import wealth_service as bank
 from backend.app.integrations.wealth_authorization import WealthPolicyError
 

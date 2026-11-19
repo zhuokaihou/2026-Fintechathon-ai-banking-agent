@@ -112,9 +112,3 @@ async def for_request(db, user_id: str, session_id: str, request_id: str | None)
     return payload if task_graph.is_space(payload) else None
 
 
-async def latest(db, user_id: str, session_id: str | None) -> dict | None:
-    if not session_id:
-        return None
-    row = await db.scalar(select(Snapshot).where(Snapshot.user_id == user_id, Snapshot.session_id == session_id)
-                          .order_by(Snapshot.created_at.desc(), Snapshot.snapshot_id.desc()).limit(1))
-    return _decode(row) if row else None

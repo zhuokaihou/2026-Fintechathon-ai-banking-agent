@@ -17,19 +17,6 @@ for domain, tables in {
 }.items():
     TABLE_DOMAINS.update({name: domain for name in tables.split()})
 
-EXCLUDED_TABLES = {
-    "audit_events": "audit sink", "audit_event_objects": "audit sink", "audit_logs": "legacy fact adapter",
-    "user_phone_registry": "private phone index; users changes are audited",
-    "nova_conversation_messages": "encrypted text; conversation lifecycle and AI stages audited",
-    "nova_task_message_receipts": "idempotency cache", "transfer_chat_receipts": "idempotency cache",
-    "wealth_chat_requests": "idempotency cache", "risk_subject_locks": "lock only",
-    "bill_foundation_locks": "lock only",
-    **{name: "shared reference/catalog cache; maintenance operation has a service span" for name in """
-        wealth_datasets wealth_fund_cache wealth_fund_directory wealth_knowledge wealth_macro
-        wealth_navs wealth_product_versions wealth_products wealth_research_products
-        wealth_schema_versions wealth_sync_jobs
-    """.split()},
-}
 
 ROUTE_DOMAINS = {
     "accounts": "accounts", "transactions": "accounts", "auth": "identity",
