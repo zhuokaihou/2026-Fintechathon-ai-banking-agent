@@ -23,7 +23,6 @@ import NovaBillCard from './NovaBillCard';
 import {getNovaBillResults,getNovaTaskGraphs,type NovaBillResult,type BillResultTarget,type NovaTaskGraph as TaskGraph} from '../services/nova';
 import NovaTaskGraph from './NovaTaskGraph';
 import { getNovaBillActions, type NovaBillAction, type NovaPromptRequest } from '../services/nova';
-import * as bank from '../services/bank';
 import { formatYuanText } from '../utils/money';
 import { streamNova, continueNovaTaskSpace, getNovaTaskSession, listNovaConversations, createNovaConversation, getNovaConversation, NovaConversation, NovaMessage, NovaReply, NovaPageContext, NovaStreamEvent, NovaTransferTask, NovaTaskRequest, NovaTaskSession, NovaCollectionCard as CollectionCard, NovaChatCardTask, NovaChatSubscriptionTask, NovaChatCalendarTask, NovaChatShopTask, NovaChatScheduledTask, NovaPaymentRequestTask } from '../services/nova';
 import {useNovaBillState,useNovaTaskState,useNovaWealthState,useNovaQueueState,useNovaPresentationState,
@@ -35,19 +34,18 @@ const NovaWealthCard=lazy(()=>import('./NovaWealthCard'));
 
 type Entry = NovaMessage & { details?: NovaReply; streaming?: boolean; status?: string };
 const TOOL_LABELS: Record<string, string> = {
-  list_scheduled_tasks: '定时任务查询', manage_scheduled_task: '定时任务',
+  list_scheduled_tasks: '定时任务查询',
   describe_bank_capabilities: '业务能力介绍',
   list_cards: '卡片列表', get_card: '卡片详情', list_subscriptions: '订阅列表与预计月费', get_subscription: '订阅详情',
   get_current_time: '时间查询', get_financial_overview: '账户概览', get_bill_analysis: '账单分析', list_transactions: '流水列表',
   list_contacts: '联系人列表', search_contacts: '联系人搜索',
   get_transaction: '流水详情', list_calendar_events: '日程查询', search_calendar_events: '活动搜索', get_calendar_event: '活动详情',
   list_shop_products: '店铺商品', get_shop_product: '商品详情与报价', list_shop_orders: '本人店铺订单', get_shop_order: '订单付款状态',
-  preview_card_operation: '卡片操作预览', request_subscription_cancellation: '取消订阅任务卡', manage_subscription_task: '订阅操作任务卡', manipulate_calender_event: '日程操作任务卡', prepare_shop_purchase: '店铺下单', list_card_transactions: '用卡记录', project_cashflow: '只读现金流情景', get_subscription_insights: '订阅扣费核对',
-  manage_transfer_task: '转账任务规划', manage_collection_request: '收款草稿', manage_payment_requests: '现有收款申请',
-  assess_wealth_risk:'风险评估',manage_wealth_recommendation_task:'理财申购卡',manage_wealth_planning_task:'理财规划卡',manage_wealth_redemption_task:'持仓赎回卡',open_wealth_returns_card:'理财收益卡',open_wealth_product_view:'产品查看卡',
+  manage_task_card: '任务卡', list_card_transactions: '用卡记录', project_cashflow: '只读现金流情景', get_subscription_insights: '订阅扣费核对',
+  list_payment_requests: '现有收款申请',
   search_wealth_products:'理财产品检索',get_wealth_product:'理财产品资料',compare_wealth_products:'理财产品比较',get_wealth_positions:'理财持仓',get_wealth_returns:'理财收益',get_wealth_assets:'理财资产概览',get_wealth_risk_assessment:'风险评估状态',
   get_bill_catalog: '商户、标签与分类规则', list_bill_anomalies: '账单异常核对',
-  preview_bill_merchant_change: '商户变更预览', prepare_bill_change: '账单修改确认卡',
+  preview_bill_merchant_change: '商户变更预览', 
   get_budget_status: '预算与预警', list_forecast_reviews: '预测复盘', list_recurring_records: '周期收支',
 };
 const VISIBLE_TOOL_NAMES = new Set(Object.keys(TOOL_LABELS).filter(name => name !== 'describe_bank_capabilities'));
@@ -61,10 +59,6 @@ function queryRecord(call: NovaReply['tool_calls'][number]): string {
     return `当前已接入 ${catalog.businesses?.length ?? 0} 类业务`;
   }
   if (call.name === 'get_current_time') return `${result.local_time} · ${result.timezone}`;
-  if (call.name === 'prepare_bill_change') {
-    const card = (result.data as {card?: NovaBillAction})?.card;
-    return `模拟银行 · ${card?.title || '账单修改'} · ${card?.status === 'completed' ? '原卡片已保存' : '请查看确认卡状态，预览不代表已保存'}`;
-  }
   const data = result.data as { totals?: Record<string, unknown>; query?: { date?: string }; total?: number; page?: number; has_more?: boolean; tx_id?: string; counterparty?: string; amount_fen?: number } | undefined;
   if (call.name.includes('shop')) {
     const shop = result.data as { total?: number; order_id?: string; status?: string; requested_quantity?: number; estimated_total_fen?: number; product?: { name?: string; price_fen?: number } } | undefined;
@@ -78,19 +72,12 @@ function queryRecord(call: NovaReply['tool_calls'][number]): string {
     const dateRange = calendar?.query ? `\n范围：${calendar.query.start} 至 ${calendar.query.end_exclusive}（不含终点）` : '';
     return `本人日历 · ${calendar?.title || calendar?.keyword || '日程查询'} · 共 ${calendar?.total ?? 0} 项${dateRange}\n时区：${result.timezone}`;
   }
-  if (call.name === 'preview_card_operation') {
-    const preview = result.data as { action_label?: string; card_number?: string | null; permission_level?: string; changes?: { label: string }[] } | undefined;
-    return `模拟银行 · ${preview?.action_label}${preview?.card_number ? ` · ${preview.card_number}` : ''} · ${preview?.permission_level === 'red' ? '需确认 + 验证码' : '需本人确认'} · 尚未执行\n变更：${(preview?.changes ?? []).map(change => change.label).join('、')}`;
+  if (call.name === 'manage_task_card') {
+    // 统一任务卡工具的回复由服务端按实际写入差异生成。
+    const card = result as { reply?: string; message?: string; error?: string };
+    return `模拟银行 · ${card.reply || card.message || '请核对任务卡'}`;
   }
-  if (call.name === 'manage_transfer_task') {
-    const transfer = result as { transfer_tasks?: NovaTransferTask[] };
-    return `模拟银行 · 已规划 ${transfer.transfer_tasks?.length ?? 0} 笔转账任务 · 尚未执行`;
-  }
-  if (call.name === 'manage_collection_request') {
-    const collection = result as { collection_cards?: CollectionCard[]; reply?: string; message?: string; error?: string };
-    return `模拟银行 · ${collection.reply || collection.message || '请核对收款卡片'}${collection.error ? ' · 未修改草稿' : ''}`;
-  }
-  if (call.name === 'manage_payment_requests') {
+  if (call.name === 'list_payment_requests') {
     const requests = result as { total?: number; matched_count?: number; message?: string };
     return `模拟银行 · ${requests.message || `找到 ${requests.total ?? requests.matched_count ?? 0} 笔收款申请`}`;
   }
@@ -313,7 +300,6 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
   useEffect(()=>{wealthSession.current=activeConversationId;setWealthCards([]);if(!activeConversationId)return;let live=true;void getNovaWealthCards(activeConversationId).then(cards=>{if(live)setWealthCards(cards);}).catch(()=>{if(live)setError('理财任务读取失败，请重新打开对话核对原任务。');});return()=>{live=false;};},[activeConversationId]);
 
   const [taskSession, setTaskSession] = useState<NovaTaskSession | null>(null);
-  const [payerAccounts, setPayerAccounts] = useState<bank.Account[]>([]);
   const request = useRef<AbortController | null>(null);
   const uncertainRetry = useRef<{ content: string; request: NovaTaskRequest; pageContext:NovaPageContext } | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
@@ -322,11 +308,6 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
   const taskAnchors = useRef<Record<string, HTMLDivElement | null>>({});
   const [pinnedTaskIds, setPinnedTaskIds] = useState<string[]>([]);
   useEffect(() => () => { request.current?.abort(); }, []);
-  useEffect(() => {
-    let cancelled = false;
-    bank.accounts(userId).then(accounts => { if (!cancelled) setPayerAccounts(accounts); }).catch(() => { if (!cancelled) setPayerAccounts([]); });
-    return () => { cancelled = true; };
-  }, [userId]);
   useEffect(() => {
     let cancelled = false;
     setLoadingConversation(true);
@@ -689,15 +670,15 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
               onUpdated={updated => setTaskSession(previous => previous ? { ...previous, ...updated } : null)}
               onActivity={onCardActivity} /></NovaTaskSlot>)}
             {paymentRequestGroups.get(index)?.map(task => <NovaTaskSlot key={'payment_request:'+task.entry_id} meta={metaFor('payment_request:'+task.entry_id,'收款申请','transfer')}><NovaPaymentRequestCard key={task.entry_id}
-              task={task} sessionId={taskSession!.session_id} accounts={payerAccounts}
+              task={task} sessionId={taskSession!.session_id}
               disabled={busy || loadingConversation} onUpdated={setTaskSession} onActivity={onCardActivity} /></NovaTaskSlot>)}
             {cardOperationGroups.get(index)?.map(task => <NovaTaskSlot key={'card:'+task.entry_id} meta={metaFor('card:'+task.entry_id,'卡片操作','cards',task.operation?.status==='COMPLETED')}><NovaCardOperationCard key={task.entry_id}
-              task={task} sessionId={taskSession!.session_id} accounts={payerAccounts}
+              task={task} sessionId={taskSession!.session_id}
               disabled={busy || loadingConversation}
               onUpdated={tasks => setTaskSession(previous => previous ? { ...previous, card_operations: tasks } : previous)}
               onActivity={onCardActivity} /></NovaTaskSlot>)}
             {scheduledGroups.get(index)?.map(task => <NovaScheduledTaskCard key={'scheduled:'+task.entry_id}
-              task={task} sessionId={taskSession!.session_id} accounts={payerAccounts} disabled={busy || loadingConversation}
+              task={task} sessionId={taskSession!.session_id} disabled={busy || loadingConversation}
               onUpdated={tasks => setTaskSession(previous => previous ? { ...previous, scheduled_tasks: tasks } : previous)}
               onStart={started => { if (started.dispatch_request_id) {
                 outboundPrompt.current={id:started.dispatch_request_id,text:started.description,context:pageContext,userId};
@@ -705,7 +686,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
               } }}
               onActivity={onCardActivity} />)}
             {shopGroups.get(index)?.map(task => <NovaTaskSlot key={'shop:'+task.entry_id} meta={metaFor('shop:'+task.entry_id,'店铺订单','thirdParty',task.order?.status==='COMPLETED')}><NovaShopCard key={task.entry_id}
-              task={task} sessionId={taskSession!.session_id} accounts={payerAccounts} disabled={busy || loadingConversation}
+              task={task} sessionId={taskSession!.session_id} disabled={busy || loadingConversation}
               onUpdated={tasks => setTaskSession(previous => previous ? { ...previous, shop_tasks: tasks } : previous)}
               onActivity={onCardActivity} /></NovaTaskSlot>)}
             {calendarGroups.get(index)?.map(task => <NovaTaskSlot key={'calendar:'+task.entry_id} meta={metaFor('calendar:'+task.entry_id,'日程','calendar',!!task.event)}><NovaCalendarCard key={task.entry_id}

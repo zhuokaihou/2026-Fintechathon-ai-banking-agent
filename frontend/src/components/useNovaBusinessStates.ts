@@ -35,7 +35,7 @@ export function useNovaBillState({turn,failure,sessionRef}:TurnInput, actions:{
     if (reply.bill_result_cards) actions.mergeResults(reply.bill_result_cards);
     if (reply.task_graphs?.length) actions.mergeGraphs(reply.task_graphs);
     else if (actions.hasGraphs) actions.refreshGraphs();
-    if (reply.tool_calls.some(call => call.name === 'prepare_bill_change')) {
+    if (reply.tool_calls.some(call => call.name === 'manage_task_card' && callDomain(call) === 'bill')) {
       void getNovaBillActions(sessionId).then(items => {
         if (sessionRef.current === sessionId) actions.setActions(items);
       }).catch(() => actions.setError('账单确认卡读取失败，请重新打开对话核对。'));
@@ -73,9 +73,7 @@ export function useNovaTaskState({turn,failure,sessionRef}:TurnInput, actions:{
       }));
     }
     if (reply.execution_queue?.steps.some(step => step.review_operation_id) ||
-      reply.tool_calls.some(call => ['preview_card_operation', 'request_subscription_cancellation',
-      'manage_subscription_task', 'manipulate_calender_event', 'prepare_shop_purchase',
-      'manage_payment_requests', 'manage_scheduled_task'].includes(call.name) && !call.result.error)) {
+      reply.tool_calls.some(call => call.name === 'manage_task_card' && !call.result.error)) {
       void getNovaTaskSession(sessionId).then(fresh => {
         if (sessionRef.current === sessionId) actions.setSession(fresh);
       }).catch(() => actions.setError('任务卡读取失败，请重新打开对话。'));
@@ -107,13 +105,13 @@ export function useNovaQueueState({turn,sessionRef}:TurnInput,
   }, [turn]);
 }
 
-const DOMAIN_KEYS:Record<string,string> = {
-  manage_transfer_task:'transfer',manage_collection_request:'collection',
-  assess_wealth_risk:'wealth',manage_wealth_recommendation_task:'wealth',manage_wealth_planning_task:'wealth',
-  manage_wealth_redemption_task:'wealth',open_wealth_returns_card:'wealth',open_wealth_product_view:'wealth',
-  preview_card_operation:'card',manage_subscription_task:'subscription',
-  manipulate_calender_event:'calendar',prepare_shop_purchase:'shop',prepare_bill_change:'bill',
-  manage_payment_requests:'payment_request',
+type ToolCall = NovaCompletedTurn['reply']['tool_calls'][number];
+/** 统一任务卡工具按返回卡片的 card_type 归入卡片展示所属的业务。 */
+const callDomain = (call: ToolCall): string | undefined => {
+  if (call.name !== 'manage_task_card') return undefined;
+  const type = (call.result.card as { card_type?: string } | null | undefined)?.card_type;
+  if (type === 'card_operation') return 'card';
+  return type?.startsWith('wealth_') ? 'wealth' : type;
 };
 
 export function useNovaPresentationState({turn,sessionRef}:TurnInput,
@@ -121,10 +119,10 @@ export function useNovaPresentationState({turn,sessionRef}:TurnInput,
   useEffect(() => {
     if (!turn || sessionRef.current !== turn.sessionId) return;
     const {reply,sessionId,requestId} = turn;
-    if (!reply.tool_calls.some(call => DOMAIN_KEYS[call.name] && !call.result.error)) return;
+    if (!reply.tool_calls.some(call => callDomain(call) && !call.result.error)) return;
     void apiClient.get<(TaskMeta&{type:string;request_id?:string})[]>(`/nova/presentation/${sessionId}`).then(({data}) => {
       if (sessionRef.current !== sessionId) return;
-      const changed=data.filter(item=>!item.finished&&!item.released&&reply.tool_calls.some(call=>!call.result.error&&DOMAIN_KEYS[call.name]===item.type));
+      const changed=data.filter(item=>!item.finished&&!item.released&&reply.tool_calls.some(call=>!call.result.error&&callDomain(call)===item.type));
       setPlacements(old=>({...old,...Object.fromEntries(changed.map(item=>[item.key,requestId]))}));
       for (const item of changed) void apiClient.post(`/nova/presentation/${sessionId}/position`,{key:item.key,request_id:requestId,existing:true}).catch(()=>{});
     });

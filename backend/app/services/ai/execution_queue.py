@@ -151,12 +151,12 @@ def bind(step, result):
             refs.append({'type':'transfer','id':task['chat_task_id']})
     for tool in result.get('tool_calls',[]):
         value=tool.get('result',{})
-        if tool['name']=='preview_card_operation' and not value.get('error'):
-            key=value.get('data',{}).get('operation_id')
-            if key:refs.append({'type':'card','id':key})
-        if tool['name']=='prepare_bill_change' and not value.get('error'):
-            key=value.get('data',{}).get('card',{}).get('action_id')
-            if key:refs.append({'type':'bill','id':key})
+        from .task_cards import card_operation_preview
+        key=card_operation_preview(tool)
+        if key:refs.append({'type':'card','id':key})
+        card=value.get('card') or {}
+        if tool['name']=='manage_task_card' and not value.get('error') and card.get('card_type')=='bill':
+            refs.append({'type':'bill','id':card['card_id']})
     step['refs']=list({(r['type'],r['id']):r for r in refs}.values())
     failed=any(t.get('result',{}).get('error') for t in result.get('tool_calls',[]))
     if failed or result.get('execution_blocked') or result.get('grounding',{}).get('status')=='blocked':
@@ -166,7 +166,7 @@ def bind(step, result):
     # Absence of a card is never proof that a mutation completed.
     if step['completion']!='result' or not result.get('tool_calls'):
         return 'blocked'
-    if any(t['name'] in {'manage_task_card','preview_card_operation'} for t in result['tool_calls']):
+    if any(t['name']=='manage_task_card' for t in result['tool_calls']):
         return 'blocked'
     return 'completed'
 

@@ -20,7 +20,7 @@ async def cards(session_id:str, user=Depends(get_current_user), db:AsyncSession=
 async def decide(session_id:str, action_id:str, body:BillCardDecision,
                  user=Depends(get_current_user), db:AsyncSession=Depends(get_db)):
     async with guarded(db, write=True):
-        return await nova_bills.decide(db, user['user_id'], session_id, action_id, body.decision)
+        return await nova_bills.decide(db, user['user_id'], session_id, action_id, body.decision, body.card_version)
 
 
 @router.get('/{session_id}/bill-results')

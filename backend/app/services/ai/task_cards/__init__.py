@@ -12,9 +12,18 @@ from dataclasses import dataclass
 from types import ModuleType
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model, model_validator
 
+from . import bill as bill_card
+from . import calendar as calendar_card
+from . import card_operation as card_operation_card
+from . import collection as collection_card
+from . import payment_request as payment_request_card
+from . import scheduled as scheduled_card
+from . import shop as shop_card
+from . import subscription as subscription_card
 from . import transfer as transfer_card
+from . import wealth as wealth_card
 from .base import CardContext, TaskCardError
 
 
@@ -24,20 +33,93 @@ class CardType:
     label: str
     handler: ModuleType
     changes: type[BaseModel]
+    guide: str  # 写入工具说明：该类卡片的用途与字段要点
 
 
 CARD_TYPES: dict[str, CardType] = {
-    "transfer": CardType("transfer", "转账", transfer_card, transfer_card.TransferChanges),
+    "transfer": CardType("transfer", "转账", transfer_card, transfer_card.TransferChanges, (
+        "本人从自己账户向他人立即或定时人民币转账（别人向本人付款的收款申请不属于它）。"
+        "新建时收款人、号码、金额、付款账户、备注都可留空；定时转账填 execution_mode=scheduled 和带时区的 scheduled_at，"
+        "没给具体时间就只填 execution_mode。amount_fen 是整数分，按余额比例时用 options.payer_accounts 的 available_fen 计算。"
+        "换付款账户时从 options.payer_accounts 中按用户所指（尾号、类型、另一张）选一个，把 option_id 填入 payer_account_id。"
+        "用户消息中的手机号/银行卡号对模型隐藏，用 recipient_phone_ref/recipient_card_ref 指定本轮原文中第几处号码。"
+        "options.candidates 有候选时向用户列出并询问；用户明确选择后用 select 填 option_id，单独提交。")),
+    "collection": CardType("collection", "收款", collection_card, collection_card.CollectionChanges, (
+        "本人向别人请求付款（钱进入本人收款账户）。一张卡可有多个付款人但只有一个金额，付款人各自金额不同时分成多张卡。"
+        "付款人用 payers 按姓名指定（change=set/add/remove；scope=all_saved_contacts 表示全部已保存联系人，范围词不能填成人名），"
+        "或用 select/deselect 勾选、取消勾选卡片 options.payers 中的联系人；未保存的姓名会列为待补全联系人。"
+        "amount_fen 是整数分，split_equally=true 表示总额 AA 均分、false 表示每人各付；用户要求平摊总额时必须显式填 true，没提方式时不填。"
+        "收款账户从 options.receive_accounts 选。去掉或改变某项设置用 update，不再需要整张收款单才用 cancel。"
+        "发出收款申请须本人在卡片上点击。")),
+    "calendar": CardType("calendar", "日程", calendar_card, calendar_card.CalendarChanges, (
+        "添加、修改或删除本人日程。新建时 action 必填：add 时把已知的事件名称、日期、时间、地点、备注填入 set，缺项留空由本人补；"
+        "modify/delete 时用 targets 写筛选条件（名称、日期或范围、时间或范围、事件 ID），所有匹配项列在卡片 options.targets 上一起处理，"
+        "modify 还要在 set 中填要改成的新值。已有卡片只能 update 日程字段，不能改 action 或 targets。"
+        "日期按当前时间换算为 YYYY-MM-DD，时间为 HH:MM。真正写入日历须本人在卡片上确认。")),
+    "shop": CardType("shop", "店铺订单", shop_card, shop_card.ShopChanges, (
+        "在模拟鲜花店（flower）或蛋糕店（cake）下单。商品从卡片 options.products 中选，把 option_id 填入 product_id；"
+        "未说出的店铺、商品或数量不填、不猜。用户明确要购买且店铺、商品、数量齐全时 submit=true 提交订单——"
+        "这只让店铺向银行发起付款申请，不扣款。用户指定付款卡时把 options.payment_accounts 的 option_id 填入 payment_account_id"
+        "（下单后也可改）。付款须本人在卡片上确认并验证，NOVA 不能代为付款。")),
+    "scheduled": CardType("scheduled", "定时任务", scheduled_card, scheduled_card.ScheduledChanges, (
+        "让 NOVA 到某个时间再办理一件事的自定义定时任务（到时自动转账用 transfer 的定时模式，只在日历记安排用 calendar）。"
+        "按语义填写任务内容、执行日期和时间（按当前时间换算），用户要求锁定资金时填 lock_amount_fen（整数分）和 "
+        "options.lock_accounts 中的账户 option_id。信息齐全且用户要建任务时 submit=true，锁定金额会立刻从活期锁定，"
+        "余额不足时不创建、原因写在卡片 notice 上。要处理已有任务时 create 并填 task_id 在聊天中打开它的卡片；"
+        "开始执行、完成、取消须本人在卡片上点击。")),
+    "subscription": CardType("subscription", "取消订阅", subscription_card, subscription_card.SubscriptionChanges, (
+        "本人要取消某项订阅时打开的卡片，打开和修改都不会取消订阅。按名称时把与订阅列表一致的 merchant_name 填入 set，"
+        "或把 options.subscriptions / 订阅列表中的 subscription_id 填入；同名多项时卡片只列出这些供本人选择，"
+        "用户之后说明是哪一项再 update 填 subscription_id。用户没说是哪一项时不填，卡片列出全部生效订阅。"
+        "关闭任务卡用 cancel，不会取消订阅；取消订阅只能由本人在卡片上查看银行返回的详情后确认。")),
+    "payment_request": CardType("payment_request", "现有收款申请", payment_request_card, payment_request_card.PaymentRequestChanges, (
+        "处理已经存在的收款申请（新建向别人收款用 collection）。新建时 action 必填：cancel 取消本人发出的待处理申请，"
+        "respond 支付或拒绝别人向本人发起的申请；filters 按对方姓名、整数分金额、带时区的创建时间范围或已查到的申请 ID 筛选，"
+        "都不填时列出该方向全部可处理申请（相对日期先查当前时间）。卡上 options.requests 列出申请及勾选状态，"
+        "用 select/deselect 勾选或取消勾选；respond 卡的付款账户从 options.payer_accounts 选，填入 set.payer_account_id。"
+        "取消、支付、拒绝都须本人在卡片上点击；关闭卡片用 cancel，不会改变申请。")),
+    "card_operation": CardType("card_operation", "银行卡操作", card_operation_card, card_operation_card.CardOperationChanges, (
+        "一张卡片任务办理一张银行卡的一项操作：申请虚拟卡、锁卡、解锁、挂失、补卡、注销虚拟卡、调整单笔/单日交易限额、"
+        "调整信用额度、修改交易渠道。目标卡片从 options.cards 选（先 list_cards 查看本人卡片也可），填内部 option_id，"
+        "勿填卡号或尾号；操作须是该卡 available_actions 中的一项；申请虚拟卡从 options.accounts 选关联借记账户。"
+        "未说明的限额、额度、渠道沿用卡片当前设置（current_card），只填用户要改的项，金额单位元。"
+        "用户明确要办理且信息齐全时 submit=true，让银行生成确认信息（不执行）；银行要求调整时原因写在卡片 notice。"
+        "确认和验证码只能本人在卡片上完成；关闭任务卡用 cancel，会撤销未确认的确认信息，不改变银行卡设置。")),
+    "bill": CardType("bill", "账单修改", bill_card, bill_card.BillChanges, (
+        "用户明确要求修改账单整理或预测设置时生成15分钟有效的确认卡，尚不保存：标签完整替换、分类及商户规则、月度预算、"
+        "异常核对、周期计划与预测开关、商户别名/归并/拆分/撤销、保存基准预测、刷新历史关联。不转账、不退款、不取消扣费。"
+        "先查询取得真实对象、版本和异常指纹；归并/拆分先预览并原样传 digest；金额单位分；不明确则追问，不猜对象。"
+        "修改内容放在 change；对未确认的卡用 update 整体替换 change（卡片版本加一、有效期重新计算），不再需要用 cancel。"
+        "确认卡只能由本人点击确认保存，聊天中的“确认”不执行。")),
+    "wealth_purchase": CardType("wealth_purchase", "理财推荐与申购", wealth_card.purchase, wealth_card.PurchaseChanges, (
+        "用户想理财、要推荐、想买或想投资时 create，按类别 category 或名称 name_query 展示候选供本人在卡上选择；"
+        "没说类别或产品时 create 空白推荐卡。items 记录本人明确指定的产品与各自金额（整数分），产品用 product_id 或卡片 "
+        "options.candidates 的 candidate_index；selection 指明与已选产品的关系。本人明确要求推进时填 advance，回到已完成步骤填 "
+        "back_to_step。只问产品信息时用只读理财工具。确认交易和验证只能本人在卡上完成。")),
+    "wealth_planning": CardType("wealth_planning", "理财规划", wealth_card.planning, wealth_card.PlanningChanges, (
+        "仅在本人明确要求或确认开始整体理财规划时 create；记录本人给出的规划金额 budget_fen 及含义 budget_field、选入的产品，"
+        "推进到配置建议。缺少预算或产品也可 create，由本人在卡上补填。")),
+    "wealth_redemption": CardType("wealth_redemption", "持仓赎回", wealth_card.redemption, wealth_card.RedemptionChanges, (
+        "用户要赎回或减持时使用：指定持仓产品和数量（份额、市值或持仓比例）时直接填写，未指定时打开持仓卡由本人勾选；"
+        "只是查看持仓用 get_wealth_positions。")),
+    "wealth_risk": CardType("wealth_risk", "风险评估", wealth_card.risk, wealth_card.RiskChanges, (
+        "打开或操作本人风险评估卡：create 时 step=open 查询当前等级或 reassess 打开问卷；update 时 step=answer 填入本轮明确回答的题目，"
+        "submit 需九题完整且本人明确声明成年完全民事行为能力（adult_declared），confirm 需本人明确要求确认（confirm_requested）。"
+        "不得猜答案或代用户声明。")),
+    "wealth_returns": CardType("wealth_returns", "理财收益", wealth_card.returns, wealth_card.ReturnsChanges, (
+        "create 打开可切换周期的整体收益卡；只需要收益数字时用 get_wealth_returns。")),
+    "wealth_view": CardType("wealth_view", "产品查看", wealth_card.view, wealth_card.ViewChanges, (
+        "create 打开产品详情（detail）或比较（compare）卡；从选品卡、持仓卡上查看时填 from_card_id，查看卡挂在原卡下，不改变原卡。"
+        "只需要文字说明时用 get_wealth_product 或 compare_wealth_products。")),
 }
 CARD_TYPE_NAMES = tuple(CARD_TYPES)
 TOOL_NAME = "manage_task_card"
 
 
-class ManageTaskCardArguments(BaseModel):
+class _ArgumentsBase(BaseModel):
     """一次只操作一张任务卡。"""
 
     model_config = ConfigDict(extra="forbid", strict=True)
-    card_type: Literal["transfer"] = Field(description="任务卡业务类型：transfer 本人向别人付款的转账卡")
     action: Literal["read", "create", "update", "cancel"] = Field(description=(
         "read 读取卡片当前内容（含本人在卡上的最新修改；省略 card_id 时列出该类未完成卡片）；"
         "create 新建一张卡；update 修改、清空字段或勾选候选；cancel 撤销整张卡"))
@@ -45,8 +127,6 @@ class ManageTaskCardArguments(BaseModel):
         "update/cancel 必填，取自可信未完成任务列表或卡片 card_id；create 时留空"))
     card_version: int | None = Field(default=None, ge=0, description=(
         "可选：读卡时看到的 version。填写后若卡片已被本人改过，服务端拒绝并提示重新读取"))
-    transfer: transfer_card.TransferChanges | None = Field(default=None, description=(
-        "card_type=transfer 时的修改内容。新建时可省略或只填已知字段，生成可补填的草稿"))
 
     @model_validator(mode="after")
     def consistent(self):
@@ -64,22 +144,33 @@ class ManageTaskCardArguments(BaseModel):
 
     def changes(self) -> BaseModel:
         value = getattr(self, self.card_type)
-        return value if value is not None else CARD_TYPES[self.card_type].changes()
+        if value is not None:
+            return value
+        try:
+            return CARD_TYPES[self.card_type].changes()
+        except ValidationError as error:
+            raise TaskCardError("请在与 card_type 同名的字段中提供必要内容：" + str(error.errors()[0].get("msg", "")).removeprefix(
+                "Value error, "), "INVALID_ARGUMENTS", 422) from error
+
+
+# 参数按注册表生成：card_type 取值为全部已注册业务，每个业务一个同名的修改内容字段。
+ManageTaskCardArguments = create_model(
+    "ManageTaskCardArguments", __base__=_ArgumentsBase,
+    card_type=(Literal[CARD_TYPE_NAMES], Field(description="任务卡业务类型：" + "；".join(
+        f"{item.name} {item.label}" for item in CARD_TYPES.values()))),
+    **{item.name: (item.changes | None, Field(default=None, description=(
+        f"card_type={item.name} 时的修改内容；新建时可只填已知字段"))) for item in CARD_TYPES.values()},
+)
 
 
 TOOL_DESCRIPTION = (
     "统一的任务卡工具：读取、新建、修改（写入或清空字段）、勾选候选和撤销各业务任务卡。"
     "本人在卡片上的修改与本工具写入的是同一张卡，改之前不确定卡上现状时先 action=read；"
-    "读到的卡片与本人在卡上看到的一致：fields 当前值、options 中的全部可选项、missing_fields 缺失项、bank_plan 银行确认信息。"
+    "读到的卡片与本人在卡上看到的一致：fields 当前值、options 中的全部可选项、missing_fields 缺失项及业务状态信息。"
     "一次调用只操作一张卡；多张卡分别调用。修改只填写要变更的字段，未填写的字段保持不变。"
-    "确认交易、验证码和付款只能由本人在卡片上完成，本工具不能代为确认。"
-    "当前支持的 card_type：transfer（本人从自己账户向他人立即或定时人民币转账；收款申请即别人向本人付款不属于它）。"
-    "转账：新建时收款人、号码、金额、付款账户、备注都可留空，生成待填写草稿；用户要定时转账时填 "
-    "execution_mode=scheduled 和带时区的 scheduled_at，没给具体时间就只填 execution_mode 由本人在卡上选时间。"
-    "amount_fen 是确定的整数分，按余额比例时用卡片 options.payer_accounts 中对应账户的 available_fen 算出分金额。"
-    "换付款账户时从卡片 options.payer_accounts 中按用户所指（尾号、类型、另一张）选一个，把其 option_id 填入 payer_account_id。"
-    "用户消息中的手机号/银行卡号对模型隐藏，用 recipient_phone_ref/recipient_card_ref 指定本轮原文中第几处号码。"
-    "卡片返回 options.candidates 时向用户列出候选并询问；用户明确选择后用 update 的 select 填该候选 option_id，单独提交。"
+    "确认交易、验证码、付款和最终执行只能由本人在卡片上完成，本工具不能代为确认。"
+    "修改内容放在与 card_type 同名的字段中。各类卡片：" + "".join(
+        f"【{item.name} {item.label}】{item.guide}" for item in CARD_TYPES.values())
 )
 
 
@@ -108,6 +199,21 @@ def is_card_call(name: str, arguments: dict | str | None, card_type: str | None 
     return isinstance(arguments, dict) and arguments.get("card_type") == card_type
 
 
+def card_operation_preview(tool: dict) -> str | None:
+    """一次工具调用若为卡片操作卡生成了待确认单，返回其操作号。"""
+    result = tool.get("result") or {}
+    card = result.get("card") or {}
+    if tool.get("name") != TOOL_NAME or result.get("error") or card.get("card_type") != "card_operation":
+        return None
+    if "生成确认信息" not in (result.get("changed") or []):
+        return None
+    return (card.get("operation") or {}).get("operation_id")
+
+
+def is_wealth_card_call(name: str, arguments: dict | str | None) -> bool:
+    return any(is_card_call(name, arguments, card_type) for card_type in CARD_TYPES if card_type.startswith("wealth_"))
+
+
 async def manage_task_card(arguments: ManageTaskCardArguments, context) -> dict:
     """模型侧入口：先核验依据，再交给与本人卡片操作相同的业务处理器。"""
     if not all((context.request_id, context.session_id)):
@@ -120,7 +226,7 @@ async def manage_task_card(arguments: ManageTaskCardArguments, context) -> dict:
     handler = card_type.handler
     cc = CardContext(db=context.db, bank=context.bank_api or get_bank_api(), user_id=context.user_id,
                      session_id=context.session_id, request_id=context.request_id, actor="agent",
-                     original_message=context.original_message,
+                     original_message=context.original_message, page=context.page, tool_context=context,
                      reference_results=[*(context.current_tool_results or []), *(context.reference_results or [])])
     try:
         if arguments.action == "read":
@@ -136,7 +242,10 @@ async def manage_task_card(arguments: ManageTaskCardArguments, context) -> dict:
         result = await handler.apply_changes(context=cc, card_id=arguments.card_id,
                                              expected_version=arguments.card_version, changes=changes)
         return {"reply": handler.reply(result, rejected), "mode": "model", "tool_calls": [], **result}
-    except TaskCardError as error:
+    except Exception as error:
+        # 各业务的校验错误都带 code 与 message；其余异常照常上抛。
+        if not (isinstance(getattr(error, "code", None), str) and isinstance(getattr(error, "message", None), str)):
+            raise
         await context.db.rollback()
         return {"error": error.code, "message": error.message}
 
@@ -176,6 +285,6 @@ async def user_read(cc: CardContext, card_type: str, card_id: str) -> dict:
     return await CARD_TYPES[card_type].handler.read(cc, card_id=card_id)
 
 
-__all__ = ["CARD_TYPES", "CARD_TYPE_NAMES", "TOOL_NAME", "CardContext", "ManageTaskCardArguments",
-           "TaskCardError", "is_card_call", "manage_task_card", "tool_registry",
+__all__ = ["CARD_TYPES", "CARD_TYPE_NAMES", "TOOL_NAME", "CardContext", "ManageTaskCardArguments", "card_operation_preview",
+           "TaskCardError", "is_card_call", "is_wealth_card_call", "manage_task_card", "tool_registry",
            "user_cancel", "user_change", "user_read"]

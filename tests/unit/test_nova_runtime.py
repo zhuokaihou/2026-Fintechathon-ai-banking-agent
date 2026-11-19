@@ -60,7 +60,7 @@ class FakeModel:
 def test_tool_selection_has_no_collection_action_signal():
     with pytest.raises(ValidationError):
         nova_runtime.ToolSelection.model_validate({
-            'tool_names': ['manage_collection_request'], 'collection_action': 'create'})
+            'tool_names': ['manage_task_card'], 'collection_action': 'create'})
 
 
 def test_legacy_wealth_excerpts_are_not_returned_in_cards():
@@ -187,29 +187,39 @@ async def test_transfer_bank_facts_are_not_injected_into_model_context(
 
 def test_wealth_tools_expose_structured_main_model_arguments():
     from backend.app.services.ai.wealth_read_tools import READ_TOOL_NAMES
-    from backend.app.services.ai.wealth_card_tools import CARD_TOOL_NAMES
-    assert set(wealth_tools())=={'discuss_wealth_planning','assess_wealth_risk',*CARD_TOOL_NAMES,*READ_TOOL_NAMES}
-    definition=wealth_tools()['manage_wealth_recommendation_task']['schema']['function']
-    assert '理财子模型' not in definition['description']
-    assert {'action','task_id','category','name_query','items','advance'} <= set(definition['parameters']['properties'])
+    from backend.app.services.ai.task_cards import CARD_TYPES
+    # 理财写卡统一走 manage_task_card；理财自身只保留规划讨论与只读查询。
+    assert set(wealth_tools())=={'discuss_wealth_planning',*READ_TOOL_NAMES}
+    definition=nova.TOOL_REGISTRY['manage_task_card']['schema']['function']
+    assert '理财子模型' not in definition['description'] and 'wealth_purchase' in definition['description']
+    assert {'category','name_query','items','advance'} <= set(CARD_TYPES['wealth_purchase'].changes.model_fields)
     assert definition['parameters']['additionalProperties'] is False
 
 
 @pytest.mark.asyncio
 async def test_wealth_tool_validates_model_arguments_and_keeps_authenticated_context(context,monkeypatch):
+    from backend.app.services.ai.task_cards import wealth as wealth_card
+    seen=[]
     async def capture(arguments,tool_context):
-        return {'arguments':arguments.model_dump(),'user_id':tool_context.user_id,
-                'message':tool_context.original_message}
-    monkeypatch.setitem(nova.TOOL_REGISTRY,'manage_wealth_recommendation_task',{
-        **nova.TOOL_REGISTRY['manage_wealth_recommendation_task'],'execute':capture})
-    for payload in ({'action':'create'},{'action':'create','category':'bond_fund'}):
-        result=await nova.execute_tool({'function':{'name':'manage_wealth_recommendation_task',
-            'arguments':json.dumps(payload)}},context)
-        assert result['arguments']['action']=='create'
-        assert result['user_id']=='u1' and result['message']=='查询'
-    for raw in ('{}','[]','null','{bad json','{"user_id":"other"}','{"arguments":{}}'):
-        result=await nova.execute_tool({'function':{'name':'manage_wealth_recommendation_task','arguments':raw}},context)
+        seen.append({'arguments':arguments.model_dump(),'user_id':tool_context.user_id,
+                     'message':tool_context.original_message})
+        return {'reply':'ok','wealth_cards':[]}
+    monkeypatch.setattr(wealth_card.tools,'purchase_task',capture)
+    monkeypatch.setattr(wealth_card,'_cards',lambda _cc: _empty())
+    for payload in ({},{'category':'bond_fund'}):
+        await nova.execute_tool({'function':{'name':'manage_task_card','arguments':json.dumps(
+            {'action':'create','card_type':'wealth_purchase',**({'wealth_purchase':payload} if payload else {})})}},
+            replace(context,session_id='S1',request_id='R1'))
+        assert seen[-1]['arguments']['action']=='create'
+        assert seen[-1]['user_id']=='u1' and seen[-1]['message']=='查询'
+    for raw in ('{}','[]','null','{bad json','{"user_id":"other"}','{"arguments":{}}',
+                '{"action":"create","card_type":"wealth_purchase","wealth_purchase":{"user_id":"other"}}'):
+        result=await nova.execute_tool({'function':{'name':'manage_task_card','arguments':raw}},context)
         assert result['error']=='INVALID_ARGUMENTS'
+
+
+async def _empty():
+    return []
 
 
 @pytest.mark.asyncio
@@ -738,12 +748,12 @@ async def test_native_model_receives_only_dynamically_injected_tools(context, mo
         async def generate_with_tools(self, **kwargs):
             assert [tool["function"]["name"] for tool in kwargs["tools"]] == ["get_current_time"]
             return SimpleNamespace(data={"tool_calls": [{"function": {
-                "name": "manage_collection_request", "arguments": "{}"}}]})
+                "name": "manage_task_card", "arguments": "{}"}}]})
 
     model = NativeModel(False, ["get_current_time"],
                         [nova_runtime.PlannedCall(name="get_current_time", arguments={})])
     result = await nova_runtime.chat("现在几点？", [], model=model, context=context)
-    assert all(t["name"] != "manage_collection_request" or
+    assert all(t["name"] != "manage_task_card" or
                t["result"].get("error") == "TOOL_NOT_ALLOWED" for t in result["tool_calls"])
 
 

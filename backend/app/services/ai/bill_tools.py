@@ -1,10 +1,9 @@
-"""NOVA bill discovery and preference preview tools. No execution tool is exposed."""
+"""NOVA bill discovery and preview tools. Bill change confirmation cards live in task_cards.bill; no execution tool is exposed."""
 from typing import Literal
 from pydantic import Field
 from ...schemas.nova import StrictModel
-from ...schemas.nova_bills import PrepareBillChange
 from ...schemas.bill_features import SplitSpec
-from ..bank import bill_foundation, bill_classification, bill_merchants, nova_bills
+from ..bank import bill_foundation, bill_classification, bill_merchants
 from ..bank.transfer_service import BankError
 
 
@@ -77,37 +76,12 @@ async def merchant_preview(arguments, context):
     return envelope('bills.merchant_preview', {**data, 'mode':arguments.mode, 'executed':False})
 
 
-async def prepare(arguments, context):
-    from .nova_tools import envelope
-    if not context.session_id or not context.request_id or not context.original_message:
-        raise BankError('生成账单确认卡需要有效对话', 'BILL_CONTEXT_REQUIRED', 422)
-    selected = context.page.selected.id if context.page.selected else None
-    workspace = context.page.bill_workspace
-    if selected is None and workspace and workspace.selected and workspace.selected.type == 'transaction':
-        selected = workspace.selected.id
-    try:
-        card = await nova_bills.prepare(context.db, context.user_id, context.session_id,
-            context.request_id, arguments, selected)
-        if context.active_entry_type=='bill' and context.active_entry_id!=card['action_id']:
-            from ...models.nova_bill_action import NovaBillActionORM
-            previous=await context.db.get(NovaBillActionORM,context.active_entry_id,populate_existing=True)
-            if previous and previous.user_id==context.user_id and previous.session_id==context.session_id and previous.status=='pending':
-                previous.status='cancelled'
-                await context.db.commit()
-    except Exception:
-        await context.db.rollback()
-        raise
-    return envelope('bills.preference_preview', {'card':card, 'executed':card['status']=='completed'})
-
-
 def bill_tools():
     entries = [
         ('get_bill_catalog', CatalogArguments, catalog,
          '分页查询本人商户/别名、标签、商户分类规则或最近50项归并拆分历史。name精确匹配名称或别名；多个同名先询问。标签ID、商户ID、规则版本均从本工具取得。'),
         ('preview_bill_merchant_change', MerchantPreviewArguments, merchant_preview,
          '只读预览本人商户归并/拆分，取得范围摘要和preview_digest，不执行。拆分可先不传split分页查所属流水，再传明确的新名称、所选流水和别名得到绑定参数的预览摘要。'),
-        ('prepare_bill_change', PrepareBillChange, prepare,
-         '用户明确要求修改账单整理或预测设置时，生成15分钟有效的本人确认卡，尚不修改。支持标签完整替换、分类及商户规则、月度预算、异常核对、周期计划与预测开关、商户别名/归并/拆分/撤销、保存基准预测、刷新历史关联。不转账不退款不取消扣费。先查询取得真实对象、版本和异常指纹；归并/拆分先预览并原样传digest。不明确则追问，不能猜对象。聊天“确认”不执行；用户在卡片点击确认。金额单位分。'),
     ]
     return {name:{'schema':{'type':'function','function':{'name':name,'description':description,
                     'parameters':model.model_json_schema()}},

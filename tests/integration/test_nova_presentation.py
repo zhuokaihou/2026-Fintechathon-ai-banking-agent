@@ -121,8 +121,9 @@ async def test_partial_calendar_continuation_keeps_the_original_task_id(db):
     await db.commit()
     ctx=await task_flow.focus(ctx)
     ctx=replace(ctx,request_id='continue-calendar',original_message='测试日程的地点在演示楼')
-    result=await nova.execute_tool({'function':{'name':'manipulate_calender_event','arguments':json.dumps({
-        'action':'add','task_entry_id':'calendar-draft','location':'演示楼'},ensure_ascii=False)}},ctx)
+    result=await nova.execute_tool({'function':{'name':'manage_task_card','arguments':json.dumps({
+        'card_type':'calendar','action':'update','card_id':'calendar-draft','calendar':{'set':{'location':'演示楼'}}},
+        ensure_ascii=False)}},ctx)
     assert not result.get('error'),result
     session=await db.get(NovaSessionORM,ctx.session_id,populate_existing=True)
     assert len(session.state['calendar_tasks'])==1
@@ -135,10 +136,12 @@ async def test_another_same_domain_operation_keeps_both_calendar_cards(db):
     from backend.app.services.ai import nova
     import json
     ctx=await seed(db)
-    proposal=await nova.execute_tool({'function':{'name':'manipulate_calender_event','arguments':json.dumps({
-        'action':'add','title':'另一条日程','start_date':'2026-11-26','start_time':'12:00'})}},
+    proposal=await nova.execute_tool({'function':{'name':'manage_task_card','arguments':json.dumps({
+        'card_type':'calendar','action':'create','calendar':{'action':'add','set':{
+            'title':'另一条日程','start_date':'2026-11-26','start_time':'12:00'}}})}},
         replace(ctx,request_id='new-calendar',original_message='新建另一条日程'))
-    assert proposal['task_opened']
+    assert not proposal.get('error'),proposal
+    assert proposal['card']['fields']['title']=='另一条日程'
     session=await db.get(NovaSessionORM,ctx.session_id,populate_existing=True)
     assert len(session.state['calendar_tasks'])==2
     assert session.state['calendar_tasks'][0]['entry_id']=='calendar-draft'

@@ -260,14 +260,14 @@ async def risk_assessment(arguments: EmptyArguments, context) -> dict:
 READ_TOOLS = {
     'search_wealth_products': (ProductSearchArguments, search_products,
         '只读回答具体产品信息问题：按类别、名称/代码返回产品及份额代码、风险等级、起购金额和近期表现，并返回本人风险评估状态。'
-        '不建卡。用户想理财、要推荐或想买时不要只用它，应打开 manage_wealth_recommendation_task 推荐卡由本人选择；'
+        '不建卡。用户想理财、要推荐或想买时不要只用它，应用 manage_task_card（card_type=wealth_purchase）打开推荐卡由本人选择；'
         '需要产品代码再写卡时可先用它检索。'),
     'get_wealth_product': (ProductDetailArguments, product_detail,
         '只读查看单只产品资料：费率、起购与赎回规则、净值表现、波动与回撤。产品代码须来自查询结果、持仓或已有任务卡。'),
     'compare_wealth_products': (ProductCompareArguments, compare_products,
         '只读比较2至4只产品的类别、风险等级、费率规则和近一年净值表现。产品代码须来自查询结果、持仓或已有任务卡。'),
     'get_wealth_positions': (EmptyArguments, positions,
-        '只读查询本人当前理财持仓：份额、可赎回份额、市值、成本和浮动盈亏。要赎回时再用 manage_wealth_redemption_task。'),
+        '只读查询本人当前理财持仓：份额、可赎回份额、市值、成本和浮动盈亏。要赎回时再用 manage_task_card（card_type=wealth_redemption）。'),
     'get_wealth_returns': (ReturnsArguments, returns,
         '只读查询本人全部理财产品的整体收益（含已清仓），period 可选 day、month、year、cumulative。'),
     'get_wealth_assets': (EmptyArguments, assets,

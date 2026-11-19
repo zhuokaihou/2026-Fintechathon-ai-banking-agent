@@ -30,7 +30,7 @@ async def view_session(db: AsyncSession, row: NovaSessionORM) -> dict:
         "calendar_tasks": await chat_calendar_tasks(db, row.user_id, state),
         "shop_tasks": await chat_shop_tasks(db, row.user_id, state),
         "scheduled_tasks": await chat_scheduled_tasks(db, row.user_id, state),
-        "payment_request_tasks": await chat_payment_request_tasks(row.user_id, state),
+        "payment_request_tasks": await chat_payment_request_tasks(db, row.user_id, state),
     }
 
 

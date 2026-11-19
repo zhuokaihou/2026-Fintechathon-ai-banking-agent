@@ -793,27 +793,9 @@
   },
   {
     "method": "POST",
-    "path": "/api/v1/nova/task-sessions/{session_id}/calendar-tasks/{entry_id}/dismiss",
-    "domain": "assistant",
-    "action": "dismiss_calendar_task"
-  },
-  {
-    "method": "POST",
     "path": "/api/v1/nova/task-sessions/{session_id}/calendar-tasks/{entry_id}/event",
     "domain": "assistant",
     "action": "link_calendar_task"
-  },
-  {
-    "method": "POST",
-    "path": "/api/v1/nova/task-sessions/{session_id}/card-tasks/{entry_id}/dismiss",
-    "domain": "assistant",
-    "action": "dismiss_card_task"
-  },
-  {
-    "method": "POST",
-    "path": "/api/v1/nova/task-sessions/{session_id}/card-tasks/{entry_id}/operation",
-    "domain": "assistant",
-    "action": "link_card_task"
   },
   {
     "method": "GET",
@@ -844,42 +826,6 @@
     "path": "/api/v1/nova/task-sessions/{session_id}/collections/{collection_id}/send",
     "domain": "assistant",
     "action": "send_collection_card"
-  },
-  {
-    "method": "POST",
-    "path": "/api/v1/nova/task-sessions/{session_id}/scheduled-tasks/{entry_id}/dismiss",
-    "domain": "assistant",
-    "action": "dismiss_scheduled_card"
-  },
-  {
-    "method": "POST",
-    "path": "/api/v1/nova/task-sessions/{session_id}/scheduled-tasks/{entry_id}/task",
-    "domain": "assistant",
-    "action": "link_scheduled_card"
-  },
-  {
-    "method": "POST",
-    "path": "/api/v1/nova/task-sessions/{session_id}/shop-tasks/{entry_id}/dismiss",
-    "domain": "assistant",
-    "action": "dismiss_shop_task"
-  },
-  {
-    "method": "POST",
-    "path": "/api/v1/nova/task-sessions/{session_id}/shop-tasks/{entry_id}/order",
-    "domain": "assistant",
-    "action": "link_shop_task"
-  },
-  {
-    "method": "POST",
-    "path": "/api/v1/nova/task-sessions/{session_id}/subscription-tasks/{entry_id}/dismiss",
-    "domain": "assistant",
-    "action": "dismiss_subscription_task"
-  },
-  {
-    "method": "POST",
-    "path": "/api/v1/nova/task-sessions/{session_id}/subscription-tasks/{entry_id}/select",
-    "domain": "assistant",
-    "action": "select_subscription_task"
   },
   {
     "method": "GET",

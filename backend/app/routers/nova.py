@@ -25,13 +25,8 @@ from ..services.ai import task_cards
 from ..services.ai.nova_session_view import get_session
 from ..services.ai.collection_manager import CollectionError, refresh_collection, submit_collection
 from ..services.ai.calendar_tools import update_chat_calendar_task
-from ..services.ai.calendar_mutation import confirm_calendar_task, ManipulateCalendarArguments
-from ..services.ai.shop_tools import update_chat_shop_task
-from ..services.ai.scheduled_task_tools import update_chat_scheduled_task
-from ..services.ai.card_subscription_tools import (
-    CardTaskError, dismiss_chat_card_task, link_chat_card_operation, update_chat_subscription_task,
-)
-from ..integrations.card_authorization import CardAuthorizationError
+from ..services.ai.calendar_mutation import confirm_calendar_task
+from ..services.ai.card_subscription_tools import CardTaskError
 from ..models.nova_task import NovaSessionORM
 from ..integrations.bank_api import BankApiError, get_bank_api
 from ..services.orchestration import TaskError
@@ -82,32 +77,12 @@ class TaskCardCancelRequest(BaseModel):
 
 
 class CollectionSubmit(BaseModel):
-    session_version: int = Field(ge=0)
-    payer_user_ids: list[str] = Field(min_length=1, max_length=20)
-    receive_account_id: str = Field(min_length=1, max_length=32)
-    amount: float = Field(gt=0, le=1_000_000, allow_inf_nan=False)
-    split_equally: bool = False
-    note: str = Field(default="", max_length=256)
+    """本人发出收款申请；内容以卡上保存的为准，card_version 防止发出时卡片已被改动。"""
+    card_version: int | None = Field(default=None, ge=0)
 
 
 class CollectionRefresh(BaseModel):
-    session_version: int = Field(ge=0)
-
-
-class SubscriptionTaskSelect(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    subscription_id: str = Field(min_length=1, max_length=40)
-
-
-class ScheduledCardLink(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    task_id: str = Field(min_length=1, max_length=40)
-
-
-class ShopTaskLink(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    shop: Literal["flower", "cake"]
-    order_id: str = Field(min_length=1, max_length=40)
+    card_version: int | None = Field(default=None, ge=0)
 
 
 class CalendarTaskLink(BaseModel):
@@ -116,22 +91,9 @@ class CalendarTaskLink(BaseModel):
 
 
 class CalendarTaskConfirm(BaseModel):
+    """本人确认执行日程卡；字段以卡上保存的内容为准，card_version 防止确认后卡片被改。"""
     model_config = ConfigDict(extra='forbid')
-    changes: dict[str, str] = Field(default_factory=dict)
-
-    @field_validator('changes')
-    @classmethod
-    def valid_changes(cls, value):
-        allowed = {'title', 'start_date', 'start_time', 'end_date', 'end_time', 'location', 'description'}
-        if set(value) - allowed:
-            raise ValueError('包含不支持的日程字段')
-        ManipulateCalendarArguments(action='add', **value)
-        return value
-
-
-class CardTaskLink(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    operation_id: str = Field(min_length=8, max_length=64)
+    card_version: int | None = Field(default=None, ge=0)
 
 
 def _error_detail(error: LLMError) -> dict:
@@ -218,8 +180,7 @@ async def refresh_collection_card(session_id: str, collection_id: str, request: 
     try:
         await bank_conversations.get(db, current_user["user_id"], session_id)
         return await refresh_collection(db, user_id=current_user["user_id"],
-                                        session_id=session_id, collection_id=collection_id,
-                                        session_version=request.session_version)
+                                        session_id=session_id, collection_id=collection_id)
     except (CollectionError, bank_conversations.ConversationError) as error:
         await db.rollback()
         raise _transfer_error(error) from error
@@ -239,61 +200,6 @@ async def send_collection_card(session_id: str, collection_id: str, request: Col
         raise _transfer_error(error) from error
 
 
-@router.post("/task-sessions/{session_id}/card-tasks/{entry_id}/operation")
-async def link_card_task(session_id: str, entry_id: str, request: CardTaskLink,
-                         current_user: dict = Depends(get_current_user),
-                         db: AsyncSession = Depends(get_db)) -> dict:
-    """把本人在聊天表单中生成的卡片预览挂到对应任务卡；确认仍走卡片授权接口。"""
-    try:
-        await bank_conversations.get(db, current_user["user_id"], session_id)
-        return {"card_operations": await link_chat_card_operation(
-            db, user_id=current_user["user_id"], session_id=session_id,
-            entry_id=entry_id, operation_id=request.operation_id)}
-    except (CardTaskError, CardAuthorizationError, bank_conversations.ConversationError) as error:
-        await db.rollback()
-        raise _transfer_error(error) from error
-
-
-@router.post("/task-sessions/{session_id}/card-tasks/{entry_id}/dismiss")
-async def dismiss_card_task(session_id: str, entry_id: str,
-                            current_user: dict = Depends(get_current_user),
-                            db: AsyncSession = Depends(get_db)) -> dict:
-    try:
-        await bank_conversations.get(db, current_user["user_id"], session_id)
-        return {"card_operations": await dismiss_chat_card_task(
-            db, user_id=current_user["user_id"], session_id=session_id, entry_id=entry_id)}
-    except (CardTaskError, CardAuthorizationError, bank_conversations.ConversationError) as error:
-        await db.rollback()
-        raise _transfer_error(error) from error
-
-
-@router.post("/task-sessions/{session_id}/subscription-tasks/{entry_id}/select")
-async def select_subscription_task(session_id: str, entry_id: str, request: SubscriptionTaskSelect,
-                                   current_user: dict = Depends(get_current_user),
-                                   db: AsyncSession = Depends(get_db)) -> dict:
-    try:
-        await bank_conversations.get(db, current_user["user_id"], session_id)
-        return {"subscription_tasks": await update_chat_subscription_task(
-            db, user_id=current_user["user_id"], session_id=session_id, entry_id=entry_id,
-            subscription_id=request.subscription_id)}
-    except (CardTaskError, bank_conversations.ConversationError) as error:
-        await db.rollback()
-        raise _transfer_error(error) from error
-
-
-@router.post("/task-sessions/{session_id}/subscription-tasks/{entry_id}/dismiss")
-async def dismiss_subscription_task(session_id: str, entry_id: str,
-                                    current_user: dict = Depends(get_current_user),
-                                    db: AsyncSession = Depends(get_db)) -> dict:
-    try:
-        await bank_conversations.get(db, current_user["user_id"], session_id)
-        return {"subscription_tasks": await update_chat_subscription_task(
-            db, user_id=current_user["user_id"], session_id=session_id, entry_id=entry_id, close=True)}
-    except (CardTaskError, bank_conversations.ConversationError) as error:
-        await db.rollback()
-        raise _transfer_error(error) from error
-
-
 @router.post("/task-sessions/{session_id}/calendar-tasks/{entry_id}/event")
 async def link_calendar_task(session_id: str, entry_id: str, request: CalendarTaskLink,
                              current_user: dict = Depends(get_current_user),
@@ -309,19 +215,6 @@ async def link_calendar_task(session_id: str, entry_id: str, request: CalendarTa
         raise _transfer_error(error) from error
 
 
-@router.post("/task-sessions/{session_id}/calendar-tasks/{entry_id}/dismiss")
-async def dismiss_calendar_task(session_id: str, entry_id: str,
-                                current_user: dict = Depends(get_current_user),
-                                db: AsyncSession = Depends(get_db)) -> dict:
-    try:
-        await bank_conversations.get(db, current_user["user_id"], session_id)
-        return {"calendar_tasks": await update_chat_calendar_task(
-            db, user_id=current_user["user_id"], session_id=session_id, entry_id=entry_id, close=True)}
-    except (CardTaskError, bank_conversations.ConversationError) as error:
-        await db.rollback()
-        raise _transfer_error(error) from error
-
-
 @router.post('/task-sessions/{session_id}/calendar-tasks/{entry_id}/confirm')
 async def confirm_calendar_mutation(session_id: str, entry_id: str, request: CalendarTaskConfirm,
                                     current_user: dict = Depends(get_current_user),
@@ -329,35 +222,7 @@ async def confirm_calendar_mutation(session_id: str, entry_id: str, request: Cal
     try:
         await bank_conversations.get(db, current_user['user_id'], session_id)
         return {'calendar_tasks': await confirm_calendar_task(db, user_id=current_user['user_id'],
-                session_id=session_id, entry_id=entry_id, changes=request.changes)}
-    except (CardTaskError, bank_conversations.ConversationError) as error:
-        await db.rollback()
-        raise _transfer_error(error) from error
-
-
-@router.post("/task-sessions/{session_id}/shop-tasks/{entry_id}/order")
-async def link_shop_task(session_id: str, entry_id: str, request: ShopTaskLink,
-                         current_user: dict = Depends(get_current_user),
-                         db: AsyncSession = Depends(get_db)) -> dict:
-    """本人在聊天订单表单中下单后挂到任务卡；付款仍走银行付款申请与任务确认接口。"""
-    try:
-        await bank_conversations.get(db, current_user["user_id"], session_id)
-        return {"shop_tasks": await update_chat_shop_task(
-            db, user_id=current_user["user_id"], session_id=session_id, entry_id=entry_id,
-            shop=request.shop, order_id=request.order_id)}
-    except (CardTaskError, bank_conversations.ConversationError) as error:
-        await db.rollback()
-        raise _transfer_error(error) from error
-
-
-@router.post("/task-sessions/{session_id}/shop-tasks/{entry_id}/dismiss")
-async def dismiss_shop_task(session_id: str, entry_id: str,
-                            current_user: dict = Depends(get_current_user),
-                            db: AsyncSession = Depends(get_db)) -> dict:
-    try:
-        await bank_conversations.get(db, current_user["user_id"], session_id)
-        return {"shop_tasks": await update_chat_shop_task(
-            db, user_id=current_user["user_id"], session_id=session_id, entry_id=entry_id, close=True)}
+                session_id=session_id, entry_id=entry_id, card_version=request.card_version)}
     except (CardTaskError, bank_conversations.ConversationError) as error:
         await db.rollback()
         raise _transfer_error(error) from error
@@ -461,40 +326,16 @@ async def presentation_release(session_id: str, request: PresentationAction,
         raise HTTPException(409, detail={'message': '当前任务无法安全接管或结束，请先核对原卡片状态。'}) from error
 
 
-@router.post("/task-sessions/{session_id}/scheduled-tasks/{entry_id}/task")
-async def link_scheduled_card(session_id: str, entry_id: str, request: ScheduledCardLink,
-                              current_user: dict = Depends(get_current_user),
-                              db: AsyncSession = Depends(get_db)) -> dict:
-    """本人在聊天定时任务表单中保存任务后，挂到对应任务卡。"""
-    try:
-        await bank_conversations.get(db, current_user["user_id"], session_id)
-        return {"scheduled_tasks": await update_chat_scheduled_task(
-            db, user_id=current_user["user_id"], session_id=session_id, entry_id=entry_id, task_id=request.task_id)}
-    except (CardTaskError, bank_conversations.ConversationError) as error:
-        await db.rollback()
-        raise _transfer_error(error) from error
-
-
-@router.post("/task-sessions/{session_id}/scheduled-tasks/{entry_id}/dismiss")
-async def dismiss_scheduled_card(session_id: str, entry_id: str,
-                                 current_user: dict = Depends(get_current_user),
-                                 db: AsyncSession = Depends(get_db)) -> dict:
-    try:
-        await bank_conversations.get(db, current_user["user_id"], session_id)
-        return {"scheduled_tasks": await update_chat_scheduled_task(
-            db, user_id=current_user["user_id"], session_id=session_id, entry_id=entry_id, close=True)}
-    except (CardTaskError, bank_conversations.ConversationError) as error:
-        await db.rollback()
-        raise _transfer_error(error) from error
-
-
 def _card_context(db: AsyncSession, current_user: dict, session_id: str, request_id: str) -> task_cards.CardContext:
     return task_cards.CardContext(db=db, bank=get_bank_api(), user_id=current_user["user_id"],
                                   session_id=session_id, request_id=request_id, actor="user")
 
 
-_CARD_ERRORS = (task_cards.TaskCardError, ManagerError, TaskError, BankApiError, BankError,
-                bank_conversations.ConversationError)
+def _is_card_error(error: Exception) -> bool:
+    """各业务校验错误都带 code 与 message，统一转为 HTTP 错误；其他异常照常上抛。"""
+    if isinstance(error, bank_conversations.ConversationError):
+        return True
+    return isinstance(getattr(error, "code", None), str) and isinstance(getattr(error, "message", None), str)
 
 
 @router.get("/task-sessions/{session_id}/cards/{card_type}/{card_id}")
@@ -503,7 +344,9 @@ async def read_task_card(session_id: str, card_type: str, card_id: str,
     try:
         await bank_conversations.get(db, current_user["user_id"], session_id)
         return await task_cards.user_read(_card_context(db, current_user, session_id, uuid4().hex), card_type, card_id)
-    except _CARD_ERRORS as error:
+    except Exception as error:
+        if not _is_card_error(error):
+            raise
         raise _transfer_error(error) from error
 
 
@@ -515,7 +358,9 @@ async def change_task_card(session_id: str, card_type: str, card_id: str, reques
         await bank_conversations.get(db, current_user["user_id"], session_id)
         return await task_cards.user_change(_card_context(db, current_user, session_id, request.request_id),
                                             card_type, card_id, request.card_version, request.changes)
-    except _CARD_ERRORS as error:
+    except Exception as error:
+        if not _is_card_error(error):
+            raise
         await db.rollback()
         raise _transfer_error(error) from error
 
@@ -527,7 +372,9 @@ async def cancel_task_card(session_id: str, card_type: str, card_id: str, reques
         await bank_conversations.get(db, current_user["user_id"], session_id)
         return await task_cards.user_cancel(_card_context(db, current_user, session_id, request.request_id),
                                             card_type, card_id, request.card_version)
-    except _CARD_ERRORS as error:
+    except Exception as error:
+        if not _is_card_error(error):
+            raise
         await db.rollback()
         raise _transfer_error(error) from error
 

@@ -13,7 +13,6 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from .wealth_card_tools import CARD_TOOL_NAMES as WEALTH_CARD_TOOLS
 
 VERSION = 'grounding-v1'
 logger = logging.getLogger(__name__)
@@ -25,23 +24,16 @@ TOOL_LABELS = {
     'get_bill_analysis': '账单分析', 'list_transactions': '流水查询', 'get_transaction': '流水详情',
     'list_contacts': '联系人查询', 'search_contacts': '联系人查询',
     'list_cards': '卡片查询', 'get_card': '卡片详情', 'list_card_transactions': '用卡记录',
-    'preview_card_operation': '卡片操作预览', 'request_subscription_cancellation': '取消订阅',
+
     'list_subscriptions': '订阅查询', 'get_subscription': '订阅详情',
-    'list_scheduled_tasks': '定时任务查询', 'manage_scheduled_task': '定时任务', 'create_calendar_event': '日程', 'prepare_shop_purchase': '店铺订单', 'list_calendar_events': '日历查询', 'search_calendar_events': '日历搜索', 'get_calendar_event': '活动详情',
+    'list_scheduled_tasks': '定时任务查询', 'list_calendar_events': '日历查询', 'search_calendar_events': '日历搜索', 'get_calendar_event': '活动详情',
     'list_shop_products': '商品查询', 'get_shop_product': '商品报价',
     'list_shop_orders': '订单查询', 'get_shop_order': '订单详情',
     'get_subscription_insights': '订阅扣费核对', 'project_cashflow': '现金流情景',
     'list_recurring_records': '周期收支查询', 'get_budget_status': '预算查询',
     'list_forecast_reviews': '预测复盘', 'manage_task_card': '任务卡',
-    'manage_collection_request': '收款草稿',
-    'assess_wealth_risk': '理财风险评估',
-    'manage_wealth_recommendation_task': '理财申购',
-    'manage_wealth_planning_task': '理财规划',
-    'manage_wealth_redemption_task': '理财赎回',
-    'open_wealth_returns_card': '理财收益',
-    'open_wealth_product_view': '理财产品查看',
     'get_bill_catalog': '账单整理目录', 'list_bill_anomalies': '账单异常核对',
-    'preview_bill_merchant_change': '商户变更预览', 'prepare_bill_change': '账单修改确认卡',
+    'preview_bill_merchant_change': '商户变更预览',
 }
 
 
@@ -274,7 +266,7 @@ def body(name: str, result: dict) -> list[str]:
             operations = '、'.join(literal(entry['description']) for entry in item['operations']) or '暂无可由 Agent 发起的操作'
             lines.append(f'{literal(item["name"])}：可查询 {queries}；可办理 {operations}。')
         return lines
-    if name not in {'get_current_time', 'manage_task_card', 'manage_collection_request', 'assess_wealth_risk', *WEALTH_CARD_TOOLS} and not isinstance(d, dict):
+    if name not in {'get_current_time', 'manage_task_card'} and not isinstance(d, dict):
         raise ValueError('INVALID_EVIDENCE_SHAPE')
     if name == 'get_current_time':
         return [f'当前时间 {literal(result["local_time"])}，时区 {literal(result["timezone"])}。']
@@ -337,30 +329,6 @@ def body(name: str, result: dict) -> list[str]:
     if name in {'list_cards', 'get_card'}:
         rows = d.get('items', []) if name == 'list_cards' else [d]
         return ([page_notice(d, min(len(rows), MAX_ROWS))] if name == 'list_cards' else []) + [card_text(row) for row in rows[:MAX_ROWS]]
-    if name == 'preview_card_operation':
-        if d.get('executed') is not False:
-            raise ValueError('PREVIEW_STATE_NOT_VERIFIED')
-        if d.get('form_opened'):
-            lines = [f'{"已更新原有" if d.get("task_updated") else "已打开"}{literal(d.get("action_label", "卡片操作"))}任务表单，尚未生成预览，也未执行。']
-            if d.get('bank_message'):
-                lines.append(f'银行提示：{literal(d["bank_message"])}；请在表单中调整后再生成确认信息。')
-            if d.get('missing_fields'):
-                lines.append('请在表单中补充：' + '、'.join(literal(item) for item in d['missing_fields']) + '。')
-            lines.append('生成确认信息后，由本人在任务卡中确认；需要验证码的操作还须本人输入。')
-            return lines
-        lines = ['已生成卡片操作预览，尚未执行；请在下方卡片任务卡中核对并由本人确认。']
-        if d.get('requires_mfa'):
-            lines.append('此操作还需要本人完成验证码强验证。')
-        statuses = {'ACTIVE': '正常', 'LOCKED': '已锁定', 'LOST': '已挂失', 'CANCELLED': '已注销'}
-        for change in d.get('changes', [])[:MAX_ROWS]:
-            fmt = money if change.get('unit') == 'fen' else (
-                (lambda value: literal(statuses.get(value, value))) if change.get('field') == 'status'
-                # 渠道开关等布尔字段按开启/关闭展示。
-                else (lambda value: literal({True: '开启', False: '关闭'}.get(value, value)))
-                if isinstance(change.get('before'), bool) or isinstance(change.get('after'), bool) else literal)
-            lines.append(f'变更字段 {literal(change.get("label", "未提供"))}：'
-                         f'{fmt(change.get("before"))} → {fmt(change.get("after"))}。')
-        return lines
     if name == 'list_card_transactions':
         suffix = re.sub(r'\D', '', str(d.get('card_number') or ''))[-4:]
         title = f'卡片尾号 {suffix}' if len(suffix) == 4 else '本卡'
@@ -371,16 +339,6 @@ def body(name: str, result: dict) -> list[str]:
                          f'金额 {money(row.get("amount_fen"))}，' +
                          ('已批准。' if row.get('approved') is True else f'被拒绝：{literal(row.get("message") or "原因未提供")}。'))
         return lines
-    if name == 'request_subscription_cancellation':
-        if d.get('executed') is not False:
-            raise ValueError('CANCEL_STATE_NOT_VERIFIED')
-        if d.get('form_opened'):
-            return ['已在下方打开取消订阅任务卡，尚未取消；请在卡片中选择要取消的订阅。',
-                    '查看取消详情后由本人确认；NOVA 不能代为确认。']
-        return [f'已在下方显示取消订阅任务卡：{literal(d.get("merchant_name") or "未提供")}，'
-                f'{money(d.get("amount_fen"), d.get("currency", "CNY"))} / {literal(d.get("billing_cycle") or "周期未提供")}，'
-                f'计划下次扣费 {literal(d.get("next_charge_at") or "未提供")}（UTC）。尚未取消。',
-                '请在任务卡中查看取消详情并由本人确认；确认后停止后续模拟扣费，历史流水保留，不代表取消真实商户合同。']
     if name in {'list_subscriptions', 'get_subscription'}:
         rows = d.get('items', []) if name == 'list_subscriptions' else [d]
         lines = ([page_notice(d, min(len(rows), MAX_ROWS))] if name == 'list_subscriptions' else [])
@@ -396,50 +354,6 @@ def body(name: str, result: dict) -> list[str]:
             lock = f'，锁定 {money(row["lock_amount_fen"])}' if row.get('lock_amount_fen') else ''
             lines.append(f'{kind} {literal(row.get("description") or "未提供")}，执行时间 {literal(row.get("scheduled_at"))}（UTC），'
                          f'状态 {literal(row.get("status"))}{lock}。')
-        return lines
-    if name == 'manage_scheduled_task':
-        task = d.get('task') or {}
-        lock = f'已从活期锁定 {money(task["lock_amount_fen"])}，任务结束前不能被其他付款使用。' if task.get('lock_amount_fen') else ''
-        if d.get('created'):
-            return [f'已创建自定义定时任务 {literal(task.get("description"))}，执行时间 {literal(task.get("scheduled_at"))}（UTC）。' + lock,
-                    '到时间后请在下方任务卡点击“开始执行”，NOVA 才会按描述办理；也可在卡片中取消。']
-        if not d.get('form_opened'):
-            return [f'已在下方显示定时任务 {literal(task.get("description"))} 的卡片，状态 {literal(task.get("status"))}。' + lock,
-                    '开始、完成或取消请在卡片中由本人点击。']
-        lines = ['已在下方打开定时任务表单，尚未创建。']
-        if d.get('missing_fields'):
-            lines.append('请在表单中补充：' + '、'.join(literal(item) for item in d['missing_fields']) + '。')
-        if d.get('notice'):
-            lines.append(literal(d['notice']))
-        return lines
-    if name == 'prepare_shop_purchase':
-        if d.get('created'):
-            order = d['order']
-            return [f'已提交订单：{literal(order["product_name"])} × {int(order["quantity"])}，'
-                    f'单价 {money(order["unit_price_fen"])}，合计 {money(order["total_fen"])}。',
-                    '店铺已向银行发起付款申请，尚未扣款。请在下方订单卡片选择付款账户并由本人确认付款；需要时还须本人输入验证码。']
-        lines = ['已在下方打开订单表单，尚未下单，也未付款。']
-        if d.get('missing_fields'):
-            lines.append('请在表单中补充：' + '、'.join(literal(item) for item in d['missing_fields']) + '。')
-        if d.get('notice'):
-            lines.append(literal(d['notice']))
-        lines.append('提交订单后，付款仍须本人在订单卡片中确认。')
-        return lines
-    if name == 'create_calendar_event':
-        if d.get('created'):
-            event = d['event']
-            when = literal(event['starts_at_local']) + (f' 至 {literal(event["ends_at_local"])}' if event.get('ends_at_local') else '')
-            lines = [f'已创建日程 {literal(event["title"])}，时间 {when}。']
-            if event.get('location'):
-                lines.append(f'地点：{literal(event["location"])}。')
-            lines.append('如有误，可在下方日程卡片中删除。')
-            return lines
-        lines = ['已在下方打开日程表单，尚未创建。']
-        if d.get('missing_fields'):
-            lines.append('请在表单中补充：' + '、'.join(literal(item) for item in d['missing_fields']) + '。')
-        if d.get('notice'):
-            lines.append(literal(d['notice']) + '')
-        lines.append('核对后点击“创建日程”。')
         return lines
     if name in {'list_calendar_events', 'search_calendar_events', 'get_calendar_event'}:
         rows = d.get('items', [])[:MAX_ROWS]
@@ -495,13 +409,7 @@ def body(name: str, result: dict) -> list[str]:
             lines = [f'商户 {literal(d["name"])} 共 {d["transaction_count"]} 笔流水；本次选择移动 {d["moving_count"]} 笔。',
                      *[transaction_text(r) for r in d.get('items', [])[:MAX_ROWS]], page_notice(d, min(len(d.get('items', [])),MAX_ROWS))]
         return lines + ['允许继续生成确认卡。' if d['allowed'] else '当前范围不允许此变更。', '此为只读预览，尚未修改。']
-    if name == 'prepare_bill_change':
-        card = d['card']
-        status = {'pending':'待本人确认，尚未保存','completed':'该卡片此前已确认保存','cancelled':'该卡片已取消','expired':'该卡片已过期，不能保存'}
-        return [literal(card['title']) + '；' + status[card['status']] + '。',
-                *[literal(line, 600) for line in card['lines']], literal(card['notice']),
-                '请在下方确认卡核对并点击；聊天文字不能代为确认。']
-    if name in {'manage_task_card', 'manage_collection_request', 'assess_wealth_risk', *WEALTH_CARD_TOOLS}:
+    if name in {'manage_task_card'}:
         return [result.get('reply') or '请核对可信任务卡；聊天不代为确认、验证或执行交易。']
     raise ValueError('UNSUPPORTED_EVIDENCE_SOURCE')
 
@@ -540,11 +448,9 @@ def evidence_for(index: int, item: dict) -> Evidence | None:
             'TOOL_NOT_ALLOWED': '第一阶段尚未开放该操作，请到对应工作台办理。',
             'PARAMETER_NOT_GROUNDED': '参数缺少本轮原文依据，请明确产品、数值、单位或情景假设。',
         }.get(result['error'], '暂时无法查询，请稍后重试；未取得可核验结果。')
-        if name == 'preview_card_operation' and result.get('message') and result['error'] not in {
-                'INVALID_ARGUMENTS', 'TOOL_NOT_ALLOWED', 'PARAMETER_NOT_GROUNDED'}:
-            # 银行业务规则拒绝（如状态不允许、超出上限）原样告知；未生成任务卡，卡片未变更。
-            clarification = f'银行未受理：{literal(result["message"])}。未生成任务卡，卡片未变更。'
-        if name == 'manage_collection_request' and result.get('message') and result['error'].startswith('COLLECTION_'):
+        if name == 'manage_task_card' and result.get('message') and result['error'] not in {
+                'TOOL_NOT_ALLOWED', 'PARAMETER_NOT_GROUNDED'}:
+            # 任务卡与银行业务规则的拒绝原样告知；卡片未因此改动。
             clarification = literal(result['message'])
         lines = [clarification]
     else:
@@ -569,7 +475,7 @@ def evidence_for(index: int, item: dict) -> Evidence | None:
             if value:
                 prefix.append(f'{label}：{value if isinstance(scope[key], dict) else literal(value)}。')
     kind = result.get('data_kind')
-    if kind == 'simulated_bank' or name in {'manage_task_card', 'manage_collection_request', 'assess_wealth_risk', *WEALTH_CARD_TOOLS}:
+    if kind == 'simulated_bank' or name in {'manage_task_card'}:
         prefix.append('数据类型：模拟银行数据。')
     elif kind == 'simulated_merchant':
         prefix.append(f'数据类型：模拟店铺，店铺 {literal(result.get("shop_name", "未提供"))}。')

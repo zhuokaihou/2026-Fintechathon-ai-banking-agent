@@ -806,19 +806,15 @@ def wealth_tools():
     definitions={
         'discuss_wealth_planning':(WealthPlanningDiscussionArguments,discuss_planning,
             '只读说明理财规划的理论、作用或方法；用户明确有投资办理需求、且推荐、产品查询、申购、持仓、赎回等现有功能均无法承接时，才介绍规划并邀请进入。不创建任务卡。'),
-        'assess_wealth_risk':(WealthRiskArguments,manage_risk,
-            '打开或操作本人风险评估卡。action=open 查询当前等级并显示是否重新评估的按钮；reassess 打开问卷；answer 将本轮明确回答的题目填入卡片；submit 在九题完整且本人明确声明成年完全民事行为能力后提交；confirm 须本人明确确认最新结果。'
-            'answers 是题目 ID 到从0开始的选项编号；未回答的题目留空。submit 仅在本人明确声明成年且具有完全民事行为能力时设置 adult_declared；confirm 仅在本人明确要求确认结果时设置 confirm_requested。不得猜答案或代用户声明。'),
     }
-    # 写卡统一走 wealth_card_tools（每种卡一个工具、动作显式），只读查询走 wealth_read_tools。
+    # 写卡统一走 manage_task_card（task_cards.wealth，按卡片种类、动作显式），只读查询走 wealth_read_tools。
     # WealthIntent 及其子类保留为 manage() 的内部意图结构，不再直接暴露给模型。
-    from .wealth_card_tools import wealth_card_tools
     from .wealth_read_tools import wealth_read_tools
     return {**{name:{'schema':{'type':'function','function':{'name':name,'description':description,
              'parameters':argument_type.model_json_schema()}},
              'arguments':argument_type,'execute':execute,'requires_identity':True}
             for name,(argument_type,execute,description) in definitions.items()},
-            **wealth_card_tools(), **wealth_read_tools()}
+            **wealth_read_tools()}
 
 
 async def discard_prepared(db,user,plan_id):

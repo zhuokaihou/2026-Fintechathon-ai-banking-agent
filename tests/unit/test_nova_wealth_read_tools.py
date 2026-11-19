@@ -173,7 +173,6 @@ def test_wealth_query_nodes_get_read_tools_but_not_card_tools():
     allowed = set(nova.TOOL_REGISTRY)
     query = _tools_for({'kind': 'query', 'domains': ['wealth']}, catalog, allowed)
     assert wealth_read_tools.READ_TOOL_NAMES <= query
-    from backend.app.services.ai.wealth_card_tools import CARD_TOOL_NAMES
-    assert not query & {*CARD_TOOL_NAMES, 'assess_wealth_risk'}
+    assert 'manage_task_card' not in query
     prepare = _tools_for({'kind': 'prepare', 'domains': ['wealth']}, catalog, allowed)
-    assert {*CARD_TOOL_NAMES, 'assess_wealth_risk'} <= prepare
+    assert 'manage_task_card' in prepare

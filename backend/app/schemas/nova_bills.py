@@ -83,3 +83,4 @@ class PrepareBillChange(StrictModel):
 
 class BillCardDecision(StrictModel):
     decision: Literal['confirm', 'cancel']
+    card_version: int | None = Field(default=None, ge=0, description='本人核对时看到的卡片版本；卡片已被改动时拒绝')

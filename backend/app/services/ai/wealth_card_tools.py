@@ -1,6 +1,6 @@
-"""NOVA 理财写卡工具：每种卡片一个工具，动作显式（create / update / cancel）。
+"""NOVA 理财写卡的参数与翻译层：统一任务卡工具（task_cards.wealth）按卡片种类调用这里，动作显式（create / update / cancel）。
 
-这是模型看到的接口层。参数只包含该类卡片需要的字段，金额一律为整数分；
+参数只包含该类卡片需要的字段，金额一律为整数分；
 服务端把它翻译成既有的 WealthIntent，再交给 wealth_agent.manage() 写卡。
 卡片数据结构、前端重放、风险评估拦截、回退保护、金额与引用核验都沿用 manage()。
 这里只做引用与格式核验（task_id 归属与卡片类型、金额对象唯一），不解析用户原文。
@@ -18,12 +18,12 @@ PURCHASE_STEPS = Literal['match', 'candidates', 'selected', 'amounts', 'purchase
 PLANNING_STEPS = Literal['match', 'cash_management', 'stable', 'growth', 'selected', 'budget', 'allocation', 'details']
 REDEMPTION_STEPS = Literal['redemption_input']
 
-# 卡片的 command.kind（按卡片实际工作流）→ 负责该卡片的工具
-TOOL_FOR_KIND = {'recommend': 'manage_wealth_recommendation_task', 'purchase': 'manage_wealth_recommendation_task',
-                 'clarify': 'manage_wealth_recommendation_task', 'planning': 'manage_wealth_planning_task',
-                 'positions': 'manage_wealth_redemption_task', 'redeem': 'manage_wealth_redemption_task',
-                 'assessment': 'assess_wealth_risk', 'returns': 'open_wealth_returns_card',
-                 'detail': 'open_wealth_product_view', 'compare': 'open_wealth_product_view'}
+# 卡片的 command.kind（按卡片实际工作流）→ 负责该卡片的统一任务卡类型
+TOOL_FOR_KIND = {'recommend': 'card_type=wealth_purchase', 'purchase': 'card_type=wealth_purchase',
+                 'clarify': 'card_type=wealth_purchase', 'planning': 'card_type=wealth_planning',
+                 'positions': 'card_type=wealth_redemption', 'redeem': 'card_type=wealth_redemption',
+                 'assessment': 'card_type=wealth_risk', 'returns': 'card_type=wealth_returns',
+                 'detail': 'card_type=wealth_view', 'compare': 'card_type=wealth_view'}
 
 
 # --------------------------------------------------------------------------- shared argument parts
@@ -209,7 +209,7 @@ async def _target(context, task_id: str, kinds: set[str]) -> tuple[dict | None, 
     if kind not in kinds:
         switched = '本人已在卡上把它切换为整体规划流程，' if kind != card['command']['kind'] else ''
         return None, _error('WEALTH_TASK_KIND_MISMATCH',
-                            f'{switched}该卡片由 {TOOL_FOR_KIND.get(kind, "其他理财工具")} 负责，请改用该工具。')
+                            f'{switched}该卡片属于 manage_task_card 的 {TOOL_FOR_KIND.get(kind, "其他理财卡片类型")}，请改用该类型。')
     return card, None
 
 
@@ -341,31 +341,3 @@ async def product_view(arguments: ProductViewArguments, context) -> dict:
     codes, indices, _ = _references(arguments.products)
     return await _apply({'kind': arguments.view, 'task_id': arguments.task_id,
                          'product_queries': codes, 'candidate_indices': indices}, context)
-
-
-CARD_TOOLS = {
-    'manage_wealth_recommendation_task': (PurchaseTaskArguments, purchase_task,
-        '理财推荐与申购卡：用户想理财、要推荐、想买或想投资时打开，按类别或名称展示候选供本人在卡上选择，'
-        '记录本人指定的产品与金额，推进到核对预览。用户没说类别或产品时 create 一张空白推荐表单。'
-        '只问某只产品的信息（怎么样、代码、费率、比较）时请用只读工具。'
-        'create 新开；update 补充产品、金额、换批或推进（需 task_id）；cancel 放弃。'),
-    'manage_wealth_planning_task': (PlanningTaskArguments, planning_task,
-        '整体理财规划卡：仅在本人明确要求或确认开始理财规划时 create。记录本人给出的规划金额及含义、选入的产品，推进到配置建议。'
-        '缺少预算或产品也可 create，由本人在卡上补填。'),
-    'manage_wealth_redemption_task': (RedemptionTaskArguments, redemption_task,
-        '持仓赎回卡：用户要赎回或减持时使用。指定持仓产品和数量时直接填写；未指定时打开持仓卡由本人勾选。'
-        '只是查看持仓请用 get_wealth_positions。'),
-    'open_wealth_returns_card': (ReturnsCardArguments, returns_card,
-        '打开可切换周期的整体收益卡片。只需要收益数字时请用 get_wealth_returns。'),
-    'open_wealth_product_view': (ProductViewArguments, product_view,
-        '在聊天中打开产品详情或比较卡片；从选品卡、持仓卡上查看时填写原卡 task_id，查看卡挂在原卡下，不改变原卡。'
-        '只需要文字说明时请用 get_wealth_product 或 compare_wealth_products。'),
-}
-CARD_TOOL_NAMES = frozenset(CARD_TOOLS)
-
-
-def wealth_card_tools() -> dict:
-    return {name: {'schema': {'type': 'function', 'function': {
-                'name': name, 'description': description, 'parameters': argument_type.model_json_schema()}},
-             'arguments': argument_type, 'execute': execute, 'requires_identity': True}
-            for name, (argument_type, execute, description) in CARD_TOOLS.items()}

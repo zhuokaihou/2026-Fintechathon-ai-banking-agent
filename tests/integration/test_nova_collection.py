@@ -23,6 +23,31 @@ from backend.app.services.bank import nova_conversations as bank_conversations
 from backend.app.models.nova_task import NovaSessionORM
 
 
+def collection_args(arguments: dict) -> dict:
+    """把一次收款卡操作写成统一任务卡工具 manage_task_card 的参数。"""
+    flat = dict(arguments)
+    result = {"card_type": "collection", "action": flat.pop("action")}
+    if flat.get("target_card_id"):
+        result["card_id"] = flat.pop("target_card_id")
+    flat.pop("target_card_id", None)
+    changes = {}
+    if "payers" in flat:
+        changes["payers"] = flat.pop("payers")
+    if flat.pop("clear_note", False):
+        changes["clear"] = ["note"]
+    values = {key: flat.pop(key) for key in ("amount_fen", "split_equally", "note", "receive_account_id") if key in flat}
+    if values:
+        changes["set"] = values
+    if changes:
+        result["collection"] = changes
+    return result
+
+
+def collection_call(arguments: dict) -> dict:
+    return {"function": {"name": "manage_task_card",
+                         "arguments": json.dumps(collection_args(arguments), ensure_ascii=False)}}
+
+
 @pytest.mark.asyncio
 async def test_single_collection_tool_creates_saved_and_unknown_payers(db):
     await add_contact(db, "C2", "李四", "13900000002", "小李")
@@ -30,11 +55,9 @@ async def test_single_collection_tool_creates_saved_and_unknown_payers(db):
     context = ToolContext(user_id="U1", db=db, page=PageContext(),
                           original_message="向小李和王五AA收100元", request_id=uuid4().hex,
                           session_id=conversation["session_id"])
-    result = await nova_service.execute_tool({"function": {
-        "name": "manage_collection_request", "arguments": json.dumps({
-            "action": "create", "payers": named("set", "小李", "王五"),
-            "amount_fen": 10000, "split_equally": True,
-        }, ensure_ascii=False)}}, context)
+    result = await nova_service.execute_tool(collection_call({
+        "action": "create", "payers": named("set", "小李", "王五"),
+        "amount_fen": 10000, "split_equally": True}), context)
     assert "error" not in result, result
     card = result["collection_cards"][0]
     assert card["selected_payer_user_ids"] == ["U2"]
@@ -48,8 +71,7 @@ async def test_collection_tool_creates_draft_before_payer_is_known(db):
     context = ToolContext(user_id="U1", db=db, page=PageContext(),
                           original_message="向联系人发起收款", request_id=uuid4().hex,
                           session_id=conversation["session_id"])
-    result = await nova_service.execute_tool({"function": {
-        "name": "manage_collection_request", "arguments": '{"action":"create"}'}}, context)
+    result = await nova_service.execute_tool(collection_call({"action": "create"}), context)
     assert "error" not in result, result
     card = result["collection_cards"][0]
     assert card["status"] == "DRAFT"
@@ -63,12 +85,9 @@ async def test_single_collection_tool_drops_invalid_receive_account_only(db):
     context = ToolContext(user_id="U1", db=db, page=PageContext(),
                           original_message="向李四收100元", request_id=uuid4().hex,
                           session_id=conversation["session_id"])
-    result = await nova_service.execute_tool({"function": {
-        "name": "manage_collection_request", "arguments": json.dumps({
-            "action": "create", "payers": named("set", "李四"),
-            "amount_fen": 10000, "split_equally": True,
-            "receive_account_id": "A2",
-        }, ensure_ascii=False)}}, context)
+    result = await nova_service.execute_tool(collection_call({
+        "action": "create", "payers": named("set", "李四"),
+        "amount_fen": 10000, "split_equally": True, "receive_account_id": "A2"}), context)
     assert "error" not in result, result
     card = result["collection_cards"][0]
     assert card["selected_payer_user_ids"] == ["U2"]
@@ -117,7 +136,7 @@ class ScriptedModel:
         payload = json.loads(kwargs["messages"][1]["content"])
         message = payload["message"]
         if schema is nova_runtime.ToolSelection:
-            return SimpleNamespace(data=schema(tool_names=["manage_collection_request"]))
+            return SimpleNamespace(data=schema(tool_names=["manage_task_card"]))
         assert schema is nova_runtime.ToolPlan
         active = payload["system_status"]
         cards = [item for item in active.get("unfinished_execute_tasks", [])
@@ -150,7 +169,7 @@ class ScriptedModel:
                     collection_manager.CLARIFICATIONS["target_draft"]))
             arguments["target_card_id"] = target
         return SimpleNamespace(data=schema(calls=[nova_runtime.PlannedCall(
-            name="manage_collection_request", arguments=arguments)]))
+            name="manage_task_card", arguments=collection_args(arguments))]))
 
     async def with_tools(self, **kwargs):
         return SimpleNamespace(data={"role": "assistant", "content": None, "tool_calls": []})
@@ -205,7 +224,7 @@ async def test_collection_prefills_saved_alias_and_unknown_contact(db, monkeypat
         result = (next(json.loads(line[6:]) for line in response.text.splitlines()
                        if line.startswith("data: ") and json.loads(line[6:]).get("type") == "done")
                   if endpoint.endswith("stream") else response.json())
-        assert [item["name"] for item in result["tool_calls"]].count("manage_collection_request") == 1
+        assert [item["name"] for item in result["tool_calls"]].count("manage_task_card") == 1
         assert all(item["name"] != "inspect_collection_request" for item in result["tool_calls"])
         assert "返回资料不完整" not in result["reply"]
         assert result["transfer_tasks"] == []
@@ -246,28 +265,25 @@ async def test_collection_refresh_and_explicit_send(db, monkeypatch):
         assert not calls
         blocked = await client.post(
             f"/api/v1/nova/task-sessions/{result['session_id']}/collections/{card['collection_id']}/send",
-            json={"session_version": result["session_version"], "payer_user_ids": ["U2"],
-                  "receive_account_id": "A0", "amount": 100, "note": "", "split_equally": False})
+            json={"card_version": card_version(card)})
         assert blocked.status_code == 422
         assert not calls
         await add_wangwu(db)
         refreshed = await client.post(
             f"/api/v1/nova/task-sessions/{result['session_id']}/collections/{card['collection_id']}/refresh",
-            json={"session_version": result["session_version"]})
+            json={})
         assert refreshed.status_code == 200, refreshed.text
         data = refreshed.json()
         assert data["collection_cards"][0]["unknown_names"] == []
         assert set(data["collection_cards"][0]["selected_payer_user_ids"]) == {"U2", "U3"}
         wrong_account = await client.post(
             f"/api/v1/nova/task-sessions/{result['session_id']}/collections/{card['collection_id']}/send",
-            json={"session_version": data["session_version"], "payer_user_ids": ["U2", "U3"],
-                  "receive_account_id": "A2", "amount": 100, "note": "测试", "split_equally": False})
+            json={"card_version": card_version(card)})
         assert wrong_account.status_code == 422
         assert len(calls) == 0
         sent = await client.post(
             f"/api/v1/nova/task-sessions/{result['session_id']}/collections/{card['collection_id']}/send",
-            json={"session_version": data["session_version"], "payer_user_ids": ["U2", "U3"],
-                  "receive_account_id": "A1", "amount": 100, "note": "测试", "split_equally": False})
+            json={"card_version": card_version(card)})
         assert sent.status_code == 200, sent.text
         assert sent.json()["collection_cards"][0]["status"] == "SENT"
         assert sent.json()["collection_cards"][0]["payment_request_ids"] == ["PR-1", "PR-2"]
@@ -296,11 +312,10 @@ async def test_ambiguous_saved_name_needs_one_card_selection(db, monkeypatch):
         assert card["selected_payer_user_ids"] == []
         assert card["ambiguous_names"] == ["李四"]
         url = f"/api/v1/nova/task-sessions/{result['session_id']}/collections/{card['collection_id']}/send"
-        payload = {"session_version": result["session_version"], "payer_user_ids": ["U2", "U3"],
-                   "receive_account_id": "A1", "amount": 100, "split_equally": False, "note": ""}
-        assert (await client.post(url, json=payload)).status_code == 422
-        payload["payer_user_ids"] = ["U2"]
-        sent = await client.post(url, json=payload)
+        assert (await client.post(url, json={"card_version": card_version(card)})).status_code == 422
+        picked = await client.post(f"/api/v1/nova/task-sessions/{result['session_id']}/cards/collection/{card['collection_id']}/changes",
+                                   json={"request_id": uuid4().hex, "card_version": card_version(card), "changes": {"select": ["U2"]}})
+        sent = await client.post(url, json={"card_version": picked.json()["card"]["version"]})
         assert sent.status_code == 200, sent.text
         assert calls[0]["payer_user_ids"] == ["U2"]
 
@@ -310,17 +325,76 @@ async def test_ambiguous_saved_name_needs_one_card_selection(db, monkeypatch):
     "continues_clarification",
 ])
 def test_collection_tool_rejects_removed_fields(field):
+    from backend.app.services.ai.task_cards import ManageTaskCardArguments
     with pytest.raises(ValidationError):
-        collection_manager.ManageCollectionRequestArguments.model_validate({
-            "action": "create", field: "旧参数",
+        ManageTaskCardArguments.model_validate({
+            "card_type": "collection", "action": "create", "collection": {field: "旧参数"},
         })
 
 
 def test_collection_tool_rejects_payer_quotes():
+    from backend.app.services.ai.task_cards import ManageTaskCardArguments
     with pytest.raises(ValidationError):
-        collection_manager.ManageCollectionRequestArguments.model_validate({
-            "action": "create", "payers": {**named("set", "李四"), "quote": "李四"},
+        ManageTaskCardArguments.model_validate({
+            "card_type": "collection", "action": "create",
+            "collection": {"payers": {**named("set", "李四"), "quote": "李四"}},
         })
+
+
+def card_version(card: dict) -> int:
+    return card["card"]["version"]
+
+
+@pytest.mark.asyncio
+async def test_user_and_model_edit_the_same_collection_card_then_user_sends(db, monkeypatch):
+    """本人在卡上勾选付款人、改金额，与 NOVA 修改写的是同一张卡；发出申请只按卡上内容发送。"""
+    calls = []
+
+    async def fake_batch(**kwargs):
+        calls.append(kwargs)
+        return [{"payment_request_id": f"PR-{index}"} for index, _ in enumerate(kwargs["payer_user_ids"])]
+
+    monkeypatch.setattr(collection_manager, "create_payment_request_batch", fake_batch)
+    await add_contact(db, "C2", "李四", "13900000002", "小李")
+    conversation = await bank_conversations.create(db, "U1")
+    session_id = conversation["session_id"]
+    context = ToolContext(user_id="U1", db=db, page=PageContext(), original_message="向小李和王五各收100元",
+                          request_id=uuid4().hex, session_id=session_id)
+    created = await nova_service.execute_tool(collection_call({
+        "action": "create", "payers": named("set", "小李", "王五"), "amount_fen": 10000, "split_equally": False}), context)
+    card = created["card"]
+    assert card["unknown_names"] == ["王五"] and "待补全联系人：王五" in card["missing_fields"]
+    assert [item["option_id"] for item in card["options"]["payers"] if item["selected"]] == ["U2"]
+    async with client_for(db) as client:
+        base = f"/api/v1/nova/task-sessions/{session_id}"
+        url = f"{base}/collections/{card['card_id']}/send"
+        assert (await client.post(url, json={"card_version": card["version"]})).status_code == 422
+        await add_wangwu(db)
+        refreshed = (await client.post(f"{base}/collections/{card['card_id']}/refresh", json={})).json()
+        card = refreshed["collection_cards"][0]["card"]
+        assert card["unknown_names"] == [] and {item["option_id"] for item in card["options"]["payers"] if item["selected"]} == {"U2", "U3"}
+        # 本人取消勾选王五、改金额；NOVA 读卡看到同样的内容。
+        edited = await client.post(f"{base}/cards/collection/{card['card_id']}/changes", json={
+            "request_id": uuid4().hex, "card_version": card["version"],
+            "changes": {"deselect": ["U3"], "set": {"amount_fen": 8000, "note": "聚餐"}}})
+        assert edited.status_code == 200, edited.text
+        card = edited.json()["card"]
+        read = await nova_service.execute_tool({"function": {"name": "manage_task_card", "arguments": json.dumps({
+            "card_type": "collection", "action": "read", "card_id": card["card_id"]})}}, context)
+        assert read["card"]["fields"]["amount_fen"] == 8000
+        assert [item["option_id"] for item in read["card"]["options"]["payers"] if item["selected"]] == ["U2"]
+        # NOVA 用同样的勾选操作把王五加回来。
+        added = await nova_service.execute_tool({"function": {"name": "manage_task_card", "arguments": json.dumps({
+            "card_type": "collection", "action": "update", "card_id": card["card_id"],
+            "collection": {"select": ["U3"]}})}}, context)
+        assert "添加付款人王五" in added["reply"]
+        card = added["card"]
+        stale = await client.post(url, json={"card_version": card["version"] - 1})
+        assert stale.status_code == 409
+        sent = await client.post(url, json={"card_version": card["version"]})
+        assert sent.status_code == 200, sent.text
+        assert sent.json()["collection_cards"][0]["status"] == "SENT"
+        assert calls[0]["payer_user_ids"] == ["U2", "U3"] and calls[0]["amount"] == 80 and calls[0]["note"] == "聚餐"
 
 
 @pytest.mark.asyncio
@@ -402,7 +476,7 @@ async def test_collection_uses_one_business_tool_for_all_saved_contacts(db, monk
     await add_contact(db, "C2", "李四", "13900000002", "小李")
     async with client_for(db) as client:
         data = await say(client, "向我的联系人列表里所有人发起收款")
-    assert [call["name"] for call in data["tool_calls"]].count("manage_collection_request") == 1
+    assert [call["name"] for call in data["tool_calls"]].count("manage_task_card") == 1
     assert "inspect_collection_request" not in nova_service.TOOL_REGISTRY
     assert data["collection_cards"][0]["selected_payer_user_ids"] == ["U2"]
     assert data["collection_cards"][0]["requested_names"] == []

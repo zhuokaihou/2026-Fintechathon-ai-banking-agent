@@ -97,7 +97,7 @@ def test_latest_failed_identical_query_does_not_fall_back_to_previous_success():
     ({'data': {'totals': {'available_fen': 100}, 'asset_summary': {
         'total_assets_fen': None, 'valuation_complete': False}}}, 'get_financial_overview', '尚未核实'),
     ({'data': {'scenario_end_fen': 100, 'scenario_saving_fen': 50}}, 'project_cashflow', '不表示已节省或到账'),
-    ({'data': {'requires_mfa': True, 'changes': [], 'executed': False}}, 'preview_card_operation', '尚未执行'),
+    ({'reply': '银行已为设置交易限额生成确认信息，尚未执行。', 'card': {'card_type': 'card_operation'}}, 'manage_task_card', '尚未执行'),
 ])
 def test_business_meaning_comes_from_service_templates(source, name, fragment):
     reply = ground_reply({'mode': 'model', 'reply': '所有操作均已成功',

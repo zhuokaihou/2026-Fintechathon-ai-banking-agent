@@ -109,7 +109,8 @@ async def test_wealth_invented_quantities_leave_no_draft_order_or_hold(store, mo
 async def test_hallucinated_card_amount_and_scenario_are_rejected_before_business(db):
     ctx = ToolContext('U1', db, PageContext(), original_message='查一下我的卡片限额与现金流')
     for name, arguments in [
-        ('preview_card_operation', {'action': 'card_adjust_credit_limit', 'card_id': 'A1', 'credit_limit': '10000'}),
+        ('manage_task_card', {'action': 'create', 'card_type': 'card_operation', 'card_operation': {
+            'set': {'action': 'card_adjust_credit_limit', 'card_id': 'A1', 'credit_limit': '10000'}}}),
         ('project_cashflow', {'reductions': [{'category': 'dining', 'percent': 20}]}),
         ('project_cashflow', {'excluded_subscription_ids': ['invented-subscription']}),
     ]:

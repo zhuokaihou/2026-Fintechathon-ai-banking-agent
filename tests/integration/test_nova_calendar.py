@@ -215,14 +215,19 @@ async def test_calendar_mutation_requires_user_confirmation_and_supports_bulk_fi
         def at(request_id):
             return replace(ctx(db), session_id=session_id, request_id=request_id)
 
-        add = await nova.execute_tool(call('manipulate_calender_event', {
-            'action': 'add', 'title': '项目会', 'start_date': '2026-10-15', 'start_time': '09:00',
-            'end_time': '10:00'}), at('R1'))
-        assert add['task_opened'] and await db.scalar(select(func.count()).select_from(CalendarEventORM)) == 0
-        updated = await nova.execute_tool(call('manipulate_calender_event', {
-            'action': 'add', 'task_entry_id': add['entry_id'], 'location': '一号会议室'}), at('R1-update'))
-        assert updated['task_updated'] and updated['entry_id'] == add['entry_id']
-        assert updated['changes']['location'] == '一号会议室'
+        def card(action, payload, card_id=None):
+            arguments = {'card_type': 'calendar', 'action': action, 'calendar': payload}
+            if card_id:
+                arguments['card_id'] = card_id
+            return call('manage_task_card', arguments)
+
+        add = await nova.execute_tool(card('create', {'action': 'add', 'set': {
+            'title': '项目会', 'start_date': '2026-10-15', 'start_time': '09:00', 'end_time': '10:00'}}), at('R1'))
+        assert add['card']['fields']['title'] == '项目会', add
+        assert await db.scalar(select(func.count()).select_from(CalendarEventORM)) == 0
+        updated = await nova.execute_tool(card('update', {'set': {'location': '一号会议室'}}, add['card_id']), at('R1-update'))
+        assert updated['card_id'] == add['card_id'] and updated['changed'] == ['地点']
+        assert updated['card']['fields']['location'] == '一号会议室'
 
         app = FastAPI()
         app.include_router(router)
@@ -232,24 +237,38 @@ async def test_calendar_mutation_requires_user_confirmation_and_supports_bulk_fi
         app.dependency_overrides[get_db] = use_db
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
             base = f"/api/v1/nova/task-sessions/{session_id}/calendar-tasks/"
-            response = await client.post(base + add['entry_id'] + '/confirm', json={'changes': {}})
+            # 本人在卡片上改结束时间：与模型修改走同一个接口和处理器。
+            cards = f"/api/v1/nova/task-sessions/{session_id}/cards/calendar/"
+            edited = await client.post(cards + add['card_id'] + '/changes', json={
+                'request_id': 'user-edit-1', 'card_version': updated['card']['version'],
+                'changes': {'set': {'end_time': '10:30'}}})
+            assert edited.status_code == 200, edited.text
+            stale = await client.post(base + add['card_id'] + '/confirm', json={'card_version': updated['card']['version']})
+            assert stale.status_code == 409
+            response = await client.post(base + add['card_id'] + '/confirm', json={'card_version': edited.json()['card']['version']})
             assert response.status_code == 200, response.text
             assert len(response.json()['calendar_tasks'][0]['result']) == 1
+            assert response.json()['calendar_tasks'][0]['card']['status'] == 'COMPLETED'
+            created = await db.scalar(select(CalendarEventORM).where(CalendarEventORM.user_id == 'U1'))
+            assert events.utc(created.ends_at).astimezone(__import__('zoneinfo').ZoneInfo('Asia/Shanghai')).strftime('%H:%M') == '10:30'
+
             assert await db.scalar(select(func.count()).select_from(CalendarEventORM)) == 1
             await events.create_event('U1', CalendarEventCreate(title='项目会', starts_at='2026-10-16T09:00:00+08:00'))
             await events.create_event('U2', CalendarEventCreate(title='项目会', starts_at='2026-10-17T09:00:00+08:00'))
-            modify = await nova.execute_tool(call('manipulate_calender_event', {
-                'action': 'modify', 'match_title': '项目会', 'start_time': '11:00'}), at('R2'))
-            assert modify['matched_count'] == 2
-            assert all(item['starts_at_local'][11:16] == '09:00' for item in modify['targets'])
-            response = await client.post(base + modify['entry_id'] + '/confirm', json={'changes': {}})
+            modify = await nova.execute_tool(card('create', {'action': 'modify', 'targets': {'match_title': '项目会'},
+                                                                'set': {'start_time': '11:00'}}), at('R2'))
+            targets = modify['card']['options']['targets']
+            assert len(targets) == 2
+            assert all(item['starts_at_local'][11:16] == '09:00' for item in targets if item['starts_at_local'][:10] == '2026-10-16')
+            response = await client.post(base + modify['card_id'] + '/confirm', json={'card_version': modify['card']['version']})
             assert response.status_code == 200, response.text
             ours = (await db.scalars(select(CalendarEventORM).where(CalendarEventORM.user_id == 'U1'))).all()
             assert all(events.utc(item.starts_at).astimezone(__import__('zoneinfo').ZoneInfo('Asia/Shanghai')).hour == 11 for item in ours)
-            remove = await nova.execute_tool(call('manipulate_calender_event', {
-                'action': 'delete', 'match_title': '项目会', 'match_time': '11:00'}), at('R3'))
-            assert remove['matched_count'] == 2
-            response = await client.post(base + remove['entry_id'] + '/confirm', json={'changes': {}})
+            remove = await nova.execute_tool(card('create', {'action': 'delete', 'targets': {
+                'match_title': '项目会', 'match_time': '11:00'}}), at('R3'))
+            assert len(remove['card']['options']['targets']) == 2
+            assert remove['card']['editable'] is False
+            response = await client.post(base + remove['card_id'] + '/confirm', json={'card_version': remove['card']['version']})
             assert response.status_code == 200, response.text
             assert len((await get_session(db, 'U1', session_id))['calendar_tasks']) == 3
             assert await db.scalar(select(func.count()).select_from(CalendarEventORM).where(CalendarEventORM.user_id == 'U1')) == 0

@@ -41,9 +41,16 @@ async def setup(db, message='把这笔消费改为学习', request='bill-request
         session_id=session['session_id'], request_id=request)
 
 
-async def prepare(ctx, change):
-    return await nova.execute_tool(call('prepare_bill_change', {
-        'change':change}), ctx)
+async def prepare(ctx, change, card_id=None):
+    arguments = {'action': 'update' if card_id else 'create', 'card_type': 'bill', 'bill': {'change': change}}
+    if card_id:
+        arguments['card_id'] = card_id
+    return await nova.execute_tool(call('manage_task_card', arguments), ctx)
+
+
+def public(result):
+    """统一任务卡结果中这张确认卡的公开视图（与本人在卡片接口看到的一致）。"""
+    return next(item for item in result['bill_actions'] if item['action_id'] == result['card_id'])
 
 
 @pytest.mark.asyncio
@@ -53,15 +60,15 @@ async def test_classification_preview_does_not_write_confirm_is_idempotent_and_r
     count = await db.scalar(select(func.count()).select_from(BillMetadataEventORM))
     result = await prepare(ctx, {'action':'classification','category':'education','expected_version':0})
     assert 'error' not in result, result
-    card = result['data']['card']
-    assert card['status'] == 'pending' and result['data']['executed'] is False
-    assert card['action_id'] in (await prepare(ctx, {'action':'classification','category':'education','expected_version':0}))['data']['card']['action_id']
+    card = public(result)
+    assert card['status'] == 'pending' and result['card']['status'] == 'AWAITING_CONFIRMATION'
+    assert card['action_id'] in public(await prepare(ctx, {'action':'classification','category':'education','expected_version':0}))['action_id']
     detail = (await nova.execute_tool(call('get_transaction'), ctx))['data']
     assert detail['category'] == 'dining' and detail['classification_version'] == 0
     assert await db.scalar(select(func.count()).select_from(BillMetadataEventORM)) == count
     stored = await db.get(NovaBillActionORM, card['action_id'])
     assert ctx.original_message not in stored.payload_ciphertext
-    evidence = evidence_for(0, {'name':'prepare_bill_change','result':result})
+    evidence = evidence_for(0, {'name':'manage_task_card','result':result})
     assert evidence.outcome == 'success' and '尚未保存' in evidence.text
     confirmed = await nova_bills.decide(db, 'U1', ctx.session_id, card['action_id'], 'confirm')
     assert confirmed['status'] == 'completed'
@@ -80,8 +87,8 @@ async def test_stale_cards_expiry_cancel_and_ownership(db):
     # browser clients); the Agent's single-task switch is tested separately.
     ctx = await setup(db, '把总预算设为1000元')
     change = {'action':'budget','month':'2026-09','amount_fen':100000,'expected_version':0}
-    first = (await prepare(ctx, change))['data']['card']
-    second = (await prepare(replace(ctx, request_id='bill-request-0002'), {**change,'amount_fen':200000}))['data']['card']
+    first = public(await prepare(ctx, change))
+    second = public(await prepare(replace(ctx, request_id='bill-request-0002'), {**change,'amount_fen':200000}))
     assert await db.scalar(select(func.count()).select_from(BillBudgetORM)) == 0
     await nova_bills.decide(db, 'U1', ctx.session_id, first['action_id'], 'confirm')
     with pytest.raises(BankError, match='预算已更新'):
@@ -92,7 +99,7 @@ async def test_stale_cards_expiry_cancel_and_ownership(db):
     with pytest.raises(BankError):
         await nova_bills.decide(db, 'U1', ctx.session_id, second['action_id'], 'confirm')
     await db.rollback()
-    third = (await prepare(replace(ctx, request_id='bill-request-0003'), {**change,'expected_version':1}))['data']['card']
+    third = public(await prepare(replace(ctx, request_id='bill-request-0003'), {**change,'expected_version':1}))
     row = await db.get(NovaBillActionORM, third['action_id'])
     row.expires_at = utc_now() - timedelta(seconds=1)
     await db.commit()
@@ -122,7 +129,7 @@ async def test_supported_preferences_share_page_services_and_never_move_money(db
     before = [(a.account_id,a.balance_fen) for a in (await db.scalars(select(AccountORM))).all()]
     response = await prepare(ctx, change)
     assert 'error' not in response, response
-    card = response['data']['card']
+    card = public(response)
     assert (await nova_bills.decide(db,'U1',ctx.session_id,card['action_id'],'confirm'))['status'] == 'completed'
     assert [(a.account_id,a.balance_fen) for a in (await db.scalars(select(AccountORM))).all()] == before
     assert await db.scalar(select(func.count()).select_from(TransactionORM)) == 2
@@ -149,7 +156,8 @@ async def test_invalid_or_unowned_proposals_never_create_a_card(db):
     ]:
         result = await prepare(ctx,change)
         assert result.get('error') == error, result
-    assert 'request_quote' not in nova.TOOL_REGISTRY['prepare_bill_change']['arguments'].model_fields
+    from backend.app.services.ai.task_cards.bill import BillChanges
+    assert set(BillChanges.model_fields) == {'change'} and 'prepare_bill_change' not in nova.TOOL_REGISTRY
     assert (await prepare(ctx,{'action':'budget','month':'2026-09','amount_fen':1.1}))['error'] == 'INVALID_ARGUMENTS'
     assert (await prepare(ctx,{'action':'refresh_foundations','user_id':'U2'}))['error'] == 'INVALID_ARGUMENTS'
     assert await db.scalar(select(func.count()).select_from(NovaBillActionORM)) == 0
@@ -157,9 +165,32 @@ async def test_invalid_or_unowned_proposals_never_create_a_card(db):
 
 
 @pytest.mark.asyncio
+async def test_agent_revises_the_same_card_and_user_confirms_only_the_version_seen(db):
+    ctx = await setup(db, '把总预算设为1000元')
+    change = {'action':'budget','month':'2026-09','amount_fen':100000,'expected_version':0}
+    created = await prepare(ctx, change)
+    card_id, seen = created['card_id'], created['card']['version']
+    assert '尚未保存' in created['reply']
+    revised = await prepare(replace(ctx, request_id='bill-request-0002'), {**change, 'amount_fen':150000}, card_id)
+    assert revised['card_id'] == card_id and revised['changed'] == ['修改内容']
+    assert revised['card']['version'] == seen + 1 and '1,500.00' in ''.join(revised['card']['lines'])
+    same = await prepare(replace(ctx, request_id='bill-request-0003'), {**change, 'amount_fen':150000}, card_id)
+    assert same['error'] == 'BILL_CARD_NO_CHANGE'
+    assert await db.scalar(select(func.count()).select_from(NovaBillActionORM)) == 1
+    # 本人核对的是旧版本时拒绝，按最新版本确认才保存。
+    with pytest.raises(BankError, match='已更新'):
+        await nova_bills.decide(db, 'U1', ctx.session_id, card_id, 'confirm', seen)
+    await db.rollback()
+    done = await nova_bills.decide(db, 'U1', ctx.session_id, card_id, 'confirm', seen + 1)
+    assert done['status'] == 'completed' and (await db.scalar(select(BillBudgetORM))).amount_fen == 150000
+    finished = await prepare(replace(ctx, request_id='bill-request-0004'), change, card_id)
+    assert finished['error'] == 'BILL_ACTION_FINISHED'
+
+
+@pytest.mark.asyncio
 async def test_trusted_api_auth_and_immutable_confirmation_payload(db):
     ctx = await setup(db,'设置预算')
-    card = (await prepare(ctx,{'action':'budget','month':'2026-09','amount_fen':100000}))['data']['card']
+    card = public(await prepare(ctx,{'action':'budget','month':'2026-09','amount_fen':100000}))
     app = FastAPI(); app.include_router(router)
     async def override(): yield db
     app.dependency_overrides[get_db] = override
@@ -187,7 +218,7 @@ async def test_merchant_rule_alias_merge_undo_and_split_use_bound_previews(db):
     async def confirm(change):
         response = await prepare(ctx,change)
         assert 'error' not in response,response
-        card = response['data']['card']
+        card = public(response)
         await nova_bills.decide(db,'U1',ctx.session_id,card['action_id'],'confirm')
     await confirm({'action':'merchant_alias','merchant_id':target,'name':'书店别名'})
     matched = (await nova.execute_tool(call('get_bill_catalog',{'section':'merchants','name':'书店别名'}),ctx))['data']
@@ -221,17 +252,17 @@ async def test_anomaly_reviews_and_recurring_toggles_are_visible_to_nova(db):
         'anomaly_id':item['anomaly_id'],'fingerprint':item['fingerprint'],'status':'normal','note':'已人工核对',
         'expected_version':item['review_version']})
     assert 'error' not in response,response
-    await nova_bills.decide(db,'U1',ctx.session_id,response['data']['card']['action_id'],'confirm')
+    await nova_bills.decide(db,'U1',ctx.session_id,public(response)['action_id'],'confirm')
     reviewed = await nova.execute_tool(call('list_bill_anomalies',{'review_status':'normal'}),ctx)
     assert reviewed['data']['items'][0]['review_note']=='已人工核对'
     assert '已人工核对' in evidence_for(0,{'name':'list_bill_anomalies','result':reviewed}).text
     response = await prepare(ctx,{'action':'recurring_plan','name':'周期测试','account_id':'A1','kind':'expense',
         'frequency':'WEEKLY','amount_fen':100,'anchor_at':'2026-10-28T12:00:00+08:00'})
-    await nova_bills.decide(db,'U1',ctx.session_id,response['data']['card']['action_id'],'confirm')
+    await nova_bills.decide(db,'U1',ctx.session_id,public(response)['action_id'],'confirm')
     cycle = (await nova.execute_tool(call('list_recurring_records'),ctx))['data']['items'][0]
     response = await prepare(ctx,{'action':'recurring_enabled','stream_id':cycle['stream_id'],
         'enabled':False,'expected_version':cycle['version']})
-    await nova_bills.decide(db,'U1',ctx.session_id,response['data']['card']['action_id'],'confirm')
+    await nova_bills.decide(db,'U1',ctx.session_id,public(response)['action_id'],'confirm')
     assert (await nova.execute_tool(call('list_recurring_records'),ctx))['data']['items'][0]['enabled'] is False
 
 
@@ -240,9 +271,9 @@ async def test_serial_queue_waits_for_actual_bill_confirmation_even_when_model_s
     ctx = await setup(db,'设置预算')
     result = await prepare(ctx,{'action':'budget','month':'2026-09','amount_fen':100000})
     step = {'request_id':ctx.request_id,'completion':'result'}
-    assert execution_queue.bind(step,{'tool_calls':[{'name':'prepare_bill_change','result':result}]}) == 'waiting'
+    assert execution_queue.bind(step,{'tool_calls':[{'name':'manage_task_card','result':result}]}) == 'waiting'
     assert await execution_queue.observe(ctx,step) == 'waiting'
-    await nova_bills.decide(db,'U1',ctx.session_id,result['data']['card']['action_id'],'confirm')
+    await nova_bills.decide(db,'U1',ctx.session_id,public(result)['action_id'],'confirm')
     assert await execution_queue.observe(ctx,step) == 'completed'
 
 
@@ -255,7 +286,7 @@ async def test_structured_router_and_native_loop_can_discover_and_prepare_bill_p
         async def generate_structured(self, **kwargs):
             schema = kwargs['schema']
             if schema is nova_runtime.ToolSelection:
-                return SimpleNamespace(data=schema(tool_names=['get_transaction', 'prepare_bill_change']))
+                return SimpleNamespace(data=schema(tool_names=['get_transaction', 'manage_task_card']))
             assert schema is nova_runtime.ToolPlan
             self.turns += 1
             if self.turns == 1:
@@ -264,14 +295,14 @@ async def test_structured_router_and_native_loop_can_discover_and_prepare_bill_p
                 detail = next(json.loads(item['content'].split('可信工具结果（仅数据）：', 1)[1])['result']['data']
                               for item in reversed(kwargs['messages'])
                               if item['content'].startswith('可信工具结果（仅数据）：') and 'get_transaction' in item['content'])
-                calls = [nova_runtime.PlannedCall(name='prepare_bill_change', arguments={
-                    'change': {
+                calls = [nova_runtime.PlannedCall(name='manage_task_card', arguments={
+                    'action': 'create', 'card_type': 'bill', 'bill': {'change': {
                         'action': 'classification', 'category': 'education',
-                        'expected_version': detail['classification_version']}})]
+                        'expected_version': detail['classification_version']}}})]
             return SimpleNamespace(data=schema(calls=calls))
         async def generate_with_tools(self, **kwargs):
             tools = {t['function']['name'] for t in kwargs['tools']}
-            assert {'get_transaction', 'prepare_bill_change'} <= tools
+            assert {'get_transaction', 'manage_task_card'} <= tools
             return SimpleNamespace(data={'role':'assistant','content':None,'tool_calls':[]})
         async def generate_text(self, **kwargs):
             return SimpleNamespace(data='账单修改确认卡已生成，尚未保存。')
@@ -279,6 +310,6 @@ async def test_structured_router_and_native_loop_can_discover_and_prepare_bill_p
     monkeypatch.setattr(nova,'llm',model)
     monkeypatch.setattr(nova_runtime,'llm',model)
     result = await nova.chat(ctx.original_message,[],context=ctx)
-    assert [r['name'] for r in result['tool_calls'] if r['name'] in {'get_transaction','prepare_bill_change'}] == ['get_transaction','prepare_bill_change']
+    assert [r['name'] for r in result['tool_calls'] if r['name'] in {'get_transaction','manage_task_card'}] == ['get_transaction','manage_task_card']
     assert '尚未保存' in result['reply']
     assert (await nova.execute_tool(call('get_transaction'),ctx))['data']['classification_version'] == 0

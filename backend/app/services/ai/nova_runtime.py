@@ -34,25 +34,26 @@ class ToolPlan(BaseModel):
     clarification: str | None = Field(default=None, max_length=300)
 
 
-from .wealth_card_tools import CARD_TOOL_NAMES as WEALTH_CARD_TOOLS
-WEALTH_TOOLS = {'assess_wealth_risk', *WEALTH_CARD_TOOLS}
-# 只读理财工具不建卡，不计入 WEALTH_TOOLS（办理类工具），但同样需要理财业务规则。
+# 理财办理类操作都通过统一任务卡工具；只读理财工具不建卡，但同样需要理财业务规则。
 from .wealth_read_tools import READ_TOOL_NAMES as WEALTH_READ_TOOLS
+from .task_cards import TOOL_NAME as TASK_CARD_TOOL
+WEALTH_TOOLS = {TASK_CARD_TOOL}
 
 CALENDAR_READ_TOOLS = {'search_calendar_events', 'list_calendar_events', 'get_calendar_event'}
+# (Skill, 标题, 触发工具, 业务域)。统一任务卡工具服务所有业务，选中它时只加载当前节点业务域的 Skill。
 SKILL_CONTEXTS = (
-    ('collection', '收款业务规则', {'manage_collection_request', 'manage_payment_requests'}),
-    ('transfer', '转账业务规则', {'manage_task_card'}),
-    ('wealth', '理财业务规则', WEALTH_TOOLS | WEALTH_READ_TOOLS),
+    ('collection', '收款业务规则', {TASK_CARD_TOOL, 'list_payment_requests'}, {'collection'}),
+    ('transfer', '转账业务规则', {TASK_CARD_TOOL}, {'transfer'}),
+    ('wealth', '理财业务规则', {TASK_CARD_TOOL} | WEALTH_READ_TOOLS, {'wealth'}),
     ('bills', '账单业务规则', {'get_bill_analysis', 'get_bill_catalog', 'list_bill_anomalies',
-                            'preview_bill_merchant_change', 'prepare_bill_change', 'get_budget_status',
-                            'list_forecast_reviews', 'list_recurring_records', 'project_cashflow'}),
-    ('card', '卡片业务规则', {'preview_card_operation'}),
-    ('subscription', '订阅业务规则', {'manage_subscription_task'}),
-    ('calendar', '日历业务规则', {'manipulate_calender_event'}),
-    ('shop', '店铺业务规则', {'prepare_shop_purchase'}),
-    ('scheduled', '定时任务业务规则', {'manage_scheduled_task', 'list_scheduled_tasks'}),
-    ('calendar_query', '日历信息查询规则', CALENDAR_READ_TOOLS),
+                            'preview_bill_merchant_change', TASK_CARD_TOOL, 'get_budget_status',
+                            'list_forecast_reviews', 'list_recurring_records', 'project_cashflow'}, {'bills', 'planning'}),
+    ('card', '卡片业务规则', {TASK_CARD_TOOL}, {'cards'}),
+    ('subscription', '订阅业务规则', {TASK_CARD_TOOL}, {'subscriptions'}),
+    ('calendar', '日历业务规则', {TASK_CARD_TOOL}, {'calendar'}),
+    ('shop', '店铺业务规则', {TASK_CARD_TOOL}, {'shops'}),
+    ('scheduled', '定时任务业务规则', {TASK_CARD_TOOL, 'list_scheduled_tasks'}, {'scheduled_tasks'}),
+    ('calendar_query', '日历信息查询规则', CALENDAR_READ_TOOLS, {'calendar'}),
 )
 
 
@@ -60,19 +61,21 @@ def augment_tools(selected: set[str], selection: ToolSelection, allowed: set[str
     """Merge this model selection with the tools needed by existing runtime rules."""
     # 每一轮选出来的都加进selected
     augmented = selected | (set(selection.tool_names) & allowed)
-    if 'preview_card_operation' in augmented:
-        augmented.add('list_cards')
-    if 'prepare_shop_purchase' in augmented:
-        augmented.add('list_shop_products')
     if augmented & CALENDAR_READ_TOOLS:
         augmented.update(CALENDAR_READ_TOOLS & allowed)
     return augmented
 
 
-def append_tool_skills(messages: list[dict], selected: set[str], loaded: set[str]) -> None:
-    """Add each relevant business Skill to the conversation once."""
-    for skill, title, tools in SKILL_CONTEXTS:
-        if skill in loaded or not selected & tools:
+def append_tool_skills(messages: list[dict], selected: set[str], loaded: set[str],
+                       domains: set[str] | None = None) -> None:
+    """Add each relevant business Skill to the conversation once.
+
+    业务专属工具直接触发对应 Skill；统一任务卡工具只触发当前节点业务域的 Skill（未提供业务域时视为全部）。
+    """
+    for skill, title, tools, skill_domains in SKILL_CONTEXTS:
+        own = selected & (tools - {TASK_CARD_TOOL})
+        shared = TASK_CARD_TOOL in selected & tools and (domains is None or bool(domains & skill_domains))
+        if skill in loaded or not (own or shared):
             continue
         messages.append({'role': 'system', 'content': title + '：' + load_skill(skill)})
         loaded.add(skill)
@@ -95,15 +98,12 @@ GRAPH_SYSTEM_PROMPT = (
     "未完成任务卡可以同时保留，包括同一业务的多张卡；引用旧卡时依据可信任务状态确认目标。")
 
 TOOL_SELECTION_PROMPT = """依据能力目录选择本轮需要的业务工具名称。
-用户明确要办理转账，或要读取、修改、勾选、撤销已有转账任务卡时选择 manage_task_card（card_type=transfer）；收款人、金额等尚未提供也可打开空白转账草稿。
-理财规划知识问答或规划邀请选 discuss_wealth_planning；只问产品信息、持仓、收益、资产或评估状态时选对应的只读理财工具；想理财、要推荐或想买选 manage_wealth_recommendation_task；本人明确启动规划选 manage_wealth_planning_task；要赎回选 manage_wealth_redemption_task；风险评估选 assess_wealth_risk。
+所有需要本人在聊天中核对或确认的业务任务卡（转账、收款草稿、现有收款申请、银行卡操作、账单设置修改、取消订阅、日程、店铺下单、自定义定时任务、理财）都选择统一工具 manage_task_card；必填信息尚未提供也可打开任务卡，由本人在卡上补填，不要只查询就结束。
+理财规划知识问答或规划邀请选 discuss_wealth_planning；只问产品信息、持仓、收益、资产或评估状态时选对应的只读理财工具；想理财、要推荐、想买、明确启动规划、要赎回、风险评估都用 manage_task_card。
 宽泛投资愿望不等于启动规划；未选产品或缺金额仍可由推荐、申购等现有功能承接。
-查看或处理现有收款申请使用 manage_payment_requests；新建、修改或撤销向别人收款的草稿时选择 manage_collection_request，查联系人后本轮仍须调用该办理工具。
-仅查看或处理已发出的收款申请使用 manage_payment_requests。
-打开或修改银行卡片任务时同时选择 list_cards 和 preview_card_operation；取消已有卡片任务可直接使用 preview_card_operation。
-用户要添加、修改或删除日程时必须选择 manipulate_calender_event；字段不全也可打开任务卡，不要只选择 get_current_time。
-用户要让 NOVA 到某个时间再办理一件事，或要为这类任务锁定、预留资金时选择 manage_scheduled_task；查看定时任务选择 list_scheduled_tasks；只在日历记一条安排才用日历工具，到时自动转账用 manage_task_card 的定时转账。
-用户要在花店或蛋糕店购买商品时选择 prepare_shop_purchase；商品或数量未确定也可打开订单表单，不要查完商品就结束。
+只查看现有收款申请用 list_payment_requests；要取消、支付或拒绝现有申请，或新建、修改向别人收款的草稿，用 manage_task_card。
+用户要添加、修改或删除日程时必须选择 manage_task_card；字段不全也可打开任务卡，不要只选择 get_current_time。
+查看定时任务选择 list_scheduled_tasks；只在日历记一条安排才用日历任务卡，到时自动转账用定时转账任务卡。
 日历事件搜索无结果时继续选择 list_calendar_events 查看相关日期的活动。
 可选："""
 
@@ -114,10 +114,7 @@ def _phase_tools(registry: dict) -> set[str]:
     catalog = describe_capabilities(set(registry))
     reads = {entry["tool"] for business in catalog["businesses"]
              for entry in business["queries"]}
-    return (reads | {"manage_task_card", "manage_collection_request",
-                     "manage_payment_requests",
-                     "preview_card_operation", "prepare_bill_change", "manage_subscription_task", "manipulate_calender_event",
-                     "prepare_shop_purchase", "manage_scheduled_task", *WEALTH_TOOLS}) & set(registry)
+    return (reads | {TASK_CARD_TOOL}) & set(registry)
 
 
 def _task_description(task: dict) -> dict:
@@ -182,7 +179,8 @@ async def _card_records(context: ToolContext, cards: list[dict] | None = None) -
             status, action, card_id = operation.status, operation.action, operation.card_id
         records.append({"id": entry.get("entry_id") or entry["operation_id"],
                         "type": "card", "status": status,
-                        "completed": bool(entry.get("closed")) or status in {"COMPLETED", "CANCELLED", "EXPIRED", "FAILED"},
+                        # 确认单过期或被撤销后卡片可重新填写，仍是未完成任务；只有办理完成或关闭才算结束。
+                        "completed": bool(entry.get("closed")) or status == "COMPLETED",
                         "description": {"action": entry.get("action") or action,
                                         "card_id": entry.get("card_id") or card_id,
                                         "prefill": entry.get("prefill") or {},
@@ -268,7 +266,7 @@ async def _payment_request_records(context: ToolContext, cards: list[dict] | Non
         if row.user_id != context.user_id:
             raise ValueError("CONVERSATION_OWNER_MISMATCH")
         from .payment_request_tools import chat_payment_request_tasks
-        cards = await chat_payment_request_tasks(context.user_id, row.state or {})
+        cards = await chat_payment_request_tasks(context.db, context.user_id, row.state or {})
     return [{'id': card['entry_id'], 'type': 'payment_request', 'status': card['action'],
              'completed': not any(request['status'] == 'PENDING' if card['action'] == 'cancel' else
                                   request['status'] in {'PENDING', 'ACCEPTED'}
@@ -388,10 +386,7 @@ async def llm_finish_tool(context: ToolContext, trace: list[dict], *, waiting_us
               [t for t in state.get("target_execute_task_ids", []) if t in unfinished])
     reads = list(state.get("read_tasks", []))
     from .nova import TOOL_REGISTRY
-    execute_names = {"manage_task_card", "manage_collection_request", "prepare_bill_change",
-                     "manage_payment_requests", *WEALTH_TOOLS,
-                     "preview_card_operation", "manage_subscription_task", "manipulate_calender_event",
-                     "prepare_shop_purchase", "manage_scheduled_task"}
+    execute_names = {TASK_CARD_TOOL}
     read_names = _phase_tools(TOOL_REGISTRY) - execute_names
     for item in trace:
         if item.get("name") in read_names:

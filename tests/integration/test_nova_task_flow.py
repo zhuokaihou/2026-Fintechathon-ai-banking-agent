@@ -13,6 +13,12 @@ from datetime import datetime,timezone,timedelta
 from backend.app.domain.time import utc_now
 
 
+
+def preview_call(operation_id):
+    """统一任务卡为卡片操作生成确认信息后的工具结果。"""
+    return {'name':'manage_task_card','result':{'changed':['生成确认信息'],
+            'card':{'card_type':'card_operation','operation':{'operation_id':operation_id}}}}
+
 @pytest.mark.asyncio
 async def test_auto_focus_without_supplement_button_and_child_step(store):
     async with store() as db:
@@ -35,7 +41,7 @@ async def test_router_distinguishes_new_read_and_continuation(store,monkeypatch,
         monkeypatch.setattr(nova,'execute_tool',tool)
         monkeypatch.setattr(nova.llm,'generate_with_tools',AsyncMock(return_value=SimpleNamespace(data={
             'role':'assistant','content':None,'tool_calls':[{'id':'call-one','type':'function','function':{
-                'name':'manage_wealth_planning_task','arguments':'{"action":"create"}'}}]})))
+                'name':'manage_task_card','arguments':'{"action":"create","card_type":"wealth_planning"}'}}]})))
         # For read, return final structured response so no mutation can run.
         if action=='read':
             nova.llm.generate_with_tools.return_value=SimpleNamespace(data={'role':'assistant','content':'{}','tool_calls':[]})
@@ -58,7 +64,7 @@ async def test_card_preview_can_be_continued(store):
             status='AWAITING_CONFIRMATION',expires_at=datetime.now(timezone.utc)+timedelta(minutes=5))
         db.add(op);await db.commit()
         ctx=context(db)
-        await flow.observe(ctx,{'tool_calls':[{'name':'preview_card_operation','result':{'data':{'operation_id':op.operation_id}}}]})
+        await flow.observe(ctx,{'tool_calls':[preview_call(op.operation_id)]})
         focused=await flow.focus(ctx)
         assert focused.page.cards.selected_card_id=='card-one'
 
@@ -107,7 +113,7 @@ async def test_replacing_card_preview_invalidates_previous_and_keeps_manual_conf
                 params={},preview={},param_digest=key,permission_level='red',status='AWAITING_CONFIRMATION',
                 expires_at=utc_now()+timedelta(minutes=5)))
         await db.commit()
-        def result(key):return {'tool_calls':[{'name':'preview_card_operation','result':{'data':{'operation_id':key}}}]}
+        def result(key):return {'tool_calls':[preview_call(key)]}
         await flow.observe(ctx,result('original'));await flow.observe(ctx,result('updated'))
         assert (await db.get(CardOperationORM,'original')).status=='CANCELLED'
         updated=await db.get(CardOperationORM,'updated')

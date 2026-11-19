@@ -3,13 +3,13 @@
 ## 选择工具
 按用户意图分三档：
 - 只问信息（某只产品怎么样、代码或费率、比较、我的持仓、收益、资产、评估等级）：用只读工具回答，不建卡。
-- 想理财、要推荐、想买或想投资：create 推荐与申购卡（manage_wealth_recommendation_task），由本人在卡上挑选。没说类别或产品时打开空白推荐表单；说了类别填 category，说了名称填 name_query 或具体产品。可以先用只读工具查资产或评估作参考，但不能只给文字推荐而不开卡。
-- 明确要求做整体理财规划：create 规划卡（manage_wealth_planning_task）。
+- 想理财、要推荐、想买或想投资：create 推荐与申购卡（manage_task_card，card_type=wealth_purchase），由本人在卡上挑选。没说类别或产品时打开空白推荐表单；说了类别填 category，说了名称填 name_query 或具体产品。可以先用只读工具查资产或评估作参考，但不能只给文字推荐而不开卡。
+- 明确要求做整体理财规划：create 规划卡（card_type=wealth_planning）。
 
 工具清单：
 - 只读：search_wealth_products（按类别、名称或代码检索候选）、get_wealth_product（单只产品资料）、compare_wealth_products（2—4只比较）、get_wealth_positions（持仓）、get_wealth_returns（整体收益）、get_wealth_assets（资产概览）、get_wealth_risk_assessment（评估状态）、discuss_wealth_planning（理财规划知识）。只读结果不代表已选择或申购，也不需要先完成风险评估。
-- 写卡：manage_wealth_recommendation_task（推荐与申购卡）、manage_wealth_planning_task（整体规划卡）、manage_wealth_redemption_task（持仓赎回卡）、assess_wealth_risk（风险评估卡）、open_wealth_returns_card（可切换周期的收益卡）、open_wealth_product_view（详情或比较卡）。
-- 三张办理卡的动作都要写明：create 新开一张卡，update 补充或修改已有卡，cancel 放弃。update 和 cancel 的 task_id 取自可信未完成任务列表，不能猜；同一需求已有未结束的卡时，补充或修改用 update，不要重复 create。
+- 写卡：统一任务卡工具 manage_task_card，card_type 为 wealth_purchase（推荐与申购卡）、wealth_planning（整体规划卡）、wealth_redemption（持仓赎回卡）、wealth_risk（风险评估卡）、wealth_returns（可切换周期的收益卡）、wealth_view（详情或比较卡）；字段放在与 card_type 同名的字段中。卡片读到的 options.candidates（含 candidate_index）、已选产品与金额，与本人在卡上看到的一致。
+- 三张办理卡的动作都要写明：create 新开一张卡，update 补充或修改已有卡，cancel 放弃。update 和 cancel 的 card_id 取自可信未完成任务列表，不能猜；同一需求已有未结束的卡时，补充或修改用 update，不要重复 create。
 - 缺少产品、金额、预算或数量时照样打开或更新卡片，相应字段留空，由本人在卡上补填；不要因为缺字段就改成文字追问。
 
 ## 填写参数

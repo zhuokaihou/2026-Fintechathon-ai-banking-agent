@@ -10,7 +10,9 @@ def test_mode_line_reports_the_written_amount_and_split():
 
 
 def test_schema_separates_editing_a_setting_from_cancelling_the_card():
-    fields = manager.ManageCollectionRequestArguments.model_json_schema()['properties']
-    assert 'update' in fields['action']['description'] and 'cancel' in fields['action']['description']
+    from backend.app.services.ai.task_cards import TOOL_DESCRIPTION
+    from backend.app.services.ai.task_cards.collection import CollectionFieldValues
+    fields = CollectionFieldValues.model_json_schema()['properties']
+    assert 'update' in TOOL_DESCRIPTION and 'cancel' in TOOL_DESCRIPTION
     assert '总额' in fields['split_equally']['description'] and '各付' in fields['split_equally']['description']
-    assert '多张收款卡' in fields['amount_fen']['description']
+    assert '多张卡' in TOOL_DESCRIPTION

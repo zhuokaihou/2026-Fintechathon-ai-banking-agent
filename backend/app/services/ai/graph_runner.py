@@ -287,7 +287,7 @@ class _Run:
                 node['status'] = 'failed'
             else:
                 from . import nova_runtime as runtime
-                runtime.append_tool_skills(self.messages, tools, self.loaded_skills)
+                runtime.append_tool_skills(self.messages, tools, self.loaded_skills, set(node['domains']))
                 self.messages.append(_node_marker(graph, node))
                 await self.tool_node(graph, node, tools, self.messages, self.context) #node 类型为prepare/query会进入
         await self.save()
@@ -333,7 +333,7 @@ class _Run:
                 node['status'] = 'failed'
                 return [], self.context
             branch = [*base]
-            runtime.append_tool_skills(branch, tools, set(self.loaded_skills))
+            runtime.append_tool_skills(branch, tools, set(self.loaded_skills), set(node['domains']))
             start = len(branch)
             branch.append(_node_marker(graph, node))
             async with factory() as db:

@@ -75,9 +75,9 @@ def test_shared_tool_adapter_resolves_only_current_server_snapshot(tool):
 
 def test_card_operation_keeps_model_selected_internal_id_without_regex_rebinding():
     trace=[{'name':'list_cards','result':{'data':{'items':[{'card_id':'C1'},{'card_id':'C2'}]}}}]
-    values={'action':'card_lock','card_id':'C1'}
-    assert 'preview_card_operation' not in REFERENCE_TOOLS
-    assert bind_tool_reference('preview_card_operation',values,'请锁定第二张卡',trace)==values
+    values={'action':'create','card_type':'card_operation','card_operation':{'set':{'action':'card_lock','card_id':'C1'}}}
+    assert 'manage_task_card' not in REFERENCE_TOOLS
+    assert bind_tool_reference('manage_task_card',values,'请锁定第二张卡',trace)==values
 
 
 def test_reference_normalization_does_not_change_internal_ids():
@@ -89,8 +89,9 @@ def test_reference_normalization_does_not_change_internal_ids():
 
 
 def test_card_amounts_are_not_checked_against_message_text():
-    validate_tool_parameters('preview_card_operation',
-                             {'action':'card_set_transaction_limits','daily_txn_limit':'100'},
+    validate_tool_parameters('manage_task_card',
+                             {'action':'create','card_type':'card_operation','card_operation':{'set':{
+                                 'action':'card_set_transaction_limits','daily_txn_limit':'100'}}},
                              '调整这张卡的交易限额')
 def test_product_number_and_chinese_comma_never_become_thousands_amount():
     from backend.app.services.ai.parameter_grounding import require_value,explicit_numbers

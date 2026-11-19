@@ -140,10 +140,10 @@ async def observe(ctx,result):
             t['name']=='manage_task_card' and 'transfer_tasks' in t.get('result',{}) for t in result.get('tool_calls',[]))
         if (t.get('origin_request_id')==ctx.request_id or continuing) and t.get('status') not in {'CANCELLED','SUCCEEDED','FAILED'}:
             found.append({'type':'transfer','id':t['chat_task_id']})
+    from .task_cards import card_operation_preview
     for tool in result.get('tool_calls',[]):
-        if tool['name']=='preview_card_operation' and not tool.get('result',{}).get('error'):
-            key=tool['result'].get('data',{}).get('operation_id')
-            if key:found.append({'type':'card','id':key})
+        key=card_operation_preview(tool)
+        if key:found.append({'type':'card','id':key})
     if len(found)==1:
         row,data=await load(ctx)
         previous=data.get('active',{})
@@ -157,7 +157,7 @@ async def observe(ctx,result):
                     cancel(ctx.db,new)
                     result.update(reply='原卡片操作已确认，本次新预览已取消。请保留原操作号核对结果。')
                     for tool in result.get('tool_calls',[]):
-                        if tool['name']=='preview_card_operation':
+                        if card_operation_preview(tool)==found[0]['id']:
                             tool['result'].update(error='TASK_WRITE_BLOCKED',message=result['reply'])
                     await ctx.db.commit()
                     return

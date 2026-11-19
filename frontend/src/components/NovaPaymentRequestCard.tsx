@@ -1,12 +1,11 @@
 import { useState } from 'react';
 import * as bank from '../services/bank';
-import { getNovaTaskSession, NovaPaymentRequestTask, NovaTaskSession } from '../services/nova';
+import { cancelNovaTaskCard, changeNovaTaskCard, getNovaTaskSession, NovaPaymentRequestTask, NovaTaskSession } from '../services/nova';
 import { beijingTime } from '../utils/time';
-import { cardTypeLabel } from '../utils/accountType';
 import { SecondFactor } from './SecondFactor';
 
 type Props = {
-  task: NovaPaymentRequestTask; sessionId: string; accounts: bank.Account[];
+  task: NovaPaymentRequestTask; sessionId: string;
   disabled: boolean; onUpdated: (session: NovaTaskSession) => void; onActivity?: () => void;
 };
 
@@ -16,21 +15,41 @@ function message(error: unknown): string {
     (error instanceof Error ? error.message : '操作失败，请刷新后重试。');
 }
 
-export default function NovaPaymentRequestCard({ task, sessionId, accounts, disabled, onUpdated, onActivity }: Props) {
+/** 收款申请任务卡：勾选与付款账户写入统一卡片（与 NOVA 同一数据源）；取消、支付、拒绝由本人点击后走银行接口。 */
+export default function NovaPaymentRequestCard({ task, sessionId, disabled, onUpdated, onActivity }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [payerAccount, setPayerAccount] = useState(accounts.find(a => a.account_type === 'savings')?.account_id || accounts[0]?.account_id || '');
   const [paymentTask, setPaymentTask] = useState<bank.TaskSnapshot | null>(null);
   const [paymentRequestId, setPaymentRequestId] = useState<string | null>(null);
   const [factor, setFactor] = useState<bank.SecondFactor | null>({ method: 'totp' });
   const [code, setCode] = useState('');
+  const card = task.card;
+  const payerAccount = card.fields.payer_account_id || '';
+  const selectedIds = new Set(card.options.requests.filter(item => item.selected).map(item => item.option_id));
   const pending = task.requests.filter(request => request.status === 'PENDING');
+  const selectedPending = pending.filter(request => selectedIds.has(request.payment_request_id));
   const actionable = task.action === 'cancel' ? pending : task.requests.filter(request => ['PENDING', 'ACCEPTED'].includes(request.status));
 
   async function refresh() {
     onUpdated(await getNovaTaskSession(sessionId));
     onActivity?.();
+  }
+
+  async function edit(changes: Parameters<typeof changeNovaTaskCard>[4]) {
+    if (busy || disabled) return;
+    setBusy(true); setError('');
+    try { onUpdated(await changeNovaTaskCard(sessionId, 'payment_request', task.entry_id, card.version, changes)); }
+    catch (failure) { setError(message(failure)); await refresh().catch(() => {}); }
+    finally { setBusy(false); }
+  }
+
+  async function closeCard() {
+    if (busy || disabled) return;
+    setBusy(true); setError('');
+    try { onUpdated(await cancelNovaTaskCard(sessionId, 'payment_request', task.entry_id, card.version)); }
+    catch (failure) { setError(message(failure)); }
+    finally { setBusy(false); }
   }
 
   async function act(request: bank.PaymentRequest, action: 'cancel' | 'reject') {
@@ -46,11 +65,11 @@ export default function NovaPaymentRequestCard({ task, sessionId, accounts, disa
   }
 
   async function cancelAll() {
-    if (busy || disabled || pending.length < 2) return;
+    if (busy || disabled || selectedPending.length < 1) return;
     setBusy(true); setError(''); setNotice('');
     let completed = 0;
     const failures: string[] = [];
-    for (const request of pending) {
+    for (const request of selectedPending) {
       try { await bank.cancelPaymentRequest(request); completed += 1; }
       catch (failure) { failures.push(`${request.payer_name}：${message(failure)}`); }
     }
@@ -135,16 +154,17 @@ export default function NovaPaymentRequestCard({ task, sessionId, accounts, disa
   return <article className="card nova-transfer-card nova-collection-card" aria-label={task.action === 'cancel' ? '取消收款申请任务' : '处理收到的收款申请'}>
     <div className="nova-transfer-card-head"><strong>{task.action === 'cancel' ? '取消收款申请' : '收到的收款申请'}</strong>
       <small>{actionable.length ? `${actionable.length} 笔待处理` : '处理已结束'}</small></div>
-    {task.action === 'cancel' && pending.length > 1 && <button type="button" className="secondary" disabled={disabled || busy}
-      onClick={() => void cancelAll()}>取消选中的 {pending.length} 笔申请</button>}
+    {task.action === 'cancel' && pending.length > 0 && <button type="button" className="secondary" disabled={disabled || busy || !selectedPending.length}
+      onClick={() => void cancelAll()}>取消选中的 {selectedPending.length} 笔申请</button>}
     {task.action === 'respond' && actionable.length > 0 && <label>付款账户<select value={payerAccount} disabled={disabled || busy}
-      onChange={event => setPayerAccount(event.target.value)}>
-        <option value="">请选择付款账户</option>
-        {accounts.map(account => <option key={account.account_id} value={account.account_id}>
-          {cardTypeLabel(account.account_type)} · 尾号 {account.card_number.slice(-4)}
-        </option>)}
+      onChange={event => void edit({ set: { payer_account_id: event.target.value } })}>
+        {!payerAccount && <option value="">请选择付款账户</option>}
+        {(card.options.payer_accounts ?? []).map(account => <option key={account.option_id} value={account.option_id}>{account.label}</option>)}
       </select></label>}
     <ul className="history">{task.requests.map(request => <li key={request.payment_request_id}>
+      {task.action === 'cancel' && request.status === 'PENDING' && <input type="checkbox" aria-label="勾选这笔申请"
+        checked={selectedIds.has(request.payment_request_id)} disabled={disabled || busy}
+        onChange={event => void edit(event.target.checked ? { select: [request.payment_request_id] } : { deselect: [request.payment_request_id] })} />}
       <span>{task.action === 'cancel' ? `向 ${request.payer_name} 收款` : `${request.requester_name} 向你收款`}
         {request.note && ` · ${request.note}`}<small>{request.status} · {beijingTime(request.created_at)}（北京时间）</small></span>
       <strong>¥{request.amount.toFixed(2)}</strong>
@@ -176,6 +196,8 @@ export default function NovaPaymentRequestCard({ task, sessionId, accounts, disa
         <button type="button" disabled={disabled || busy || code.length !== 6 || !factor} onClick={() => void verify()}>验证并付款</button>
       </div>}
     </section>}
+    {card.cancellable && <button type="button" className="secondary" disabled={disabled || busy}
+      onClick={() => void closeCard()}>关闭任务卡</button>}
     {notice && <p className="hint" role="status">{notice}</p>}
     {error && <p className="nova-error" role="alert">{error}</p>}
   </article>;

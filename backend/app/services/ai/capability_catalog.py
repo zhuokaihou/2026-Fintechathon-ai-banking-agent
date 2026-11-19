@@ -22,7 +22,7 @@ _CAPABILITIES = (
             {"tool": "list_bill_anomalies", "description": "账单异常及核对状态"},
             {"tool": "preview_bill_merchant_change", "description": "商户归并或拆分的只读范围预览"},
         ],
-        "operations": [{"tool": "prepare_bill_change", "description": "生成待本人确认的账单修改任务卡"}],
+        "operations": [{"tool": "manage_task_card", "description": "card_type=bill：生成、替换或撤销待本人确认的账单修改确认卡"}],
     },
     {
         "domain": "planning", "name": "预算与现金流",
@@ -54,11 +54,11 @@ _CAPABILITIES = (
     {
         "domain": "collection", "name": "收款",
         "queries": [
-            {"tool": "manage_payment_requests", "description": "查看本人发出和收到的现有收款申请及其状态"},
+            {"tool": "list_payment_requests", "description": "查看本人发出和收到的现有收款申请及其状态"},
         ],
         "operations": [
-            {"tool": "manage_collection_request", "description": "请求别人向本人付款：新建、补填、修改或撤销收款草稿，可选择每人金额或 AA 均分总额"},
-            {"tool": "manage_payment_requests", "description": "筛选现有收款申请，在任务卡中批量取消本人发出的待处理申请，或支付/拒绝别人发来的申请"},
+            {"tool": "manage_task_card", "description": "请求别人向本人付款：新建、补填、修改或撤销收款草稿，可选择每人金额或 AA 均分总额"},
+            {"tool": "manage_task_card", "description": "card_type=payment_request：筛选现有收款申请打开任务卡，勾选要批量取消的本人发出申请，或支付/拒绝别人发来的申请"},
         ],
     },
     {
@@ -69,7 +69,7 @@ _CAPABILITIES = (
             {"tool": "list_card_transactions", "description": "单张卡最近用卡授权记录及被拒绝原因"},
         ],
         "operations": [
-            {"tool": "preview_card_operation", "description": "打开、更新或取消本人未完成的卡片操作任务卡，支持锁定、挂失、补卡、注销虚拟卡及调整限额或渠道等"},
+            {"tool": "manage_task_card", "description": "card_type=card_operation：打开、修改、生成确认信息或关闭本人卡片操作任务卡，支持申请虚拟卡、锁卡、解锁、挂失、补卡、注销虚拟卡、调整限额/额度/渠道；确认与验证由本人完成"},
         ],
     },
     {
@@ -80,7 +80,7 @@ _CAPABILITIES = (
             {"tool": "get_subscription_insights", "description": "订阅计划金额与实际扣费的核对"},
         ],
         "operations": [
-            {"tool": "manage_subscription_task", "description": "按订阅名称打开取消订阅任务卡，或关闭当前会话中未完成的订阅任务"},
+            {"tool": "manage_task_card", "description": "card_type=subscription：按订阅名称或 ID 打开取消订阅任务卡、改选订阅，或关闭未完成的取消订阅卡"},
         ],
     },
     {
@@ -91,7 +91,7 @@ _CAPABILITIES = (
             {"tool": "get_calendar_event", "description": "单项日程及重复事件的实际发生时间"},
         ],
         "operations": [
-            {"tool": "manipulate_calender_event", "description": "筛选日程并打开添加、批量修改或批量删除的待确认任务卡"},
+            {"tool": "manage_task_card", "description": "筛选日程并打开添加、批量修改或批量删除的待确认任务卡"},
         ],
     },
     {
@@ -100,7 +100,7 @@ _CAPABILITIES = (
             {"tool": "list_scheduled_tasks", "description": "本人自定义定时任务和定时转账的时间、状态及锁定资金"},
         ],
         "operations": [
-            {"tool": "manage_scheduled_task", "description": "新建到时由 NOVA 办理的自定义定时任务（可锁定活期资金），或显示已有任务卡以便本人开始、完成或取消"},
+            {"tool": "manage_task_card", "description": "新建到时由 NOVA 办理的自定义定时任务（可锁定活期资金），或显示已有任务卡以便本人开始、完成或取消"},
         ],
     },
     {
@@ -112,7 +112,7 @@ _CAPABILITIES = (
             {"tool": "get_shop_order", "description": "单笔模拟店铺订单详情"},
         ],
         "operations": [
-            {"tool": "prepare_shop_purchase", "description": "选择商品并下单，或打开待填写订单表单"},
+            {"tool": "manage_task_card", "description": "选择商品并下单，或打开待填写订单表单"},
         ],
     },
     {
@@ -128,12 +128,11 @@ _CAPABILITIES = (
             {"tool": "discuss_wealth_planning", "description": "解释理财规划知识；现有投资功能无法承接时介绍规划并邀请进入"},
         ],
         "operations": [
-            {"tool": "manage_wealth_recommendation_task", "description": "理财推荐与申购卡：用户想理财、要推荐或想买时打开，按类别或名称展示候选供本人选择，记录本人指定的产品和金额；没说类别或产品也可打开空白推荐表单"},
-            {"tool": "manage_wealth_planning_task", "description": "本人明确要求后新建、补充或放弃整体理财规划卡"},
-            {"tool": "manage_wealth_redemption_task", "description": "新建、补充或放弃持仓赎回卡"},
-            {"tool": "assess_wealth_risk", "description": "打开本人风险评估或重新评估问卷"},
-            {"tool": "open_wealth_returns_card", "description": "打开可切换周期的整体收益卡片"},
-            {"tool": "open_wealth_product_view", "description": "在聊天中打开产品详情或比较卡片"},
+            {"tool": "manage_task_card", "description": "card_type=wealth_purchase 理财推荐与申购卡：用户想理财、要推荐或想买时打开，按类别或名称展示候选供本人选择，记录本人指定的产品和金额；没说类别或产品也可打开空白推荐表单"},
+            {"tool": "manage_task_card", "description": "card_type=wealth_planning：本人明确要求后新建、补充或放弃整体理财规划卡"},
+            {"tool": "manage_task_card", "description": "card_type=wealth_redemption：新建、补充或放弃持仓赎回卡"},
+            {"tool": "manage_task_card", "description": "card_type=wealth_risk：打开本人风险评估或重新评估问卷、填写答案、提交与确认"},
+            {"tool": "manage_task_card", "description": "card_type=wealth_returns：打开可切换周期的整体收益卡片；wealth_view：在聊天中打开产品详情或比较卡片"},
         ],
     },
     {
