@@ -122,20 +122,6 @@ def _mode_line(card: dict) -> str:
         return f"当前方式：AA 均分总额{_yuan(amount)}。" if amount else "当前方式：AA 均分，总额待填写。"
     return f"当前方式：每人各付{_yuan(amount)}。" if amount else "当前方式：按每人金额，金额待填写。"
 
-
-async def open_collection_drafts(db, user_id: str, session_id: str | None) -> list[dict]:
-    """Open-draft summaries the router needs to recognise a continuation."""
-    if not session_id:
-        return []
-    row = await db.get(NovaSessionORM, session_id)
-    if not row or row.user_id != user_id:
-        return []
-    return [{"index": index, "requested_names": card.get("requested_names", []),
-             "payer_count": len(card.get("selected_payer_user_ids", [])),
-             "amount_fen": card.get("amount_fen")}
-            for index, card in enumerate((card for card in row.state.get("collection_cards", [])
-                                          if card.get("status") == "DRAFT" and not card.get('agent_released')), 1)]
-
 def _match(names: list[str], contacts: list[dict]) -> tuple[list[str], list[str], list[str]]:
     selected, missing, ambiguous = [], [], []
     for name in names:

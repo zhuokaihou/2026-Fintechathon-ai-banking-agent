@@ -39,7 +39,6 @@ VIRTUAL_ELIGIBLE_ACCOUNT_TYPES = {"savings", "checking"}
 VIRTUAL_VALID_YEARS, PHYSICAL_VALID_YEARS = 3, 5
 CARD_NUMBER_PREFIX = {"virtual": "6259", "DEBIT": "6222", "CREDIT": "6225"}
 
-STATUS_LABELS = {ACTIVE: "正常", LOCKED: "已锁定", LOST: "已挂失", CANCELLED: "已注销"}
 USER_LOCK_REASON = "本人主动锁定"
 CHANNEL_LABELS = {
     "online_enabled": "线上支付", "atm_enabled": "ATM取现",

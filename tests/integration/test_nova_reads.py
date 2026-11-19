@@ -97,21 +97,6 @@ async def test_filters_selection_and_ownership(db):
 
 
 @pytest.mark.asyncio
-async def test_offline_business_same_tools(db):
-    db.add(tx('own', 321))
-    await db.commit()
-    ctx = context(db, selected=Selection(type='transaction', id='own'))
-    for message, name in [('我现在有多少钱可以用？', 'get_financial_overview'),
-                          ('解释当前筛选的账单', 'get_bill_analysis'),
-                          ('这笔流水是什么？', 'get_transaction'), ('查看流水明细', 'list_transactions')]:
-        result = await nova.chat(message, [], context=ctx)
-        assert result['mode'] == 'offline' and result['tool_calls'][0]['name'] == name
-        assert '模拟银行' in result['reply']
-    transfer = await nova.chat('给别人转账并查询余额', [], context=ctx)
-    assert all(call['result'].get('error') for call in transfer['tool_calls'])
-
-
-@pytest.mark.asyncio
 async def test_authenticated_api_native_business_loop_and_context_validation(db, monkeypatch):
     db.add(tx('own', 321))
     await db.commit()

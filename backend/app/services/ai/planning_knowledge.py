@@ -1,8 +1,8 @@
 """Question- and phase-aware grounded generation, without tools or web I/O."""
 import hashlib
 import json
-from pathlib import Path
 from typing import Literal
+from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 from . import debug_trace
@@ -10,6 +10,7 @@ from . import debug_trace
 KNOWLEDGE_PATH = Path(__file__).resolve().parents[2] / 'knowledge' / 'wealth_planning.md'
 START_LINK = '[一键进入理财规划](#nova-start-wealth-planning)'
 UNAVAILABLE = '知识库和当前已授权的本地资料未覆盖这一点，我无法据此补充说明。'
+
 
 class Passage(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)

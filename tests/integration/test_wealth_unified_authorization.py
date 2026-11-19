@@ -11,13 +11,14 @@ from backend.app.security import sms
 from backend.app.services.bank import wealth_service as bank
 from backend.app.services.bank.wealth_migration import upgrade_verification_methods
 from backend.app.integrations.wealth_authorization import WealthPolicyError
+from tests.support import sms as sms_support
 
 @pytest.fixture(autouse=True)
 def provider(monkeypatch):
     monkeypatch.setenv('MFA_SMS_ENABLED','true');monkeypatch.setenv('SMS_DEV_INBOX_ENABLED','true')
-    mock=sms.MockSmsProvider();sms.set_sms_provider(mock)
+    mock=sms.MockSmsProvider();sms_support.set_sms_provider(mock)
     yield mock
-    sms.set_sms_provider(None)
+    sms_support.set_sms_provider(None)
 
 async def prepare(client,store):
     async with store() as db:await assess(db)

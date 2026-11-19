@@ -284,17 +284,3 @@ async def test_non_cny_subscription_unsupported_scope_not_silently_projected(db)
     result = await project_cashflow(db, 'U1', CashflowScenario(), now=NOW)
     assert result['planned_outflow_fen'] == 0
     assert any('不是有效人民币月度计划' in n for n in result['notices'])
-
-
-@pytest.mark.asyncio
-async def test_nova_offline_forecast_and_reduction_calls_registered_tool(db):
-    from backend.app.services.ai.nova import offline_business
-    from backend.app.services.ai.nova_tools import ToolContext
-    from backend.app.schemas.nova import PageContext
-    await history(db)
-    context = ToolContext('U1', db, PageContext(page='insights'))
-    response = await offline_business('未来7天现金流情景减少餐饮20%', context)
-    assert response['tool_calls'][0]['name'] == 'project_cashflow'
-    assert response['tool_calls'][0]['result']['data']['days'] == 7
-    assert response['tool_calls'][0]['result']['data']['scenario']['reductions'] == [{'category':'dining','percent':20}]
-    assert '情景差额' in response['reply']

@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import func,select
 from tests.integration.test_bills import db
 from tests.integration.test_nova_bill_insights import setup,call
-from backend.app.services.ai import nova,grounding
+from backend.app.services.ai import nova
 from backend.app.services.bank import nova_bill_results as results,nova_conversations,bill_budgets,bill_schedules
 from backend.app.schemas.bill_features import BudgetUpdate,RecurringPlan
 from backend.app.models.nova_bill_result import NovaBillResultORM
@@ -14,8 +14,8 @@ from backend.app.domain.time import utc_now
 
 
 def reply(trace):
-    return grounding.ground_reply({'reply':'{"evidence_ids":[],"clarification":"none","layout":"sections"}',
-        'mode':'model','tool_calls':trace},'查询账单')
+    # 与任务图运行时返回的回复结构一致：模型正文 + 本轮工具调用。
+    return {'reply':'查询完成','mode':'model','tool_calls':trace}
 
 
 @pytest.mark.asyncio
@@ -36,8 +36,9 @@ async def test_real_queries_build_typed_cards_without_changing_ledger(db,tool,ar
     cards=await results.save(db,'U1',ctx.session_id,ctx.request_id,response)
     assert len(cards)==1,(tool,response)
     card=cards[0]
-    assert card['kind']==kind and card['as_of']==trace['as_of'] and card['compact_reply']
-    assert card['content_hash']==response['grounding']['sources'][0]['content_hash']
+    # 任务图运行时的回复不带 grounding 字段，卡片不会标记为精简回复。
+    assert card['kind']==kind and card['as_of']==trace['as_of'] and not card['compact_reply']
+    assert card['content_hash']
     if kind=='analysis':
         assert card['metrics'][0]['amount_fen']==12000
         assert sum(p['value_fen'] for p in card['charts'][0]['series'][0]['points'])==12000

@@ -182,7 +182,7 @@ def card_view(card: dict) -> dict:
 # --------------------------------------------------------------------------- 处理器
 
 async def _cards(cc: CardContext) -> list[dict]:
-    from ..wealth_agent import cards
+    from ..wealth_cards import cards
     from ....integrations.wealth_authorization import WealthPolicyError
     try:
         return await cards(cc.db, cc.user_id, cc.session_id)
@@ -275,7 +275,8 @@ async def _redemption(ctx, card_id, changes: RedemptionChanges):
 
 
 async def _risk(ctx, card_id, changes: RiskChanges):
-    from ..wealth_agent import WealthRiskArguments, manage_risk
+    from ....schemas.wealth_agent import WealthRiskArguments
+    from ..wealth_risk import manage_risk
     return await manage_risk(WealthRiskArguments(action=changes.step, task_id=card_id, answers=changes.answers,
                                                  adult_declared=changes.adult_declared,
                                                  confirm_requested=changes.confirm_requested), ctx)

@@ -119,25 +119,13 @@ async def test_agent_can_open_incoming_request_card_without_paying(context, monk
 
     monkeypatch.setattr(payment_request_service, 'list_payment_requests', bank_list)
 
-    class Model:
-        async def generate_structured(self, **kwargs):
-            schema = kwargs['schema']
-            if schema is nova_runtime.ToolSelection:
-                value = schema(tool_names=['manage_task_card'])
-            else:
-                value = schema(calls=[nova_runtime.PlannedCall(
-                    name='manage_task_card', arguments={'action': 'create', 'card_type': 'payment_request',
-                        'payment_request': {'action': 'respond', 'filters': {'name': '李四'}}})])
-            return SimpleNamespace(data=value)
-
-        async def generate_text(self, **_kwargs):
-            return SimpleNamespace(data='已打开待处理申请，请在卡片中选择支付或拒绝。')
-
-    result = await nova_runtime.chat('查看李四向我发出的收款申请', [], model=Model(),
-                                     context=replace(context, original_message='查看李四向我发出的收款申请'))
-    assert any(call['name'] == 'manage_task_card' and len(call['result'].get('card', {}).get('options', {}).get('requests', [])) == 1
-               for call in result['tool_calls'])
-    assert result['tool_calls'][-1]['result']['outcome'] == 'waiting_user'
+    message = '查看李四向我发出的收款申请'
+    result = await nova.execute_tool({'function': {'name': 'manage_task_card', 'arguments': json.dumps({
+        'action': 'create', 'card_type': 'payment_request',
+        'payment_request': {'action': 'respond', 'filters': {'name': '李四'}}}, ensure_ascii=False)}},
+        replace(context, original_message=message))
+    assert not result.get('error'), result
+    assert len(result['card']['options']['requests']) == 1
     view = await get_session(context.db, 'U1', context.session_id)
     assert view['payment_request_tasks'][0]['requests'][0]['payment_request_id'] == 'IN-2'
     assert request['status'] == 'PENDING'

@@ -3,8 +3,10 @@ import pytest
 from backend.app.models.wealth import WealthConversationORM,WealthPlanORM
 from backend.app.routers.nova import WealthCardState,WealthViewContext
 from backend.app.services.ai import wealth_agent as agent,wealth_steps
+from backend.app.services.ai import wealth_cards as agent_wealth_cards
+from backend.app.schemas import wealth_agent as wealth_schemas
 from backend.app.integrations.wealth_authorization import WealthPolicyError
-from backend.app.services.orchestration.wealth_nova_guard import require_no_pending_backtrack
+from backend.app.services.orchestration.wealth.trading import require_no_pending_backtrack
 from tests.integration.test_wealth_bank import store
 from tests.integration.test_nova_wealth import conversation,context
 from tests.integration.test_nova_wealth_cards import fake_model
@@ -21,41 +23,41 @@ def data():
 
 @pytest.mark.asyncio
 async def test_natural_backtrack_proposes_then_cancel_or_manual_accept(store,monkeypatch):
-    fake_model(monkeypatch,agent.WealthIntent(kind='recommend',task_id='NW-step',edit_kind='backtrack',target_stage='candidates'))
+    fake_model(monkeypatch,wealth_schemas.WealthIntent(kind='recommend',task_id='NW-step',edit_kind='backtrack',target_stage='candidates'))
     async with store() as db:
         await conversation(db)
         db.add(WealthConversationORM(session_id='NW-step',user_id='U1',version=1,data=data()));await db.commit()
         ctx=replace(context(db),original_message='回到产品选择')
-        card=(await agent.manage(agent.EmptyArguments(),ctx))['wealth_cards'][0]
+        card=(await agent.manage(wealth_schemas.EmptyArguments(),ctx))['wealth_cards'][0]
         assert card['command']['amounts_yuan']==['100']
-        cancelled=(await agent.save_state(db,'U1',ctx.session_id,'NW-step',card['version'],
+        cancelled=(await agent_wealth_cards.save_state(db,'U1',ctx.session_id,'NW-step',card['version'],
             WealthCardState(version=card['version'],backtrack_token=card['pending_backtrack']['token'])))[0]
         assert cancelled['command']['amounts_yuan']==['100'] and not cancelled.get('pending_backtrack')
-        row=await agent.require_card(db,'U1','NW-step');await agent.propose_backtrack(db,'U1',row,'candidates');await db.commit()
+        row=await agent_wealth_cards.require_card(db,'U1','NW-step');await agent_wealth_cards.propose_backtrack(db,'U1',row,'candidates');await db.commit()
         version=row.version;token=row.data['pending_backtrack']['token']
-        accepted=(await agent.save_state(db,'U1',ctx.session_id,'NW-step',version,
+        accepted=(await agent_wealth_cards.save_state(db,'U1',ctx.session_id,'NW-step',version,
             WealthCardState(version=version,backtrack_token=token,accept_backtrack=True)))[0]
         assert accepted['view_context']['completed_stages']==['match']
         assert accepted['view_context']['amounts_yuan']=={}
         assert accepted['command']['products']==[]
         with pytest.raises(WealthPolicyError):
-            await agent.save_state(db,'U1',ctx.session_id,'NW-step',accepted['version'],
+            await agent_wealth_cards.save_state(db,'U1',ctx.session_id,'NW-step',accepted['version'],
                 WealthCardState(version=accepted['version'],backtrack_token=token,accept_backtrack=True))
 
 
 @pytest.mark.asyncio
 async def test_finished_amount_edit_needs_confirmation_but_current_correction_does_not(store,monkeypatch):
-    intent=agent.WealthIntent(kind='recommend',task_id='NW-step',target_stage='amounts',stage='amounts',amounts_yuan=['200'])
+    intent=wealth_schemas.WealthIntent(kind='recommend',task_id='NW-step',target_stage='amounts',stage='amounts',amounts_yuan=['200'])
     fake_model(monkeypatch,intent)
     async with store() as db:
         await conversation(db)
         row=WealthConversationORM(session_id='NW-step',user_id='U1',version=1,data=data());db.add(row);await db.commit()
         ctx=replace(context(db),original_message='改成200元')
-        card=(await agent.manage(agent.EmptyArguments(),ctx))['wealth_cards'][0]
+        card=(await agent.manage(wealth_schemas.EmptyArguments(),ctx))['wealth_cards'][0]
         assert card['pending_backtrack']['stage']=='amounts'
         assert card['command']['amounts_yuan']==['100']
         row=await db.get(WealthConversationORM,'NW-step');reset=data();reset['view_context']['completed_stages']=['match','candidates','selected'];row.data=reset;await db.commit()
-        card=(await agent.manage(agent.EmptyArguments(),replace(ctx,request_id='current-edit')))['wealth_cards'][0]
+        card=(await agent.manage(wealth_schemas.EmptyArguments(),replace(ctx,request_id='current-edit')))['wealth_cards'][0]
         assert not card.get('pending_backtrack') and card['command']['amounts_yuan']==['200']
         assert card['command']['auto_prepare']
 
@@ -70,7 +72,7 @@ async def test_settled_redemption_barrier_survives_new_buy_and_pending_blocks_au
         db.add_all([WealthPlanORM(plan_id='SELL-paid',user_id='U1',version=1,status='COMPLETED',data={'items':[{'status':'SETTLED'}],'incremental_continuation':{'prepared':{'execution_plan_id':'BUY-new'}}}),
                     WealthPlanORM(plan_id='BUY-new',user_id='U1',version=1,status='AWAITING_CONFIRMATION',data={'items':[]})]);await db.commit()
         with pytest.raises(WealthPolicyError,match='已有成交'):
-            await agent.propose_backtrack(db,'U1',row,'match')
+            await agent_wealth_cards.propose_backtrack(db,'U1',row,'match')
         row.data={**row.data,'pending_backtrack':{'token':'pending'}};await db.commit()
         with pytest.raises(WealthPolicyError) as error:await require_no_pending_backtrack(db,'U1','BUY-new')
         assert error.value.code=='BACKTRACK_PENDING'
@@ -117,7 +119,7 @@ async def test_generated_confirmation_backtrack_reopens_preparation_instead_of_e
         payload=data();payload['command']['kind']=kind
         if kind=='purchase':payload['command']['category']=None
         row=WealthConversationORM(session_id='NW-step',user_id='U1',version=1,data=payload);db.add(row);await db.commit()
-        await agent.propose_backtrack(db,'U1',row,target)
+        await agent_wealth_cards.propose_backtrack(db,'U1',row,target)
         assert row.data['pending_backtrack']['stage']==expected
         reset=wealth_steps.reset_data(row.data,expected)
         assert reset['reopen_stage']==expected

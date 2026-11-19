@@ -7,11 +7,11 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..database.connection import get_db, DATABASE_URL
+from ..database.connection import get_db
 from ..domain.wealth import CALENDAR_VERSION
 from ..domain.wealth_limits import MAX_EXECUTION_ITEMS
 from ..integrations.wealth_authorization import WealthPolicyError
-from ..schemas.wealth import StrictRequest, InvestmentCommand, InternalInvestmentSubmission, StrongVerification, PlanVerification
+from ..schemas.wealth import StrictRequest, InvestmentCommand, InternalInvestmentSubmission, PlanVerification
 from ..services.bank import wealth_service as bank
 from ..services.bank.transfer_service import BankError
 from .bank_operations import require_internal_token
@@ -102,10 +102,6 @@ class AssetSubject(Subject):
     refresh_quotes: bool = Field(default=True, strict=True)
 
 
-class Verify(Subject, StrongVerification):
-    authorization_id: str = Field(max_length=64)
-
-
 class Batch(Subject):
     submissions: list[InternalInvestmentSubmission] = Field(min_length=1, max_length=MAX_EXECUTION_ITEMS)
 
@@ -113,12 +109,6 @@ class Batch(Subject):
 class VerifyBatch(Subject, PlanVerification):
     authorization_ids: list[str] = Field(min_length=1, max_length=MAX_EXECUTION_ITEMS)
     plan_id: str = Field(max_length=64)
-
-
-class Advance(StrictRequest):
-    business_at: datetime
-    subject_user_id: str = Field(max_length=32)
-    context_id: str = Field(max_length=64)
 
 
 class ResearchQuery(Subject):
@@ -250,13 +240,6 @@ async def research_query(request: ResearchQuery,db: AsyncSession=Depends(get_db)
         'macros':[{'indicator':m.indicator,'observations':[o for o in m.observations if o['period'][:10]<=as_of and (not visible_at or datetime.fromisoformat(o['available_at'])<=visible_at)][-24:]} for m in macros]}
 
 
-def require_mock_admin() -> None:
-    """业务时间和结算只可在显式启用的隔离模拟库使用。"""
-    if (os.getenv("WEALTH_MOCK_ADMIN_ENABLED") != "true"
-            or not any(marker in DATABASE_URL for marker in ("wealth_test_", "wealth-demo", "wealth_test"))):
-        raise HTTPException(403, detail={"code": "MOCK_ADMIN_DISABLED", "message": "仅允许显式启用的隔离模拟库管理员"})
-
-
 @router.get("/products")
 async def products(db: AsyncSession = Depends(get_db)) -> list[dict]:
     """内部客观产品读取。"""
@@ -302,23 +285,6 @@ async def precheck(request: Precheck, db: AsyncSession = Depends(get_db)) -> dic
         return await bank.precheck(db, request.subject_user_id, request.command)
     except (BankError, WealthPolicyError) as error:
         fail(error)
-
-
-@router.post("/verify")
-async def verify(request: Verify, db: AsyncSession = Depends(get_db)) -> dict:
-    """锁住本人验证码时间步，与逐笔强验证事实同事务提交。"""
-    try:
-        return await bank.verify_authorization(db, request.subject_user_id, request.authorization_id, request.proof,
-            method=request.method, challenge_id=request.challenge_id)
-    except (BankError, WealthPolicyError) as error:
-        await db.rollback()
-        fail(error)
-
-
-@router.get("/verification-mode")
-async def verification_mode(db: AsyncSession = Depends(get_db)) -> dict:
-    from ..integrations.wealth_verification import verification_mode as mode
-    return mode(db)
 
 
 @router.post("/verify/batch")
@@ -377,31 +343,3 @@ async def query(operation_id: str, request: Subject, db: AsyncSession = Depends(
         fail(error)
 
 
-@router.post("/orders/{operation_id}/cancel")
-async def cancel(operation_id: str, request: Subject, db: AsyncSession = Depends(get_db)) -> dict:
-    """窗口内明确撤单请求。"""
-    try:
-        return await bank.cancel(db, request.subject_user_id, operation_id)
-    except BankError as error:
-        await db.rollback()
-        fail(error)
-
-
-@router.post("/admin/clock", dependencies=[Depends(require_mock_admin)])
-async def advance(request: Advance, db: AsyncSession = Depends(get_db)) -> dict:
-    """受控业务时间只能向前，不延长安全有效期。"""
-    try:
-        return await bank.advance_clock(db, request.business_at, request.subject_user_id, request.context_id)
-    except BankError as error:
-        await db.rollback()
-        fail(error)
-
-
-@router.post("/admin/settle/{operation_id}", dependencies=[Depends(require_mock_admin)])
-async def settle(operation_id: str, db: AsyncSession = Depends(get_db)) -> dict:
-    """隔离管理员结算，可重复执行且不追加重复账务。"""
-    try:
-        return await bank.settle(db, operation_id)
-    except BankError as error:
-        await db.rollback()
-        fail(error)

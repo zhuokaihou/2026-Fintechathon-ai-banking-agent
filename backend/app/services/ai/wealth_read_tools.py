@@ -214,7 +214,7 @@ async def compare_products(arguments: ProductCompareArguments, context) -> dict:
 
 
 async def positions(arguments: EmptyArguments, context) -> dict:
-    from ..orchestration.wealth_actions import positions as group_positions
+    from ..orchestration.wealth.actions import positions as group_positions
     facts = await _bank().assets(context.user_id)
     rows = group_positions(facts)
     return {'data_kind': 'wealth_positions', 'total': len(rows),

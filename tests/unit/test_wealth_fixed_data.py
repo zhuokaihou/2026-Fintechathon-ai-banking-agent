@@ -25,17 +25,6 @@ def test_all_fixed_prices_match_manifest_and_have_no_preinception_rows():
         assert p['rules']['calendar_version']==manifest['calendar_version']
 
 
-def test_runtime_readers_do_not_generate(monkeypatch):
-    from backend.app.domain import wealth_synthetic,wealth_bank_simulation
-    def forbidden(*args,**kwargs):raise AssertionError('runtime generation forbidden')
-    monkeypatch.setattr(wealth_synthetic,'generate',forbidden)
-    monkeypatch.setattr(wealth_bank_simulation,'_generate_bank_products',forbidden)
-    from backend.app.services.bank.wealth_preload import bank_products as runtime_banks
-    first=runtime_banks();second=runtime_banks()
-    assert fingerprint(first)==fingerprint(second)
-    assert len(synthetic_payload()['products'])==60
-
-
 def test_fixed_file_change_and_missing_rejected(tmp_path):
     (tmp_path/'manifest.json').write_text(json.dumps({'files':{'synthetic.json':{'sha256':'wrong'}}}))
     (tmp_path/'synthetic.json').write_text('{}')

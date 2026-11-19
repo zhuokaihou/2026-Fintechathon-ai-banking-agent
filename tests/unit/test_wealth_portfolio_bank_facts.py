@@ -2,7 +2,7 @@
 from copy import deepcopy
 from datetime import datetime, timezone
 import pytest
-from backend.app.integrations.wealth_portfolio_bank_facts import BankPortfolioFacts, BankPortfolioAccess, LocalBankReads, business_content
+from backend.app.integrations.wealth_portfolio_bank_facts import BankPortfolioFacts, business_content
 from backend.app.services.orchestration.wealth_portfolio import SnapshotError
 from backend.app.services.orchestration.wealth_portfolio_candidates import CandidateError
 from backend.app.services.orchestration.wealth_portfolio_data import digest
@@ -47,19 +47,6 @@ async def test_raw_risk_preserved_permission_unknown():
     assert not offer.rules_complete and offer.risk_current_confirmed
     assert offer.risk_evidence_id.startswith('bank-current-simulated:')
 
-@pytest.mark.asyncio
-async def test_access_missing_control_closed():
-    reads = run_reads()
-    reads.values['/api/v1/wealth/tasks'] = {'items':[{'context_id':'run-a','status':'RUNNING','control_mode':'AGENT'}]}
-    with pytest.raises(CandidateError) as error:
-        await BankPortfolioAccess(BankPortfolioFacts(reads, 'data', 'daily')).resolve('test-subject', 'run-a', write=True)
-    assert error.value.code == 'PORTFOLIO_WRITE_CONTROL_UNPROVEN'
-
-@pytest.mark.asyncio
-async def test_cross_context_rejected():
-    with pytest.raises(CandidateError) as error:
-        await BankPortfolioAccess(BankPortfolioFacts(Reads(), 'data', 'daily')).resolve('test-subject', 'foreign', write=False)
-    assert error.value.status_code == 403
 
 def test_content_stamp_observation_only():
     first = {'as_of': 'a', 'business_at': '2026-10-09T10:00:00Z', 'cash': 100}
@@ -67,9 +54,6 @@ def test_content_stamp_observation_only():
     assert digest(business_content(first)) == digest(business_content(second))
     assert digest(business_content(first)) != digest(business_content({**second, 'cash': 101}))
 
-@pytest.mark.parametrize('url', ['https://example.com', 'http://example.com', 'http://localhost@evil.test', 'http://127.0.0.1/a'])
-def test_loopback_only(url):
-    with pytest.raises(ValueError): LocalBankReads(url, 'controlled-test-token')
 
 @pytest.mark.asyncio
 async def test_change_between_reads_rejected():
@@ -81,14 +65,6 @@ async def test_change_between_reads_rejected():
     with pytest.raises(SnapshotError) as error: await BankPortfolioFacts(Change(), 'data', 'daily').read('test-subject')
     assert error.value.code == 'BANK_FACTS_CHANGED'
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize('status,control', [('PAUSED','AGENT'), ('RUNNING','HUMAN'), ('RUNNING',None)])
-async def test_visible_control_denial_preserved(status,control):
-    reads = run_reads()
-    reads.values['/api/v1/wealth/tasks'] = {'items': [{'context_id':'run-a','status':status,'control_mode':control}]}
-    with pytest.raises(CandidateError) as error:
-        await BankPortfolioAccess(BankPortfolioFacts(reads,'data','daily')).resolve('test-subject','run-a',write=True)
-    assert error.value.code == 'TASK_WRITE_BLOCKED'
 
 @pytest.mark.asyncio
 async def test_bad_source_not_no_products():

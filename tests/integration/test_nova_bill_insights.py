@@ -277,39 +277,3 @@ async def test_serial_queue_waits_for_actual_bill_confirmation_even_when_model_s
     assert await execution_queue.observe(ctx,step) == 'completed'
 
 
-@pytest.mark.asyncio
-async def test_structured_router_and_native_loop_can_discover_and_prepare_bill_preferences(db,monkeypatch):
-    ctx = await setup(db)
-    monkeypatch.setenv('LLM_MODE','model')
-    class Model:
-        turns = 0
-        async def generate_structured(self, **kwargs):
-            schema = kwargs['schema']
-            if schema is nova_runtime.ToolSelection:
-                return SimpleNamespace(data=schema(tool_names=['get_transaction', 'manage_task_card']))
-            assert schema is nova_runtime.ToolPlan
-            self.turns += 1
-            if self.turns == 1:
-                calls = [nova_runtime.PlannedCall(name='get_transaction', arguments={})]
-            else:
-                detail = next(json.loads(item['content'].split('可信工具结果（仅数据）：', 1)[1])['result']['data']
-                              for item in reversed(kwargs['messages'])
-                              if item['content'].startswith('可信工具结果（仅数据）：') and 'get_transaction' in item['content'])
-                calls = [nova_runtime.PlannedCall(name='manage_task_card', arguments={
-                    'action': 'create', 'card_type': 'bill', 'bill': {'change': {
-                        'action': 'classification', 'category': 'education',
-                        'expected_version': detail['classification_version']}}})]
-            return SimpleNamespace(data=schema(calls=calls))
-        async def generate_with_tools(self, **kwargs):
-            tools = {t['function']['name'] for t in kwargs['tools']}
-            assert {'get_transaction', 'manage_task_card'} <= tools
-            return SimpleNamespace(data={'role':'assistant','content':None,'tool_calls':[]})
-        async def generate_text(self, **kwargs):
-            return SimpleNamespace(data='账单修改确认卡已生成，尚未保存。')
-    model = Model()
-    monkeypatch.setattr(nova,'llm',model)
-    monkeypatch.setattr(nova_runtime,'llm',model)
-    result = await nova.chat(ctx.original_message,[],context=ctx)
-    assert [r['name'] for r in result['tool_calls'] if r['name'] in {'get_transaction','manage_task_card'}] == ['get_transaction','manage_task_card']
-    assert '尚未保存' in result['reply']
-    assert (await nova.execute_tool(call('get_transaction'),ctx))['data']['classification_version'] == 0

@@ -1,9 +1,8 @@
 from copy import deepcopy
 import pytest
 from pydantic import ValidationError
-from scripts.generate_wealth_portfolio_fixtures import generate
+from tests.support.wealth_portfolio_fixtures import generate
 from backend.app.services.orchestration.wealth_portfolio import build_snapshot, SnapshotError
-from backend.app.integrations.wealth_portfolio_fields import adapt_legacy_asset_details
 from backend.app.schemas.wealth_portfolio import PortfolioInput
 
 @pytest.mark.parametrize('name', ['F01','F08','F10','F18'])
@@ -53,20 +52,3 @@ def test_opaque_version_id_mapped_only_with_catalog_match():
     b['products']=[{'product_id':'fixture-product','version_id':'opaque-key','version':2}]
     assert build_snapshot(b).positions[0].product_version==2
 
-def test_legacy_adapter_requires_full_b_summary_and_no_required_budget_or_term():
-    b=generate()['F18']['input']['bundle']
-    legacy={'cash':b['accounts'],'lots':b['lots'],'orders':b['orders'],'as_of':b['summary']['as_of']}
-    mapped=adapt_legacy_asset_details(b['summary'],legacy,[],b['assessment'],basis_status='fixture_only')
-    s=build_snapshot(mapped)
-    payload={'schema_version':'wealth-portfolio-input-v1','snapshot':s.model_dump(mode='json'),
-        'products':[],'features':{},'user_preferences':{}}
-    assert PortfolioInput.model_validate(payload).snapshot.total_assets_fen==1000000
-    payload['budget_fen']=100000
-    with pytest.raises(ValidationError): PortfolioInput.model_validate(payload)
-    legacy['as_of']='2026-10-01T00:00:00Z'
-    with pytest.raises(ValueError,match='observation times'):
-        adapt_legacy_asset_details(b['summary'],legacy,[],b['assessment'])
-    legacy['as_of']=b['summary']['as_of']
-    legacy['cash'].pop()
-    with pytest.raises(SnapshotError): build_snapshot(adapt_legacy_asset_details(
-        b['summary'],legacy,[],b['assessment'],basis_status='fixture_only'))

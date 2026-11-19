@@ -248,7 +248,7 @@ async def release(ctx, key, mode, request_id, draft=None):
         # Safe draft cancellation must use original business services. No
         # confirmed/unknown bank operation may be silently cancelled here.
         if item['type'] == 'wealth':
-            from .wealth_agent import assert_reversible, discard_prepared
+            from .wealth_cards import assert_reversible, discard_prepared
             card = await ctx.db.get(WealthConversationORM, item['id'], populate_existing=True)
             await assert_reversible(ctx.db, ctx.user_id, card.data)
             await discard_prepared(ctx.db,ctx.user_id,card.data.get('execution_plan_id'))

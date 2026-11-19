@@ -31,8 +31,6 @@ from .nova_session_view import get_session as _get_session, view_session
 
 CARD = r"(?<!\d)\d{16}(?!\d)"
 TRANSFER = re.compile(r"(?:给|向).+?(?:转|汇|打)|转给|汇给|打给|(?:转账|汇款|打款)(?:给|到)|(?:我要|帮我|请|想|需要|发起).{0,8}(?:转钱|转账|汇款|打款)|^转\s*\d+(?:\.\d+)?\s*(?:元|块)|^(?:转钱|转账|汇款|打款)$")
-RECORD_QUERY = re.compile(r"(?:转账|汇款).{0,5}(?:记录|历史|流水|明细)|(?:记录|历史|流水|明细).{0,5}(?:转账|汇款)")
-READ_QUERY = re.compile(r"转过|转了多少|转账.{0,5}(?:多少|总额|笔数)|(?:查|看|统计|查询).{0,12}(?:转账|汇款)")
 STATUS_QUERY = re.compile(r"转账.{0,4}(?:状态|结果|进度|成功了吗)|这笔.{0,4}(?:成功了吗|状态)|^状态$|^进度$")
 MODIFY = re.compile(r"改成|改为|修改|换成|不对|把.+?改")
 BARE_TRANSFER = re.compile(
@@ -165,18 +163,6 @@ async def cancel_chat_task(db: AsyncSession, bank: BankApi, *, user_id: str, ses
                                  payload_digest=digest, response={"session_id": session_id}))
     await db.commit()
     return await view_session(db, row)
-
-
-def wants_transfer(message: str, pending: bool = False) -> bool:
-    text = message.strip()
-    if RECORD_QUERY.search(text) or READ_QUERY.search(text):
-        return False
-    if TRANSFER.search(text) or (pending and (MODIFY.search(text) or re.search(
-        PHONE + "|" + CARD + r"|一半|\d+(?:\.\d+)?\s*(?:元|块)?$|^(?:收款人|姓名|名字|金额|付款账户|备注|用途)(?:是|为|：|:|\s)", text))):
-        return True
-    if pending and re.fullmatch(r"[\u4e00-\u9fff]{2,4}", text) and text not in {"余额", "账单", "日历", "状态", "进度"}:
-        return True
-    return pending and text in {"确认", "执行", "取消", "算了", "状态", "进度"}
 
 
 def _split(message: str) -> list[str]:

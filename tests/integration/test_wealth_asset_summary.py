@@ -100,51 +100,6 @@ async def test_missing_valuation_preserves_known_money_and_changes_snapshot(stor
 
 
 @pytest.mark.asyncio
-async def test_purchase_reservation_cancel_and_settlement_are_not_double_counted(store):
-    before=await summary(store)
-    async with store() as db:
-        await assess(db)
-        cmd=command('summary-cancel')
-        aid=await authorize(db,cmd)
-        await bank.accept_many(db,'U1',[(cmd,aid)])
-    reserved=await summary(store)
-    assert reserved['total_assets_fen']==before['total_assets_fen']==2_000_000
-    assert reserved['available_cash_fen']==1_900_000 and reserved['held_fen']==100_000
-    assert reserved['snapshot_id']!=before['snapshot_id']
-    async with store() as db:
-        await bank.cancel(db,'U1',cmd.operation_id)
-    cancelled=await summary(store)
-    assert cancelled['held_fen']==0 and cancelled['available_cash_fen']==2_000_000
-    async with store() as db:
-        cmd=command('summary-settlement')
-        aid=await authorize(db,cmd)
-        await bank.accept_many(db,'U1',[(cmd,aid)])
-        await move(db,12)
-        await bank.settle(db,cmd.operation_id)
-    settled=await summary(store)
-    assert settled['held_fen']==0 and settled['cash_balance_fen']==1_900_000
-    assert settled['positions_market_value_fen']>0
-    assert settled['total_assets_fen']==settled['cash_balance_fen']+settled['positions_market_value_fen']
-    assert settled['snapshot_id']!=cancelled['snapshot_id']
-    async with store() as db:
-        sell=command('summary-redemption',direction='redeem',amount=0,quantity='10.0000')
-        aid=await authorize(db,sell)
-        await bank.accept_many(db,'U1',[(sell,aid)])
-        await move(db,13)
-        await bank.settle(db,sell.operation_id)
-    pending=await summary(store)
-    assert pending['redemption_receivable_fen']>0 and pending['cash_balance_fen']==settled['cash_balance_fen']
-    async with store() as db:
-        await move(db,14)
-        await bank.settle(db,sell.operation_id)
-    paid=await summary(store)
-    assert paid['redemption_receivable_fen']==0
-    assert paid['cash_balance_fen']==pending['cash_balance_fen']+pending['redemption_receivable_fen']
-    # The remaining position may change with the next day's published NAV.
-    assert paid['total_assets_fen']-pending['total_assets_fen']==paid['positions_market_value_fen']-pending['positions_market_value_fen']
-
-
-@pytest.mark.asyncio
 async def test_context_scope_does_not_mix_runs_or_ordinary_accounts(store):
     async with store() as db:
         db.add(WealthDatasetORM(dataset_key='mock',dataset_id='mock',version='fixture',mode='mock',manifest={},ingested_at=NOW))

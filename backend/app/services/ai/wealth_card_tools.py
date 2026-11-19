@@ -190,7 +190,7 @@ def _error(code: str, message: str) -> dict:
 
 
 async def _cards(context) -> list[dict]:
-    from .wealth_agent import cards
+    from .wealth_cards import cards
     return await cards(context.db, context.user_id, context.session_id)
 
 
@@ -233,7 +233,8 @@ def _references(items) -> tuple[list[str], list[int], list]:
 
 
 async def _apply(intent: dict, context) -> dict:
-    from .wealth_agent import WealthIntent, manage
+    from ...schemas.wealth_agent import WealthIntent
+    from .wealth_agent import manage
     try:
         parsed = WealthIntent.model_validate(intent)
     except ValueError as error:

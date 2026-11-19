@@ -10,51 +10,6 @@ def action(name='list_positions',params=None,**extra):
     return dict(schema_version='wealth-action-v1',request_id='actions-request-0001',context_id='legacy-v1',
                 action=name,params=params if params is not None else {'page':1,'page_size':5},**extra)
 
-@pytest.fixture(autouse=True)
-def no_nlp(monkeypatch):
-    from backend.app.services.ai import wealth_model,wealth_dialogue
-    async def fail(*args,**kwargs):raise AssertionError('Structured actions must not call NLP')
-    monkeypatch.setattr(wealth_dialogue,'message',fail)
-    monkeypatch.setattr(wealth_model,'understand',fail)
-    monkeypatch.setattr(wealth_model,'explain',fail)
-
-@pytest.mark.asyncio
-async def test_strict_session_replay_scope_and_page(store,http_store):
-    await setup_holding(store)
-    client,_,app=http_store
-    payload=action()
-    reply=await client.post('/api/v1/wealth/actions',json=payload)
-    assert reply.status_code==200,reply.text
-    data=reply.json();assert data['status']=='ok' and data['data']['total']==1
-    assert data['data']['table_data']['object_type']=='positions'
-    assert data['data']['table_data']['scope_key']==data['data']['scope_key']
-    assert data['data']['snapshot_id'].startswith('WASNAP-')
-    assert data['data']['table_data']['rows']==data['data']['rows']
-    row=data['data']['rows'][0]
-    assert row['position_key']=='A1:MF001:1' and row['units']=='1000.0000'
-    assert (await client.post('/api/v1/wealth/actions',json=payload)).json()==data
-    assert (await client.post('/api/v1/wealth/actions',json={**payload,'params':{'page':2,'page_size':5}})).status_code==409
-    session={'session_id':data['session_id'],'expected_session_version':data['session_version']}
-    next_req={**action('list_orders',{'page':1,'page_size':1},**session),'request_id':'actions-request-0002'}
-    next_reply=await client.post('/api/v1/wealth/actions',json=next_req)
-    assert next_reply.status_code==200 and next_reply.json()['data']['total']==1
-    stale=await client.post('/api/v1/wealth/actions',json={**next_req,'request_id':'actions-request-stale'})
-    assert stale.status_code==409 and stale.json()['detail']['code']=='STALE_SESSION'
-    for invalid in [
-        {**payload,'action':'execute'}, {**payload,'params':{'page':True,'page_size':5}},
-        {**payload,'params':{'page':1,'page_size':5,'accepted':True}},
-        {**payload,'user_id':'U2'}, {**payload,'session_id':data['session_id']},
-        {**payload,'schema_version':'wealth-subtask-v1'},
-        {**payload,'params':{'raw_text':'buy now'}},
-    ]:
-        assert (await client.post('/api/v1/wealth/actions',json=invalid)).status_code==422
-    assert (await client.post('/api/v1/wealth/subtasks',json=payload)).status_code==422
-    foreign={**payload,'request_id':'actions-foreign-0001','selection_context':{'object_type':'positions','ids':['A2:MF001:1']}}
-    assert (await client.post('/api/v1/wealth/actions',json=foreign)).status_code==409
-    assert (await client.post('/api/v1/wealth/actions',json={**foreign,'context_id':'other'})).status_code==409
-    app.dependency_overrides.pop(get_current_user)
-    client.headers['Authorization']='Bearer '+create_access_token({'sub':'U2'})
-    assert (await client.post('/api/v1/wealth/actions',json={**next_req,'request_id':'actions-other-user'})).status_code==404
 
 @pytest.mark.asyncio
 async def test_clarify_three_filters_and_injected_A_adapter(store,http_store):

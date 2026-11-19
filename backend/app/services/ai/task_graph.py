@@ -192,18 +192,6 @@ def _reopen(node: dict) -> None:
         node['status'] = 'done' if node['kind'] == 'clarify' else 'planned'
 
 
-def resume(graph: dict, request_id: str | None) -> dict:
-    """Continue the same plan while reopening only nodes that need another model turn."""
-    resumed = deepcopy(graph)
-    resumed.pop('state', None)
-    resumed.pop('card_states', None)
-    resumed['request_id'] = request_id
-    resumed['outcome'] = 'planned'
-    for node in resumed['nodes']:
-        _reopen(node)
-    return resumed
-
-
 def _topological(nodes: list[TaskNode]) -> list[str] | None:
     pending = {node.id: set(node.depends_on) for node in nodes}
     order = []

@@ -5,7 +5,6 @@ from .wealth import StrictRequest
 from .wealth_returns import ReturnsQuery
 from .wealth_redemption import RedemptionRequest
 
-Id = str
 class SelectionContext(StrictRequest):
     object_type: Literal['products','orders','positions']
     ids: list[str] = Field(min_length=1,max_length=160)

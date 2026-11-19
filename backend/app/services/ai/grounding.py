@@ -5,17 +5,11 @@
 """
 import hashlib
 import json
-import logging
 import re
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Literal
-
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 
-VERSION = 'grounding-v1'
-logger = logging.getLogger(__name__)
 MAX_ROWS = 10
 
 TOOL_LABELS = {
@@ -35,14 +29,6 @@ TOOL_LABELS = {
     'get_bill_catalog': '账单整理目录', 'list_bill_anomalies': '账单异常核对',
     'preview_bill_merchant_change': '商户变更预览',
 }
-
-
-class AnswerSelection(BaseModel):
-    """没有自由正文，不能通过额外字段夹带事实或授权。"""
-    model_config = ConfigDict(extra='forbid', strict=True)
-    evidence_ids: list[str] = Field(default_factory=list, max_length=30)
-    clarification: Literal['none', 'selection', 'period', 'request'] = 'none'
-    layout: Literal['sections', 'list'] = 'sections'
 
 
 def literal(value: object, limit: int = 300) -> str:
@@ -499,55 +485,3 @@ def collect(trace: list[dict]) -> list[Evidence]:
             and (e := evidence_for(i, item)) is not None]
 
 
-def ground_reply(reply: dict, message: str, request_id: str | None = None) -> dict:
-    """覆盖所有回答出口；失败时仅降级正文，不重放工具，不改变任务状态。"""
-    try:
-        evidence = collect(reply.get('tool_calls', []))
-    except (KeyError, TypeError, ValueError, AttributeError):
-        logger.warning('NOVA grounding reason=EVIDENCE_UNAVAILABLE')
-        return {**reply, 'reply': '返回资料不完整，暂时无法提供可核验结论。请在可信工作台核对原任务，避免重复提交。',
-                'grounding': {'version': VERSION, 'status': 'partial',
-                              'reason_codes': ['EVIDENCE_UNAVAILABLE'], 'sources': []}}
-    reasons = []
-    selection = None
-    if reply.get('mode') == 'model' and not any(e.tool.startswith('manage_') for e in evidence):
-        try:
-            selection = AnswerSelection.model_validate_json(reply.get('reply') or '')
-            allowed = {e.evidence_id for e in evidence}
-            if any(key not in allowed for key in selection.evidence_ids):
-                reasons.append('UNKNOWN_EVIDENCE_REFERENCE')
-                selection = None
-        except ValidationError:
-            reasons.append('UNSTRUCTURED_MODEL_ANSWER')
-    if evidence:
-        # 可排序，不可隐藏失败、范围、免责声明或未处理的其他目标。
-        order = selection.evidence_ids if selection else []
-        rank = {key: i for i, key in enumerate(dict.fromkeys(order))}
-        evidence.sort(key=lambda e: rank.get(e.evidence_id, len(rank)))
-        from .answer_layout import format_evidence
-        text = '\n\n'.join(format_evidence(e.text, selection.layout if selection else 'sections') for e in evidence)
-        status = 'grounded' if all(e.outcome == 'success' for e in evidence) else 'partial'
-        reasons.extend('TOOL_FAILED' if e.outcome == 'failed' else 'EVIDENCE_UNAVAILABLE'
-                       for e in evidence if e.outcome != 'success')
-    else:
-        status = 'abstained'
-        if re.fullmatch(r'\s*(你好|您好|嗨|hello|hi)[！!。？?\s]*', message, re.I):
-            text = '你好，我是 NOVA。可以帮你查询账户、账单、卡片、订阅、日历和店铺信息，或建立待本人核对的任务。'
-        elif reply.get('mode') == 'offline':
-            # 离线无调用出口为固定能力/补充提示，不包含模型正文。
-            text = '当前为离线模式。请说明具体查询对象和范围；复杂表达及其他地区时间需要启用模型。'
-        else:
-            text = {'selection': '请先选择具体对象，或补充名称；多个匹配时需要明确其中一项。',
-                    'period': '请补充要查询的日期或账期。',
-                    'request': '请补充具体查询对象和范围。'}.get(
-                        selection.clarification if selection else 'none',
-                        '尚未取得可核验的业务结果，请补充查询对象和范围，或到对应工作台核对。')
-        reasons.append('NO_BUSINESS_EVIDENCE')
-    if reply.get('goal_plan'):
-        text += '\n\n以上仅列出本轮实际返回的结果；目标规划不表示全部步骤已完成，交易仍须本人核对与授权。'
-    guard = {'version': VERSION, 'status': status, 'reason_codes': sorted(set(reasons)),
-             'sources': [e.public() for e in evidence]}
-    # 日志不保留原始问题、模型正文、姓名、金额、账号、验证码或工具结果。
-    correlation = hashlib.sha256((request_id or '').encode()).hexdigest()[:12]
-    logger.info('NOVA grounding correlation=%s status=%s reasons=%s sources=%d', correlation, status, guard['reason_codes'], len(evidence))
-    return {**reply, 'reply': text, 'grounding': guard}

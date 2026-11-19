@@ -44,10 +44,6 @@ def _ready_all(graph: dict) -> list[dict]:
             if node['status'] == 'planned' and set(node['depends_on']) <= progressed]
 
 
-def _ready(graph: dict) -> dict | None:
-    return next(iter(_ready_all(graph)), None)
-
-
 async def _save(context: ToolContext, space: dict, on_event=None) -> dict:
     from ..bank import nova_task_graphs
     saved = await nova_task_graphs.save(context.db, context.user_id, context.session_id, context.request_id, space)

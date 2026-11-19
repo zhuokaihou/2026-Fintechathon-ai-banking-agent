@@ -28,7 +28,7 @@ from backend.app.services.bank import bill_service
 from backend.app.services.bank.transaction_display import transfer_counterparty_names, display_counterparty
 from backend.app.schemas.bills import BillQuery
 from backend.app.services.ai.transfer_manager import (
-    ManagerError, _bank_request_id, _split, process_message, wants_transfer,
+    ManagerError, _bank_request_id, _split, process_message,
 )
 from backend.app.services.ai import task_cards
 from backend.app.services.bank.transfer_cards import transfer_card_number
@@ -644,15 +644,6 @@ async def test_nova_http_half_balance_request_returns_task_card(db, monkeypatch)
     assert "完整手机号或完整银行卡号" in task["missing_fields"]
 
 
-def test_transfer_intent_does_not_capture_read_only_transfer_history():
-    assert wants_transfer("转钱")
-    assert wants_transfer("发起转账")
-    assert wants_transfer("给李四转100元")
-    assert wants_transfer("把我银行卡里一半的钱转给赵六")
-    assert not wants_transfer("请查看我的转账记录")
-    assert not wants_transfer("我给李四转过多少钱")
-
-
 def test_single_transfer_with_fronted_conditions_is_not_split_at_recipient_clause():
     message = "按照最近一次转的钱数，从我第二张银行卡里，给赵六转钱"
     assert _split(message) == [message]
@@ -705,7 +696,6 @@ async def test_structured_transfer_fields_create_plan_without_secondary_extracti
         async def extract_tasks(self, *_args, **_kwargs):
             raise AssertionError("manage_task_card must not launch extraction")
 
-    monkeypatch.setattr(nova, "get_nlu", lambda: NoExtraction())
     context = ToolContext(
         "U1", db, PageContext(),
         original_message="按照最近一次转的钱数，从我第二张银行卡里，给李四手机号13900000002转钱",
@@ -731,7 +721,6 @@ async def test_transfer_card_empty_draft_update_and_cancel(db, monkeypatch):
         async def extract_tasks(self, *_args, **_kwargs):
             raise AssertionError("manage_task_card must not launch extraction")
 
-    monkeypatch.setattr(nova, "get_nlu", lambda: NoExtraction())
     context = ToolContext("U1", db, PageContext(), original_message="发起转账",
                           request_id=uuid4().hex, session_id="NOVA-STRUCTURED-EDIT",
                           bank_api=InProcessBankApi(db))
@@ -790,7 +779,6 @@ async def test_transfer_card_scheduled_and_user_switches_execution_mode(db):
     assert confirmed["phase"] == "WAITING_EXECUTION"
     assert (await db.get(AccountORM, "A1")).balance == 5000
     assert (await nova_runtime.inspect_active_tasks(context))["unfinished_execute_tasks"] == []
-    assert await task_flow.active(context) is None
     finish = await nova_runtime.llm_finish_tool(context, [{"name": "manage_task_card", "result": {}}])
     assert finish["outcome"] == "completed"
     assert finish["target_execute_task_ids"] == []
@@ -840,7 +828,6 @@ async def test_scheduled_transfer_can_open_beside_unfinished_calendar_card(db):
                           original_message="同一时间设置一个定时向王五的转账",
                           request_id=uuid4().hex, session_id=session_id,
                           bank_api=InProcessBankApi(db))
-    context = await task_flow.focus(context)
     result = await nova.execute_tool({"function": {
         "name": "manage_task_card", "arguments": json.dumps(to_card_arguments({
             "action": "create", "recipient": "王五", "execution_mode": "scheduled",
@@ -853,7 +840,7 @@ async def test_scheduled_transfer_can_open_beside_unfinished_calendar_card(db):
     assert session.state["calendar_tasks"][0]["entry_id"] == calendar_id
     assert session.state["calendar_tasks"][0]["closed"] is False
     assert len(session.state["tasks"]) == 1
-    assert (await task_flow.active(context))["type"] == "ambiguous"
+    assert {task["type"] for task in (await nova_runtime.inspect_active_tasks(context))["unfinished_execute_tasks"]} == {"execute", "calendar"}
 
 
 @pytest.mark.asyncio
@@ -873,7 +860,6 @@ async def test_historical_recipient_is_completed_from_ledger(db, monkeypatch):
         async def extract_tasks(self, *_args, **_kwargs):
             raise AssertionError("manage_task_card must not launch extraction")
 
-    monkeypatch.setattr(nova, "get_nlu", lambda: NoExtraction())
     context = ToolContext(
         "U1", db, PageContext(),
         original_message="再给李四转234.56元",
@@ -949,20 +935,6 @@ async def test_model_plans_relative_transfer_before_bank_read_and_redacts_identi
     assert response.status_code == 200, response.text
     assert events == ["model_plan", "read_funding_accounts", "model_plan", "read_funding_accounts"]
     assert response.json()["transfer_tasks"][0]["amount_fen"] == 250000
-
-
-@pytest.mark.asyncio
-async def test_model_keeps_transfer_history_read_only_by_not_calling_write_tool(monkeypatch):
-    class ReadPlanner:
-        async def generate_with_tools(self, **kwargs):
-            class Result:
-                data = {"role": "assistant", "content": "我会先查询转账流水。"}
-            return Result()
-
-    monkeypatch.setattr(nova, "get_mode", lambda: "model")
-    result = await nova.chat("请查看我的转账记录", [], model=ReadPlanner())
-    assert result['reply'] == '我会先查询转账流水。'
-    assert result["tool_calls"] == []
 
 
 @pytest.mark.asyncio
@@ -1094,7 +1066,7 @@ async def test_model_switches_payer_account_from_card_options(db):
     assert card["bank_plan"]["confirmation"]["amount_fen"] == 10000
     assert "等待本人在卡片上确认" in card["bank_plan"]["awaiting_user"]
     # 模型在下一轮看到的任务摘要就是这张卡，包括全部付款账户选项和银行确认信息。
-    context = await task_flow.focus(replace(context, original_message="换另一张卡付", request_id=uuid4().hex))
+    context = replace(context, original_message="换另一张卡付", request_id=uuid4().hex)
     active = await nova_runtime.inspect_active_tasks(context)
     description = active["unfinished_execute_tasks"][0]["description"]
     assert description["options"]["payer_accounts"] == options

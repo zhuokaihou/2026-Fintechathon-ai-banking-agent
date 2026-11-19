@@ -1,7 +1,7 @@
 """Canonical reference/target contract and explicit payer boundary (isolated unit data)."""
 from copy import deepcopy
 import pytest
-from backend.app.services.orchestration.wealth_selection import execution_targets,difference_actions
+from backend.app.services.orchestration.wealth.targets import execution_targets, difference_actions
 from backend.app.integrations.wealth_authorization import WealthPolicyError
 
 

@@ -57,8 +57,6 @@ export type NovaTaskGraph = {
   nodes: NovaTaskGraphNode[]; complex: boolean; outcome: 'planned' | 'completed' | 'waiting_user' | 'failed';
   state: 'planned' | 'completed' | 'waiting_user' | 'failed' | 'cancelled' | 'partially_cancelled' | 'incomplete';
 };
-export type NovaTaskSpace = { version: number; request_id: string | null; graphs: NovaTaskGraph[] };
-export const getNovaTaskSpace=(sessionId:string)=>apiClient.get<NovaTaskSpace>(`/nova/conversations/${sessionId}/task-space`).then(r=>r.data);
 export const getNovaTaskGraphs=(sessionId:string)=>apiClient.get<NovaTaskGraph[]>(`/nova/conversations/${sessionId}/task-graphs`).then(r=>r.data);
 export const getNovaBillResults=(sessionId:string)=>apiClient.get<NovaBillResult[]>(`/nova/conversations/${sessionId}/bill-results`).then(r=>r.data);
 export type NovaPromptRequest = { id: string; text: string; context: NovaPageContext; userId: string };

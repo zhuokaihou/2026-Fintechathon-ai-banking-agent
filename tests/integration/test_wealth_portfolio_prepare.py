@@ -9,7 +9,8 @@ from tests.integration.test_wealth_bank import store, http_store, assess, comman
 from backend.app.models import UserORM
 from backend.app.models.wealth import WealthTaskORM, WealthTaskNodeORM
 from backend.app.services.bank import wealth_service as bank
-from backend.app.services.orchestration import wealth_plan, wealth_task_worker
+from backend.app.services.orchestration.wealth import planning, tasks
+from backend.app.services.orchestration.wealth import lifecycle
 from backend.app.integrations.wealth_authorization import WealthPolicyError
 from sqlalchemy import select
 
@@ -125,7 +126,7 @@ async def test_legacy_pending_still_reduces_spendable_cash(store,http_store,monk
 
 
 def test_pending_exposure_spans_accounts_and_versions():
-    from backend.app.services.orchestration.wealth_selection import require_no_pending_target_exposure
+    from backend.app.services.orchestration.wealth.targets import require_no_pending_target_exposure
     plan={'selected_positions':[{'account_id':'A1','product_id':'000003','product_version':4}]}
     orders=[{'account_id':'A2','version_id':'000003:2','status':'PENDING_PRICING'}]
     with pytest.raises(WealthPolicyError) as error:require_no_pending_target_exposure(plan,orders)
@@ -291,7 +292,7 @@ async def test_existing_position_is_subtracted_and_sell_buy_uses_settlement_gate
     blocked=await prepare(client,source)
     assert blocked.json()['detail']['code']=='RECONCILIATION_REQUIRED',blocked.text
     async with store() as db:
-        for _ in range(24):await wealth_task_worker.tick(db,task_id,local)
+        for _ in range(24):await lifecycle.tick(db,task_id,local)
     purchase=await prepare(client,source)
     assert purchase.status_code==200,purchase.text
     assert purchase.json()['stage']=='BUY' and purchase.json()['execution_plan_version']==3
@@ -308,7 +309,7 @@ async def test_no_public_fixture_or_client_plan_bypass(http_store):
 
 
 def test_unadopted_advice_cannot_become_an_implicit_trade():
-    from backend.app.services.orchestration.wealth_selection import execution_targets
+    from backend.app.services.orchestration.wealth.targets import execution_targets
     from backend.app.integrations.wealth_authorization import WealthPolicyError
     plan={'selected_positions':[], 'advised_positions':[{'product_id':'MF002','product_version':1,'target_fen':10000,'current_fen':0}]}
     with pytest.raises(WealthPolicyError) as error:

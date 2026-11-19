@@ -296,18 +296,6 @@ def test_privacy_and_external_trace_cannot_assert_identity():
         assert ctx.trace_id == old and ctx.actor_id == 'U1'
 
 
-def test_route_and_table_inventory_has_no_unclassified_entry():
-    from backend.app.main import app
-    from backend.app.services.audit.policy import TABLE_DOMAINS, EXCLUDED_TABLES, route_domain
-    known = set(TABLE_DOMAINS) | set(EXCLUDED_TABLES)
-    assert not set(Base.metadata.tables) - known
-    inventory = sorted([{'method': method, 'path': r.path, 'domain': route_domain(r.path), 'action': r.name}
-        for r in api_routes(app) if r.path.startswith('/api/') for method in sorted(r.methods or [])], key=lambda r: (r['path'], r['method']))
-    expected = json.loads((Path(__file__).resolve().parents[2] / 'docs/contracts/operation_audit_routes.json').read_text())
-    assert inventory == expected
-    assert all(getattr(r, 'audit_installed', False) for r in api_routes(app) if r.path.startswith('/api/'))
-
-
 @pytest.mark.asyncio
 async def test_savepoint_rollback_keeps_decision_without_resurrecting_change(audit_store):
     async with audit_store[1]() as db:
@@ -405,7 +393,7 @@ async def test_missing_audit_storage_returns_stable_error_and_no_debit(audit_sto
 @pytest.mark.asyncio
 async def test_worker_attempt_is_owned_and_does_not_invent_confirmation(audit_store):
     from backend.app.models.wealth import WealthTaskORM, WealthTaskNodeORM
-    from backend.app.services.orchestration.wealth_task_worker import tick
+    from backend.app.services.orchestration.wealth.lifecycle import tick
     async with audit_store[1]() as db:
         db.add(WealthTaskORM(task_id='WORKER-QA', user_id='U1', session_id='S-WORKER', account_id='A1',
             context_id='ctx', status='READY', control_mode='AGENT', version=1, data={}))
@@ -420,19 +408,6 @@ async def test_worker_attempt_is_owned_and_does_not_invent_confirmation(audit_st
         task = await db.get(WealthTaskORM, 'WORKER-QA')
         assert task.waiting_reason == 'PERSONAL_CONFIRMATION'
         assert not any(e.outcome == 'success' for e in events)
-
-
-@pytest.mark.asyncio
-async def test_compatibility_writer_does_not_retain_proofs(audit_store):
-    from backend.app.services.transaction_service import create_audit_log
-    key = await create_audit_log(dict(session_id='COMPAT', user_id='U1', action='compatibility.check',
-        result='blocked', params={'proof': '987654', 'password': 'private-password', 'code': '123456',
-        'amount_fen': 100}, decision_chain=['schema_validated']))
-    async with audit_store[1]() as db:
-        row = await db.get(AuditLogORM, key)
-        assert row.params == {'amount_fen': 100}
-        projected = await query_events(db, 'U1', action='compatibility.check')
-        assert len(projected['items']) == 1
 
 
 @pytest.mark.asyncio

@@ -28,26 +28,6 @@ async def seed(db,lease=0):
 
 
 @pytest.mark.asyncio
-async def test_handoff_preserves_form_bank_and_stops_every_future_goal(db):
-    ctx=await seed(db)
-    before=[(row.account_id,row.balance) for row in (await db.scalars(select(AccountORM))).all()]
-    result=await presentation.release(ctx,'calendar:calendar-draft','manual','handoff-request',{'title':'新标题','day':'2026-10-25'})
-    assert result['cancelled_count']==2 and result['draft']['title']=='新标题'
-    assert not await task_flow.active(ctx)
-    state=queue.unpack(await queue.load(ctx))
-    assert state['status']=='stopped'
-    assert [s['status'] for s in state['steps']]==['completed','stopped','stopped','stopped']
-    row=await db.get(NovaSessionORM,ctx.session_id)
-    assert not row.state['calendar_tasks'][0]['closed']
-    assert row.state['calendar_tasks'][0]['agent_released']
-    assert before==[(row.account_id,row.balance) for row in (await db.scalars(select(AccountORM))).all()]
-    again=await presentation.release(ctx,'calendar:calendar-draft','manual','handoff-request')
-    assert again==result
-    with pytest.raises(chats.ConversationError):
-        await presentation.release(ctx,'calendar:calendar-draft','manual','different-request')
-
-
-@pytest.mark.asyncio
 async def test_foreign_owner_and_busy_queue_do_not_release_anything(db):
     ctx=await seed(db,lease=time.time()+120)
     with pytest.raises(chats.ConversationError):
@@ -86,13 +66,6 @@ async def test_position_is_owner_scoped_and_never_adds_fake_user_message(db):
 
 
 @pytest.mark.asyncio
-async def test_other_domain_can_keep_calendar_task_and_auxiliary_read_is_allowed(db):
-    ctx=await seed(db)
-    assert (await task_flow.active(ctx))['type']=='calendar'
-    assert (await task_flow.active(ctx))['type']=='calendar'
-
-
-@pytest.mark.asyncio
 async def test_multiple_business_cards_remain_enabled_in_chat(db):
     ctx=await seed(db)
     session=await db.get(NovaSessionORM,ctx.session_id)
@@ -119,7 +92,6 @@ async def test_partial_calendar_continuation_keeps_the_original_task_id(db):
         'filters':{},'changes':{'title':'测试日程'},'targets':[],'snapshots':{},
         'status':'PENDING','closed':False}]}
     await db.commit()
-    ctx=await task_flow.focus(ctx)
     ctx=replace(ctx,request_id='continue-calendar',original_message='测试日程的地点在演示楼')
     result=await nova.execute_tool({'function':{'name':'manage_task_card','arguments':json.dumps({
         'card_type':'calendar','action':'update','card_id':'calendar-draft','calendar':{'set':{'location':'演示楼'}}},
@@ -145,25 +117,6 @@ async def test_another_same_domain_operation_keeps_both_calendar_cards(db):
     session=await db.get(NovaSessionORM,ctx.session_id,populate_existing=True)
     assert len(session.state['calendar_tasks'])==2
     assert session.state['calendar_tasks'][0]['entry_id']=='calendar-draft'
-
-
-@pytest.mark.asyncio
-async def test_form_snapshot_is_not_authorization_and_does_not_expose_phone_to_model(db):
-    ctx=await seed(db)
-    await presentation.save_draft(ctx,'calendar:calendar-draft',{'title':'本人表单填写','phone':'13800000000'})
-    current=await task_flow.active(ctx)
-    assert current['unsubmitted_form']=={'title':'本人表单填写'}
-    assert queue.unpack(await queue.load(ctx))['status']=='waiting'
-    with pytest.raises(chats.ConversationError):
-        await presentation.save_draft(ctx,'calendar:calendar-draft',{'verification_code':'123456'})
-    await db.rollback()
-    entry=await presentation.continuation_entry(replace(ctx,active_entry_type='calendar',active_entry_id='calendar-draft'),'calendar')
-    assert entry['prefill']['title']=='本人表单填写'
-    await presentation.release(ctx,'calendar:calendar-draft','manual','release-snapshot')
-    assert await presentation.save_draft(ctx,'calendar:calendar-draft',{'title':'不应再写入'}) == {
-        'saved':False,'reason':'task_finished'}
-    _, state = await task_flow.load(ctx)
-    assert state['input_drafts']['calendar:calendar-draft']['title']=='本人表单填写'
 
 
 @pytest.mark.asyncio

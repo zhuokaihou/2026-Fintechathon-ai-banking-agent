@@ -8,9 +8,10 @@ from pydantic import ValidationError
 from sqlalchemy import func, select
 
 from tests.integration.test_cards import db, client, headers
-from backend.app.models import AccountORM, CardORM, CardOperationORM, SubscriptionORM, TransactionORM
+from backend.app.models import AccountORM, CardORM, CardOperationORM, SubscriptionORM
 from backend.app.schemas.nova import PageContext, CardContext, SubscriptionContext
-from backend.app.services.ai import nova
+from backend.app.services.ai import nova, nova_runtime
+from backend.app.services.ai.skill_registry import load_skill
 from backend.app.services.ai.nova_tools import ToolContext
 from backend.app.services.bank import card_service, subscription_service
 
@@ -134,30 +135,6 @@ async def test_strict_arguments_and_no_write_tools(db):
 def test_context_rejects_wrong_page_and_client_facts(page, fields):
     with pytest.raises(ValidationError):
         PageContext(page=page, **fields)
-
-
-@pytest.mark.asyncio
-async def test_offline_and_queries_do_not_mutate_bank(db):
-    await seed_subscriptions(db)
-    ctx = context(db, 'cards', cards=CardContext(selected_card_id='C2'))
-    for question, expected in [('这张卡的状态和限额是多少？', 'get_card'), ('查看我的信用卡', 'list_cards'),
-        ('查看已锁定的卡片', 'list_cards'), ('查看已注销的卡片', 'list_cards'),
-        ('我的订阅每月预计要花多少钱？', 'list_subscriptions'), ('查看已取消的订阅', 'list_subscriptions')]:
-        result = await nova.chat(question, [], context=ctx)
-        assert result['tool_calls'][0]['name'] == expected and not result['tool_calls'][0]['result'].get('error')
-    ctx = context(db, 'subscriptions', subscriptions=SubscriptionContext(selected_subscription_id='S1'))
-    result = await nova.chat('这个订阅什么时候扣费？', [], context=ctx)
-    assert result['tool_calls'][0]['name'] == 'get_subscription'
-    for question in ('请取消订阅', '请帮我解锁这张卡', '给这个订阅模拟扣费', '把这张卡挂失', '帮我把这个订阅取消',
-                     '帮我把这张卡临时锁上', '把这张卡的境外交易打开', '给这张卡补卡', '帮我锁定这张卡'):
-        result = await nova.chat(question, [], context=ctx)
-        assert result['tool_calls'] == []
-    assert (await db.get(AccountORM, 'A1')).balance_fen == 100000
-    assert (await db.get(CardORM, 'C2')).status == 'LOCKED' and (await db.get(CardORM, 'C2')).state_version == 1
-    assert (await db.get(SubscriptionORM, 'S1')).next_charge_at.day == 12
-    assert (await db.get(SubscriptionORM, 'S1')).state_version == 1
-    for model in (CardOperationORM, TransactionORM):
-        assert await db.scalar(select(func.count()).select_from(model)) == 0
 
 
 @pytest.mark.asyncio
@@ -355,7 +332,7 @@ async def test_card_task_can_be_cancelled_after_confirmation_while_mfa_is_pendin
 
 
 def test_agent_has_card_skill_but_no_authorization_tools():
-    assert '卡片业务 Skill' in nova.SYSTEM_PROMPT and 'card_apply_virtual' in nova.SYSTEM_PROMPT
+    assert 'card' in {skill for skill, *_ in nova_runtime.SKILL_CONTEXTS} and 'card_apply_virtual' in load_skill('card')
     assert 'list_card_transactions' in nova.TOOL_REGISTRY and 'preview_card_operation' not in nova.TOOL_REGISTRY
     assert not [name for name in nova.TOOL_REGISTRY if any(word in name for word in ('confirm', 'verify', 'authorize'))]
 
@@ -445,7 +422,7 @@ async def test_subscription_cancellation_is_a_chat_task_the_agent_cannot_confirm
     closed = await client.post(base + '/cancel', headers=headers(), json={'request_id': 'REQ-close', 'card_version': version})
     assert [item['subscription_id'] for item in closed.json()['subscription_tasks']] == ['S1']
     assert (await db.get(SubscriptionORM, 'S4', populate_existing=True)).status == 'ACTIVE'
-    assert '订阅业务 Skill' in nova.SYSTEM_PROMPT
+    assert 'subscription' in {skill for skill, *_ in nova_runtime.SKILL_CONTEXTS}
 
 
 @pytest.mark.asyncio

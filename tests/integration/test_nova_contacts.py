@@ -77,7 +77,3 @@ async def test_nova_history_reads_only_proven_transfer_method(db, monkeypatch):
     assert data["items"][0]["card_masked"] is None
     assert (await nova.execute_tool(call("search_contacts", {"query": transfer_card_number("A2")}), owner))["data"]["total"] == 0
     assert (await nova.execute_tool(call("list_contacts", {"include_history": False}), owner))["data"]["total"] == 0
-    monkeypatch.setenv("LLM_MODE", "offline")
-    reply = await nova.chat("我的联系人有哪些？", [], context=owner)
-    assert reply["tool_calls"][0]["name"] == "list_contacts"
-    assert "139****0002" in reply["reply"].replace('\\', '') and transfer_card_number("A2")[-4:] not in reply["reply"]

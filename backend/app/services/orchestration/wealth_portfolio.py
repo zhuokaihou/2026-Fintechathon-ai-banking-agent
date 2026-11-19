@@ -17,20 +17,6 @@ class AssetSnapshotSource(Protocol):
         ...
 
 
-class FixtureSnapshotSource:
-    """明确注入的独立替身；不会自动进入正式应用。"""
-    def __init__(self, bundle: dict, user_id: str='fixture-user') -> None:
-        self.bundle, self.user_id = deepcopy(bundle), user_id
-
-    async def read(self, user_id: str) -> dict:
-        if user_id != self.user_id:
-            raise SnapshotError('asset scope not authorized', 'ASSET_SCOPE_FORBIDDEN', 403)
-        value = deepcopy(self.bundle)
-        value['basis_status'] = 'fixture_only'
-        value['summary']['data_source'] = 'fixture_only'
-        return value
-
-
 def product_version(lot: dict, products: list[dict]) -> int:
     if lot.get('product_version') is not None:
         return lot['product_version']

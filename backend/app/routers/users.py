@@ -2,12 +2,9 @@
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy.ext.asyncio import AsyncSession
-from ..database.connection import get_db
 from ..middleware.auth import get_current_user
 from ..services.bank import list_recipients as bank_list_recipients
-from ..services.bank import lookup_recipient_phone, BankError
-from ..services.bank.data_service import lookup_recipient_card
+from ..services.bank import BankError
 from ..services.bank import contacts as contact_service
 from ..schemas.bank import RecipientView, PhoneRecipientView, BANK_ERROR_RESPONSES
 
@@ -20,19 +17,6 @@ async def list_recipients(
 ) -> list[dict]:
     """返回其它活跃用户及其首张可收款账户，供转账表单选择。"""
     return await bank_list_recipients(current_user["user_id"])
-
-
-
-class PhoneLookupRequest(BaseModel):
-    phone: str = Field(min_length=1, max_length=32)
-
-
-class CardLookupRequest(BaseModel):
-    card_number: str = Field(min_length=1, max_length=32)
-
-
-class SavedNameLookupRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=64)
 
 
 class TransferRecipientResolveRequest(BaseModel):
@@ -57,39 +41,6 @@ class ContactRenameRequest(BaseModel):
 def bank_error(error: BankError) -> HTTPException:
     return HTTPException(status_code=error.status_code,
                          detail={"code": error.code, "message": error.message})
-
-
-@router.post("/recipients/phone", response_model=list[PhoneRecipientView])
-async def lookup_phone(
-    request: PhoneLookupRequest,
-    current_user: dict = Depends(get_current_user),
-) -> list[dict]:
-    """仅按完整手机号精确查询，账户候选脱敏返回。"""
-    try:
-        return await lookup_recipient_phone(current_user["user_id"], request.phone)
-    except BankError as error:
-        raise bank_error(error) from error
-
-
-@router.post("/recipients/card", response_model=list[PhoneRecipientView])
-async def lookup_card(request: CardLookupRequest, current_user: dict = Depends(get_current_user)):
-    try:
-        return await lookup_recipient_card(current_user["user_id"], request.card_number)
-    except BankError as error:
-        raise bank_error(error) from error
-
-
-@router.post("/recipients/saved-name", response_model=list[PhoneRecipientView])
-async def lookup_saved_name(request: SavedNameLookupRequest, current_user: dict = Depends(get_current_user),
-                            db: AsyncSession = Depends(get_db)):
-    from ..services.bank.transfer_service import transfer_directory
-    try:
-        result = await transfer_directory(db, subject_user_id=current_user["user_id"],
-                                          recipient_name=request.name, contacts_only=True)
-        return [{"account_id": row["account_id"], "label": row["label"],
-                 "name": row["recipient_name"]} for row in result["recipients"]]
-    except BankError as error:
-        raise bank_error(error) from error
 
 
 @router.post("/recipients/resolve", response_model=PhoneRecipientView)

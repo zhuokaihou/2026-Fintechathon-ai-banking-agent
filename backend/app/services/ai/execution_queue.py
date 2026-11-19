@@ -3,11 +3,9 @@
 Only the active goal can create a draft. Bank-owned terminal facts, never an LLM
 completion claim or browser event, unlock the next goal. No reordering API.
 """
-import hashlib
 import json
 import time
 from dataclasses import replace
-from uuid import uuid4
 
 from sqlalchemy import update
 
@@ -56,19 +54,6 @@ def public(row, data=None):
                       'request_id':s['request_id']} for s in data['steps']]}
 
 
-def ordered(plan):
-    """Stable topological order of the model's structured goals."""
-    from .nova import GoalPlanArguments
-    plan = GoalPlanArguments.model_validate(plan).model_dump()
-    goals = plan['goals']
-    output = []
-    while goals:
-        ready = next(g for g in goals if set(g['depends_on']) <= {x['goal_id'] for x in output})
-        goals.remove(ready)
-        output.append(ready)
-    return output
-
-
 async def store(context, row, data):
     # A business service may commit its own transaction. Lease ownership is
     # rechecked by CAS, so that commit cannot release another worker's claim.
@@ -86,46 +71,6 @@ async def store(context, row, data):
         raise conversations.ConversationError('办理队列已更新，请刷新读取原进度。',409)
     await context.db.commit()
     return await load(context)
-
-
-async def start(context, plan, *, model=None):
-    row = await load(context)
-    if row:
-        data = unpack(row)
-        if data['request_id'] == context.request_id:
-            if data['original']!=context.original_message:
-                raise conversations.ConversationError('请求编号已用于其他办理指令。',409)
-            return await advance(context, model=model)
-        # A single waiting goal may have settled since the last queue poll.
-        # Reconcile it before rejecting a new goal; never run pending goals here.
-        if data['status']=='waiting' and all(step['status'] in {'waiting','completed'} for step in data['steps']):
-            waiting=[step for step in data['steps'] if step['status']=='waiting']
-            if all(state=='completed' for state in [await observe(context,step) for step in waiting]):
-                await advance(context,model=model)
-                row=await load(context)
-                data=unpack(row)
-        if data['status'] not in TERMINAL:
-            return response(row, [], '当前对话已有未结束的办理队列，请先完成当前操作，或停止后续办理。')
-    try:
-        steps = ordered(plan)
-    except ValueError as error:
-        return {'reply':str(error), 'mode':'model', 'tool_calls':[], 'execution_blocked':True}
-    queue_id = uuid4().hex
-    for step in steps:
-        step.update(status='pending', refs=[], request_id='QUEUE-'+hashlib.sha256(
-            (queue_id+step['goal_id']).encode()).hexdigest()[:40])
-    data = dict(queue_id=queue_id, request_id=context.request_id, status='pending',
-                steps=steps, original=context.original_message, page=context.page.model_dump(mode='json'),
-                _version=row.version if row else 1,
-                message='按以下顺序逐项办理；交易确认与MFA仍由本人在卡片完成。')
-    if row:
-        row = await store(context, row, data)
-    else:
-        row = NovaExecutionORM(conversation_id=context.session_id, user_id=context.user_id,
-                               version=1, payload_ciphertext=encode(data))
-        context.db.add(row)
-        await context.db.commit()
-    return await advance(context, model=model)
 
 
 def response(row, results, text=None):

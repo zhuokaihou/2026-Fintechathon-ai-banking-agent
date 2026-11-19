@@ -90,32 +90,6 @@ def require_cash_role(field: str | None, value: str | None, message: str, previo
     return canonical_field(field or previous_field)
 
 
-def validate_wealth_parameters(intent: object, message: str, context: dict | None = None) -> None:
-    """Validate numeric fields without model-supplied source excerpts."""
-    for field in ('amount_fen', 'budget_fen', 'budget_min_fen', 'budget_max_fen', 'reserve_fen'):
-        value = getattr(intent, field, None)
-        if value is not None:
-            require_value(str(Decimal(value) / 100), message)
-    require_value(getattr(intent, 'units', None), message, unit='units')
-    frame = getattr(intent, 'semantic', None)
-    for patch in frame.patches if frame else []:
-        if patch.op != 'set':
-            continue
-        values = []
-        if patch.field in {'declared_assets', 'reserve_requirement'}:
-            values = [patch.amount_fen]
-        if patch.field == 'investment_budget':
-            budget = patch.budget
-            if budget.mode == 'fixed':
-                values = [budget.amount_fen]
-                previous = 'invest' if ((context or {}).get('last_question') or {}).get('field') == 'investment_budget' else None
-                require_cash_role('invest', str(Decimal(budget.amount_fen) / 100), message, previous)
-            elif budget.mode == 'range':
-                values = [budget.min_fen, budget.max_fen]
-        for value in values:
-            require_value(str(Decimal(value) / 100), message)
-
-
 def validate_tool_parameters(name: str, values: dict, message: str | None, results: list[dict] | None = None) -> None:
     """在副作用发生前验证模型新增的金额及情景假设。"""
     if name == 'project_cashflow':

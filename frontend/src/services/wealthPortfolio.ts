@@ -1,41 +1,4 @@
-import type { CandidateActionResult, CandidateReference, PortfolioCandidateGroup, PortfolioCreate, PortfolioPlan, PortfolioRecommendation, PortfolioSelection, PortfolioSnapshot } from '../types/wealthPortfolio';
 export {wealthFeedback as portfolioExplanation} from '../utils/wealthFeedback';
-function reasonText(value: unknown): string {
-  if (value == null) return '';
-  if (typeof value === 'string') return value;
-  if (Array.isArray(value)) return value.map(v => v && typeof v === 'object' && 'msg' in v ? `${reasonText(v.loc)}: ${reasonText(v.msg)}` : reasonText(v)).filter(Boolean).join('；');
-  if (typeof value === 'object') return Object.entries(value).map(([k, v]) => `${k}: ${reasonText(v)}`).join('；');
-  return String(value);
-}
-export class PortfolioHttpError extends Error {
-  constructor(public status: number, public detail: unknown) { super(`${status} ${reasonText(detail) || 'REQUEST_FAILED'}`); }
-}
-export interface PortfolioAdapter {
-  create: (contextId: string, p: string | null, options?: Pick<PortfolioCreate, 'selected' | 'candidate_binding'>) => Promise<PortfolioPlan>;
-  read: (id: string, contextId: string) => Promise<PortfolioPlan>;
-  revise: (selection: PortfolioSelection) => Promise<PortfolioPlan>;
-  snapshot: () => Promise<PortfolioSnapshot>;
-  recommend: (request: PortfolioRecommendation) => Promise<PortfolioCandidateGroup>;
-  select: (context: string, session: string, version: number, items: CandidateReference[]) => Promise<CandidateActionResult>;
-  switchShare: (context: string, session: string, version: number, family: string, target: CandidateReference) => Promise<CandidateActionResult>;
-  controls: () => Promise<{ context_id: string; snapshot_id: string; can_read: boolean; can_edit: boolean; write_reason: string | null; asset_totals: { available_cash_fen: number | null; held_fen: number | null; redemption_receivable_fen: number | null } }>;
-}
-export function portfolioAdapter(token: string, scenario?: string): PortfolioAdapter {
-  const call = async <T,>(path: string, method = 'GET', body?: unknown): Promise<T> => {
-    const result = await fetch(path, { method, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...(scenario ? { 'X-Portfolio-Scenario': scenario } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
-    const value = await result.json(); if (!result.ok) throw new PortfolioHttpError(result.status, value.detail); return value as T;
-  };
-  const base = '/api/v1/wealth/portfolio';
-  return {
-    create: (contextId, p, options = {}) => call(base + '/plans', 'POST', { context_id: contextId, ...(p === null ? {} : { growth_ratio_ex_cash: p }), ...options }),
-    read: (id, contextId) => call(`${base}/plans/${encodeURIComponent(id)}?context_id=${encodeURIComponent(contextId)}`),
-    revise: selection => call(`${base}/plans/${encodeURIComponent(selection.portfolio_id)}`, 'PUT', selection),
-    snapshot: () => call(base + '/snapshot'), recommend: request => call(base + '/recommendations', 'POST', request),
-    select: (context, session, version, items) => call('/dev/candidates/select', 'POST', { context_id: context, action: { session_id: session, expected_version: version, items } }),
-    switchShare: (context, session, version, family, target) => call('/dev/candidates/switch', 'POST', { context_id: context, action: { session_id: session, expected_version: version, family_id: family, target } }),
-    controls: () => call('/dev/context'),
-  };
-}
 export function percentToRatio(text: string): string {
   if (!/^\d+(\.\d+)?$/.test(text)) throw new Error('百分比应为非负十进制数');
   const [whole, fraction = ''] = text.split('.'); const digits = (whole + fraction).replace(/^0+/, '') || '0';
