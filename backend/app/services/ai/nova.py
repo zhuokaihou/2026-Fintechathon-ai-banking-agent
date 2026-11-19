@@ -22,9 +22,8 @@ from .llm import LLMError, get_mode, llm
 from .llm.config import get_settings
 from .nova_tools import ToolContext, business_tools, query_from, AnalysisArguments, OverviewArguments
 from .nlu import PHONE, UnderstandingError, get_nlu
-from .nlu import TransferTaskExtraction
 from .transfer_manager import (
-    ManagerError, cancel_chat_task, is_bare_transfer_request, process_message, wants_transfer,
+    ManagerError, is_bare_transfer_request, wants_transfer,
 )
 from .nova_session_view import get_session
 from .collection_manager import (
@@ -80,58 +79,6 @@ class TimeArguments(BaseModel):
         except (ZoneInfoNotFoundError, ValueError):
             raise ValueError("请使用合法 IANA 时区，例如 Asia/Shanghai") from None
         return value
-
-
-class ManageTransferTaskArguments(BaseModel):
-    """One explicit card action; empty fields create an editable draft."""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-    action: Literal["create", "update", "cancel"]
-    chat_task_id: str | None = Field(default=None, min_length=1, max_length=64)
-    candidate_id: str | None = Field(default=None, min_length=1, max_length=64,
-        description="仅在用户回答同名账户追问时，从当前转账任务候选列表中选择对应 ID")
-    recipient: str | None = Field(default=None, min_length=1, max_length=100)
-    recipient_phone: str | None = Field(default=None, min_length=1, max_length=32)
-    recipient_phone_ref: int | None = Field(default=None, ge=1, le=20)
-    recipient_card: str | None = Field(default=None, pattern=r"^\d{16}$")
-    recipient_card_ref: int | None = Field(default=None, ge=1, le=20)
-    amount_fen: int | None = Field(default=None, ge=1)
-    payer_account_id: str | None = Field(default=None, min_length=1, max_length=32)
-    note: str | None = Field(default=None, max_length=256)
-    clear_note: bool = False
-    execution_mode: Literal["instant", "scheduled"] | None = Field(
-        default=None, description="执行方式：instant 立即转账；scheduled 定时转账。新建省略时默认立即")
-    scheduled_at: datetime | None = Field(
-        default=None, description="定时执行的具体时刻，须为带时区的 ISO 8601 时间；例如 2026-10-28T09:00:00+08:00")
-
-    @field_validator("scheduled_at")
-    @classmethod
-    def schedule_has_timezone(cls, value: datetime | None) -> datetime | None:
-        if value is not None and (value.tzinfo is None or value.utcoffset() is None):
-            raise ValueError("定时执行时间须包含时区")
-        return value
-
-    @model_validator(mode="after")
-    def valid_action(self):
-        if self.action == "create" and self.chat_task_id is not None:
-            raise ValueError("新建转账卡不能指定现有任务 ID")
-        if self.candidate_id is not None and self.action != "update":
-            raise ValueError("候选账户只能用于补充现有转账任务")
-        if self.action in {"update", "cancel"} and self.chat_task_id is None:
-            raise ValueError("修改或取消时必须指定现有转账卡 ID")
-        if self.clear_note and self.note is not None:
-            raise ValueError("不能同时填写和清除备注")
-        if self.recipient_phone is not None and not re.fullmatch(PHONE, self.recipient_phone):
-            raise ValueError("收款手机号格式不正确")
-        if self.recipient_phone is not None and self.recipient_phone_ref is not None:
-            raise ValueError("收款手机号和手机号引用只能选择一种")
-        if self.recipient_card is not None and self.recipient_card_ref is not None:
-            raise ValueError("收款银行卡和银行卡引用只能选择一种")
-        if self.execution_mode == "instant" and self.scheduled_at is not None:
-            raise ValueError("立即转账不能填写定时执行时间")
-        if self.action == "cancel" and (self.execution_mode is not None or self.scheduled_at is not None):
-            raise ValueError("取消任务不需要执行方式或时间")
-        return self
 
 
 class GoalStep(BaseModel):
@@ -258,118 +205,6 @@ def get_current_time(arguments: TimeArguments) -> dict:
             "local_time": now.astimezone(ZoneInfo(arguments.timezone)).isoformat(timespec="seconds")}
 
 
-async def manage_transfer_task(
-    arguments: ManageTransferTaskArguments, context: ToolContext,
-) -> dict:
-    """Apply one model-selected card action without another semantic model call."""
-    if not all((context.original_message, context.request_id, context.session_id)):
-        return {"error": "TRANSFER_CONTEXT_REQUIRED", "message": "缺少转账会话上下文"}
-    if context.serial_focus_only and (
-        arguments.action == "create" or arguments.chat_task_id != context.active_entry_id
-    ):
-        return {"error": "SERIAL_STEP_PENDING", "message": "当前只能补充队列正在办理的转账卡片。"}
-    bank = context.bank_api or get_bank_api()
-    if arguments.action != "create":
-        view = await get_session(context.db, context.user_id, context.session_id)
-        task = next((item for item in view["transfer_tasks"] if item["chat_task_id"] == arguments.chat_task_id), None)
-        if task is None or task["status"] in {"CANCELLED", "SUCCEEDED", "FAILED"}:
-            return {"error": "TRANSFER_TASK_NOT_FOUND",
-                    "message": "指定的转账任务不存在、已结束或不属于当前会话"}
-        if arguments.action == "cancel":
-            cancelled = await cancel_chat_task(context.db, bank, user_id=context.user_id,
-                session_id=context.session_id, chat_task_id=arguments.chat_task_id,
-                session_version=context.session_version, request_id=context.request_id)
-            return {"reply": "这笔转账任务已取消。", "mode": "model", "tool_calls": [], **cancelled}
-        if arguments.candidate_id is not None:
-            if any((arguments.recipient, arguments.recipient_phone, arguments.recipient_phone_ref,
-                    arguments.recipient_card, arguments.recipient_card_ref, arguments.amount_fen,
-                    arguments.payer_account_id, arguments.note, arguments.clear_note,
-                    arguments.execution_mode, arguments.scheduled_at)):
-                return {"error": "CANDIDATE_WITH_FIELDS", "message": "请单独选择候选账户，再补充其他字段。"}
-            return await process_message(
-                context.db, bank, get_nlu(), user_id=context.user_id,
-                message=context.original_message, request_id=context.request_id,
-                session_id=context.session_id, session_version=context.session_version,
-                allowed_task_id=arguments.chat_task_id, candidate_id=arguments.candidate_id,
-                create_session=True,
-            )
-        if not any((arguments.recipient, arguments.recipient_phone, arguments.recipient_phone_ref,
-                    arguments.recipient_card, arguments.recipient_card_ref,
-                    arguments.amount_fen, arguments.payer_account_id,
-                    arguments.note, arguments.clear_note, arguments.execution_mode,
-                    arguments.scheduled_at)):
-            return {"reply": "没有提供要修改的信息，请补充具体字段。",
-                    "mode": "model", "tool_calls": [], **view}
-    if arguments.payer_account_id is not None:
-        funding = await bank.transfer_funding_accounts(subject_user_id=context.user_id)
-        if arguments.payer_account_id not in {item["account_id"] for item in funding["accounts"]}:
-            return {"error": "PAYER_ACCOUNT_INVALID", "message": "付款账户不属于本人当前可转账账户"}
-    if arguments.scheduled_at is not None and arguments.scheduled_at.astimezone(timezone.utc) <= utc_now():
-        return {"error": "SCHEDULE_TIME_IN_PAST", "message": "定时执行时间必须晚于当前时间"}
-    # A model may use a trusted contact query to resolve a reference. Names or
-    # numbers with neither user-text nor bank-backed evidence are dropped alone.
-    message = context.original_message
-    phone_candidates = [match.group() for match in re.finditer(r"(?<!\d)" + PHONE + r"(?!\d)", message)]
-    card_candidates = [match.group() for match in re.finditer(r"(?<!\d)\d{16}(?!\d)", message)]
-    references = json.dumps([*(context.current_tool_results or []),
-                             *(context.reference_results or [])], ensure_ascii=False)
-    rejected = []
-    recipient = arguments.recipient
-    if recipient and recipient not in message and recipient not in references:
-        rejected.append("收款人姓名")
-        recipient = None
-    known = await known_recipients(context.db, context.user_id, recipient) if recipient else []
-    phone = arguments.recipient_phone
-    if arguments.recipient_phone_ref is not None:
-        index = arguments.recipient_phone_ref - 1
-        phone = phone_candidates[index] if index < len(phone_candidates) else None
-        if phone is None:
-            rejected.append("收款手机号引用")
-    if phone and phone not in message and not any(item["phone"] == phone for item in known):
-        rejected.append("收款手机号")
-        phone = None
-    card = arguments.recipient_card
-    if arguments.recipient_card_ref is not None:
-        index = arguments.recipient_card_ref - 1
-        card = card_candidates[index] if index < len(card_candidates) else None
-        if card is None:
-            rejected.append("收款银行卡引用")
-    if card and card not in message and not any(item["card"] == card for item in known):
-        rejected.append("收款银行卡")
-        card = None
-    note = arguments.note
-    if note and note not in message:
-        rejected.append("备注")
-        note = None
-    decision = TransferTaskExtraction(
-        intent="transfer" if arguments.action == "create" else "modify",
-        task_action=arguments.action, chat_task_id=arguments.chat_task_id,
-    )
-    fields = {"intent": decision.intent, "recipient": recipient, "phone": phone,
-              "card": card, "amount_fen": arguments.amount_fen,
-              "payer": arguments.payer_account_id,
-              "note": note, "clear_note": arguments.clear_note,
-              "execution_mode": (arguments.execution_mode or
-                                 ("scheduled" if arguments.scheduled_at is not None else
-                                  "instant" if arguments.action == "create" else None)),
-              "scheduled_at": (arguments.scheduled_at.astimezone(timezone.utc).isoformat()
-                               if arguments.scheduled_at is not None else None)}
-    response = await process_message(
-        context.db, bank, get_nlu(), user_id=context.user_id,
-        message=message, request_id=context.request_id, session_id=context.session_id,
-        session_version=context.session_version,
-        allowed_task_id=context.active_entry_id if context.serial_focus_only else None,
-        create_session=True, structured_tasks=[(decision, fields)],
-        current_tool_results=context.current_tool_results or [],
-        serial_only=context.execution_step or context.serial_focus_only,
-        serial_focus_only=context.serial_focus_only,
-        context=None,
-    )
-    if rejected:
-        response["reply"] += "\n未能确认以下字段，未写入：" + "、".join(rejected) + "。"
-    return response
-
-
 # 核心工具。下方 build_tool_registry() 合并各业务模块，形成完整注册表。
 _CORE_TOOLS = {
     "declare_goal_plan": {
@@ -394,37 +229,12 @@ _CORE_TOOLS = {
         }},
         "arguments": TimeArguments, "execute": get_current_time,
     },
-    "manage_transfer_task": {
-        "schema": {"type": "function", "function": {
-            "name": "manage_transfer_task",
-            "description": (
-                "在涉及到从自己账户向他人转账时调用，支持操作：新建转账任务卡，修改、取消某张转账任务卡。"
-                "action=create 新建，update 修改指定 chat_task_id，"
-                "cancel 取消指定 chat_task_id。新建时收款人、号码、金额、付款账户和备注都可留空，生成待填写草稿；"
-                "execution_mode 省略时新建默认为 instant 立即转账；用户指定定时转账时填 scheduled，"
-                "并用带时区的 scheduled_at 表示执行时间。用户只要求定时但未给具体时间时仍创建草稿，"
-                "由本人在任务卡选择时间。update 可以调整立即/定时方式和定时执行时间。"
-                "修改时只填写要变更的字段。用户回答账户候选追问时，update 指定当前任务的 chat_task_id "
-                "及候选 candidate_id，单独调用，不同时填写其他字段。amount_fen 是确定的整数分；按余额比例转账时，"
-                "先用 get_financial_overview 查询所选账户可用余额，计算出具体分金额后再填写；"
-                "本工具不接受比例参数。"
-                "用户消息中的手机号/银行卡号会对模型隐藏；可用 recipient_phone_ref/recipient_card_ref "
-                "指定本轮原文中第几处对应号码（从1开始），服务端只按模型指定位置核对原值。"
-                "一次调用只操作一张任务卡；多位任务卡操作应分别调用。"
-                "收款申请是请求别人向本人付款，不能调用本工具。"
-            ),
-            "parameters": ManageTransferTaskArguments.model_json_schema(),
-        }},
-        "arguments": ManageTransferTaskArguments,
-        "execute": manage_transfer_task,
-        "requires_identity": True,
-    },
     "manage_collection_request": {
         "schema": {"type": "function", "function": {
             "name": "manage_collection_request",
             "description": (
                 "在本人向别人请求付款、向别人收款时调用。钱将进入本人的收款账户；"
-                "本人从自己账户向别人付款是转账，应调用 manage_transfer_task；别人向本人发起收款也不属于本工具。"
+                "本人从自己账户向别人付款是转账，应调用 manage_task_card(card_type=transfer)；别人向本人发起收款也不属于本工具。"
                 "一次调用只操作一张收款任务卡，但一张卡可包含多个付款人。"
                 "action=create 新建，target_card_id 留空；action=update 修改、action=cancel 撤销时，"
                 "必须传入已有草稿的 target_card_id。多张草稿时先确定用户指的是哪张卡，无法确定就询问。"
@@ -468,13 +278,14 @@ _CORE_TOOLS = {
 }
 from .wealth_agent import wealth_tools
 from .wealth_card_tools import CARD_TOOL_NAMES as _WEALTH_CARD_TOOL_NAMES
+from .task_cards import TOOL_NAME as TASK_CARD_TOOL, is_card_call, tool_registry as task_card_tools
 WEALTH_TOOL_NAMES = frozenset({'assess_wealth_risk', *_WEALTH_CARD_TOOL_NAMES})
 
 
 def build_tool_registry() -> dict:
     """注册全部可执行工具；每轮实际开放的工具由运行时另行筛选。"""
     registry = dict(_CORE_TOOLS)
-    for group in (business_tools(), wealth_tools()):
+    for group in (task_card_tools(), business_tools(), wealth_tools()):
         duplicate_names = registry.keys() & group.keys()
         if duplicate_names:
             raise ValueError(f"重复注册工具：{', '.join(sorted(duplicate_names))}")
@@ -495,7 +306,7 @@ def build_tool_registry() -> dict:
 TOOL_REGISTRY = build_tool_registry() # 返回全部工具
 SYSTEM_PROMPT = """你是 NOVA 银行助手。服务端会先提供结构化路由：direct_react 表示单一目标，直接使用当前允许的业务工具；goal_plan 表示多目标或条件依赖，按其中DAG执行。不得自行改写路由或重复登记计划。批量转账的 Goal Plan 只是高层执行意图，具体新建或调整几笔任务仍以转账子模型结合未终结任务后的结构化判断为准。
 你必须根据用户本轮目标自主规划所需工具；一个要求可以依次调用多个工具，前一步结果可用于决定下一步，但不得编造工具结果或跳过必要核验。
-你可查询现实时间、本人账户概览、联系人及历史转账人、卡片及订阅、现有收款申请、月度/年度账单、已完成流水、本人日历活动、模拟鲜花店和蛋糕店商品及本人订单，可用 manage_transfer_task 处理本人付款的立即或定时人民币转账草稿，可用 manage_collection_request 处理本人向别人请求付款的收款草稿，可用 manage_payment_requests 查看现有申请并打开取消或付款/拒绝任务卡，并可为本人卡片操作生成待确认预览。
+你可查询现实时间、本人账户概览、联系人及历史转账人、卡片及订阅、现有收款申请、月度/年度账单、已完成流水、本人日历活动、模拟鲜花店和蛋糕店商品及本人订单，可用 manage_task_card(card_type=transfer) 读取、新建、修改或撤销本人付款的立即或定时人民币转账任务卡，可用 manage_collection_request 处理本人向别人请求付款的收款草稿，可用 manage_payment_requests 查看现有申请并打开取消或付款/拒绝任务卡，并可为本人卡片操作生成待确认预览。
 用户询问 BankAgent 支持哪些业务、各业务可查询或可办理的事项时，调用 describe_bank_capabilities 取得当前业务目录；目录不是用户授权，不得据此执行操作。
 转账=本人从自己账户付给别人；收款=本人请求别人付给自己。不得因两者都含“款”而互换工具；“别人向我收款”属于现有收款申请的处理，应使用 manage_payment_requests(action=respond)，不是新建收款草稿。
 理财：只问产品信息、持仓、收益、资产或评估状态用只读理财工具；想理财、要推荐或想买用 manage_wealth_recommendation_task，规划用 manage_wealth_planning_task，赎回用 manage_wealth_redemption_task，风险评估用 assess_wealth_risk。主模型直接填写结构化参数。理财交易仅由本人在可信卡片确认和MFA；聊天不能授权。
@@ -533,11 +344,11 @@ COMPLETED是模拟银行交易完成，不代表配送；REFUNDED表示整单已
 待核对提示只举最多3条并说明总数；不要逐条抄写全部月份、异常或统计口径。用户明确要求详细报告时再展开。
 卡片事实和操作按“卡片业务 Skill”办理。所有页面均可查本人数据。
 不模拟订阅扣费或刷卡消费；这些操作引导对应管理页面。
-人民币转账（立即或定时）必须调用 manage_transfer_task，明确 action、现有卡片 ID 和本次已知字段；新建草稿时字段可留空。定时执行时间使用带时区的具体时间，用户没给具体时间就留空让其在卡片中选择。文字“确认”“执行”仍不授权扣款。
+人民币转账（立即或定时）必须调用 manage_task_card，card_type=transfer，明确 action、现有卡片 card_id，并把本次已知字段放在 transfer.set、要清空的字段放在 transfer.clear；新建草稿时字段可留空。本人可能已在卡片上改过内容，不确定时先 action=read。定时执行时间使用带时区的具体时间，用户没给具体时间就留空让其在卡片中选择。文字“确认”“执行”仍不授权扣款。
 定时转账经用户在任务卡确认并完成必要验证后，聊天任务即告完成；银行按预约时间执行。回复应说“已预约”，不要说“已到账”。
 若一句话同时包含查询和转账等多个目标，应分别调用所需工具，不要只完成其中一个。涉及历史转账人、金额或付款账户的指代时先查询本人事实，再把已核实字段填写到转账工具参数；不得把列表展示名当作可信收款账户。按余额比例转账时先查询对应账户的可用余额，再按用户给定比例计算整数分金额，转账工具只接收具体金额。一个收款对象对应一次转账工具调用，不要补造没有依据的字段。
-修改或补充已有转账任务时使用可信任务上下文：只有一张可续接卡时可根据用户指代继续；多张卡时依据用户明确的对象选择准确的 chat_task_id，无法唯一确定就追问。
-转账工具返回 candidates 时，向用户列出候选标签并询问选哪一个。用户在后续对话明确选择后，使用当前可信任务上下文中的 chat_task_id 和 candidate_id 调用 manage_transfer_task(action="update")；没有明确选择时继续追问，不猜候选 ID。候选 ID 只用于核验当前任务的账户选择，不是转账授权。
+修改或补充已有转账任务时使用可信任务上下文：只有一张可续接卡时可根据用户指代继续；多张卡时依据用户明确的对象选择准确的 card_id（即可信任务上下文中的任务 ID），无法唯一确定就追问。
+转账卡返回 options.candidates 时，向用户列出候选标签并询问选哪一个（本人也可直接在卡片上勾选）。用户在后续对话明确选择后，调用 manage_task_card(action="update")，card_id 为该卡，transfer.select 填对应 option_id；没有明确选择时继续追问，不猜候选 ID。候选 ID 只用于核验当前任务的账户选择，不是转账授权。
 除受控转账草稿、收款草稿、现有收款申请任务卡、卡片操作预览、账单修改预览、取消订阅任务卡、创建本人日程、自定义定时任务和店铺下单外只支持查询，不执行授权或其他修改；其他业务引导至对应工作台。"""
 SYSTEM_PROMPT += "\n收款业务 Skill：\n" + load_skill("collection")
 SYSTEM_PROMPT += "\n卡片业务 Skill：\n" + load_skill("card")
@@ -580,7 +391,7 @@ async def execute_tool(call: dict, context: ToolContext | None = None) -> dict:
             return {'error':'MISSING_SELECTION','message':'所指对象不唯一、已过期或与当前列表不一致，请重新查看列表并选择具体对象。'}
         return {'error': 'PARAMETER_NOT_GROUNDED', 'message': '参数缺少本轮原文依据，请明确金额或情景假设。'}
     try:
-        if context and name == "manage_transfer_task":
+        if context and is_card_call(name, arguments.model_dump(mode="json"), "transfer") and arguments.action != "read":
             from ...security.circuit_breaker import check_trade
             await check_trade(context.db, context.user_id)
         if tool.get("requires_identity"):
@@ -703,9 +514,10 @@ async def _chat(message: str, history: list[dict], *, model=None, context: ToolC
         ))
     ):
         transfer = await execute_tool({
-            "function": {"name": "manage_transfer_task", "arguments": '{"action":"create"}'},
+            "function": {"name": TASK_CARD_TOOL, "arguments": '{"card_type":"transfer","action":"create"}'},
         }, context)
-        trace.append({"name": "manage_transfer_task", "result": transfer})
+        trace.append({"name": TASK_CARD_TOOL, "result": transfer,
+                      "arguments": '{"action":"create","card_type":"transfer"}'})
         return {
             "reply": transfer.get("reply", transfer.get("message", "转账请求暂时无法处理，请重试。")),
             "mode": mode, "tool_calls": trace,
@@ -868,7 +680,7 @@ async def _chat(message: str, history: list[dict], *, model=None, context: ToolC
                 elif direct_capabilities:
                     allowed_names = {"describe_bank_capabilities"}
                 elif direct_transfer:
-                    allowed_names = {"manage_transfer_task"}
+                    allowed_names = {TASK_CARD_TOOL}
                 elif direct_collection:
                     allowed_names = {"manage_collection_request", "manage_payment_requests"}
                 elif route is not None:
@@ -903,8 +715,8 @@ async def _chat(message: str, history: list[dict], *, model=None, context: ToolC
                         result["goal_plan"] = goal_plan
                     transfer = next((
                         item["result"] for item in reversed(trace)
-                        if item["name"] == "manage_transfer_task"
-                        and not item["result"].get("error")
+                        if is_card_call(item["name"], item.get("arguments"), "transfer")
+                        and "transfer_tasks" in item["result"]
                     ), None)
                     if transfer is not None:
                         result.update({
@@ -1007,7 +819,8 @@ async def _chat(message: str, history: list[dict], *, model=None, context: ToolC
                                      "content": json.dumps(result, ensure_ascii=False)})
                     if call["function"]["name"] == "declare_goal_plan" and not result.get("error"):
                         goal_plan = result["plan"]
-                    if call["function"]["name"] == "manage_transfer_task" and not result.get("error"):
+                    transfer_call = is_card_call(call["function"]["name"], call["function"]["arguments"], "transfer")
+                    if transfer_call and "transfer_tasks" in result:
                         transfer_result = result
                     if call["function"]["name"] == "manage_collection_request":
                         if result.get("error") and result.get("message"):
@@ -1020,7 +833,8 @@ async def _chat(message: str, history: list[dict], *, model=None, context: ToolC
                                 "session_id", "session_version", "collection_cards"
                             ) if key in result},
                         }
-                    elif direct_transfer and call["function"]["name"] == "manage_transfer_task":
+                    elif direct_transfer and transfer_call and ("transfer_tasks" in result or result.get("error")):
+                        # 读卡结果交回模型继续办理；写卡结果或失败直接作为本轮回复。
                         return {
                             "reply": result.get("reply", result.get("message", "转账请求暂时无法处理，请重新描述。")),
                             "mode": "model",

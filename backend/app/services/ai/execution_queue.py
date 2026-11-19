@@ -166,7 +166,7 @@ def bind(step, result):
     # Absence of a card is never proof that a mutation completed.
     if step['completion']!='result' or not result.get('tool_calls'):
         return 'blocked'
-    if any(t['name'] in {'manage_transfer_task','preview_card_operation'} for t in result['tool_calls']):
+    if any(t['name'] in {'manage_task_card','preview_card_operation'} for t in result['tool_calls']):
         return 'blocked'
     return 'completed'
 

@@ -221,7 +221,7 @@ async def test_invalid_graph_gets_one_repair_round_and_failure_stops_execution(c
     model = GraphModel([cyclic, cyclic])
     result = await nova_runtime.chat("规划", [], model=model, context=replace(context, request_id="r2"))
     assert 'task_graphs' not in result and '尚未执行任何业务操作' in result['reply']
-    assert all(item['name'] not in {'manage_transfer_task', 'prepare_bill_change'} for item in result['tool_calls'])
+    assert all(item['name'] not in {'manage_task_card', 'prepare_bill_change'} for item in result['tool_calls'])
 
     unknown = draft(node("n1", "查看账单", domains=["bills", "astrology"]))
     model = GraphModel([unknown, BUDGET_PLAN])
@@ -501,7 +501,7 @@ async def test_graph_follows_a_card_cancelled_after_the_turn(context, monkeypatc
 
     async def execute(call, _context):
         name = call['function']['name']
-        if name == 'manage_transfer_task':
+        if name == 'manage_task_card':
             live['T1'] = {'type': 'execute', 'state': 'waiting_user'}
         elif name == 'manipulate_calender_event':
             live['C1'] = {'type': 'calendar', 'state': 'waiting_user'}
@@ -511,7 +511,7 @@ async def test_graph_follows_a_card_cancelled_after_the_turn(context, monkeypatc
     monkeypatch.setattr(nova, "execute_tool", execute)
     model = GraphModel([TRANSFER_AND_CALENDAR], node_calls={
         'n1': [nova_runtime.PlannedCall(name='get_bill_analysis', arguments={})],
-        'n2': [nova_runtime.PlannedCall(name='manage_transfer_task', arguments={})],
+        'n2': [nova_runtime.PlannedCall(name='manage_task_card', arguments={})],
         'n5': [nova_runtime.PlannedCall(name='manipulate_calender_event', arguments={})]})
     result = await nova_runtime.chat("看账单，给张三转账，周五聚餐记日程", [], model=model, context=context)
     assert statuses(only(result))["n3"] == "waiting_user"
@@ -541,7 +541,7 @@ async def test_card_state_failure_stops_graph_before_preparing_a_card(context, m
     monkeypatch.setattr(task_graph_status, 'card_states', broken)
     monkeypatch.setattr(nova, 'execute_tool', execute)
     plan = draft(node('n1', '准备转账', kind='prepare', domains=['transfer']))
-    model = GraphModel([plan], calls=[nova_runtime.PlannedCall(name='manage_transfer_task', arguments={})])
+    model = GraphModel([plan], calls=[nova_runtime.PlannedCall(name='manage_task_card', arguments={})])
     result = await nova_runtime.chat('准备转账', [], model=model, context=context)
     assert executed == []
     assert only(result)['state'] == 'failed'
@@ -577,7 +577,7 @@ async def test_graph_rejects_tools_outside_the_current_node_domain(context, monk
     plan = draft(node('n1', '查看账单', domains=['bills']),
                  node('n2', '发起转账', kind='prepare', domains=['transfer'], depends_on=['n1']))
     model = GraphModel([plan], node_calls={'n1': [nova_runtime.PlannedCall(
-        name='manage_transfer_task', arguments={'action': 'create'})]})
+        name='manage_task_card', arguments={'action': 'create'})]})
     result = await nova_runtime.chat('看账单后转账', [], model=model, context=context)
     assert executed == []
     assert statuses(only(result)) == {'n1': 'failed', 'n2': 'failed'}
@@ -641,11 +641,11 @@ async def test_empty_contact_search_allows_transfer_draft_node(context, monkeypa
                  node('n3', '本人核对并确认', kind='await_user', domains=['transfer'], depends_on=['n2']))
     model = EmptySearchModel([plan], node_calls={
         'n1': [nova_runtime.PlannedCall(name='search_contacts', arguments={'query': '周八'})],
-        'n2': [nova_runtime.PlannedCall(name='manage_transfer_task',
+        'n2': [nova_runtime.PlannedCall(name='manage_task_card',
                                       arguments={'action': 'create', 'recipient': '周八'})]})
     result = await nova_runtime.chat('给周八转钱', [], model=model,
                                      context=replace(context, original_message='给周八转钱'))
-    assert executed == ['search_contacts', 'manage_transfer_task']
+    assert executed == ['search_contacts', 'manage_task_card']
     assert statuses(only(result)) == {'n1': 'done', 'n2': 'done', 'n3': 'waiting_user'}
 
 
@@ -800,7 +800,7 @@ async def test_graph_resumes_after_confirmation_without_replanning_or_replaying_
     async def execute(call, _context):
         name = call['function']['name']
         executed.append(name)
-        if name == 'manage_transfer_task':
+        if name == 'manage_task_card':
             live['T1'] = {'type': 'execute', 'state': 'waiting_user'}
         return {'data': {'task_opened': True}}
 
@@ -812,9 +812,9 @@ async def test_graph_resumes_after_confirmation_without_replanning_or_replaying_
                        node('n4', '完成后说明结果', kind='answer', depends_on=['n3']))
     first = GraphModel([first_plan], node_calls={
         'n1': [nova_runtime.PlannedCall(name='get_financial_overview', arguments={})],
-        'n2': [nova_runtime.PlannedCall(name='manage_transfer_task', arguments={'action': 'create'})]})
+        'n2': [nova_runtime.PlannedCall(name='manage_task_card', arguments={'action': 'create'})]})
     result = await nova_runtime.chat('查余额后给对方转账', [], model=first, context=context)
-    assert executed == ['get_financial_overview', 'manage_transfer_task']
+    assert executed == ['get_financial_overview', 'manage_task_card']
     assert statuses(only(result))['n3'] == 'waiting_user'
     await record_turn(context, 'r1')
 
@@ -822,7 +822,7 @@ async def test_graph_resumes_after_confirmation_without_replanning_or_replaying_
     followup = GraphModel([delta(continue_graphs=[only(result)['graph_id']])])
     second = await nova_runtime.chat('我已经确认', [], model=followup,
                                      context=replace(context, request_id='r2', original_message='我已经确认'))
-    assert executed == ['get_financial_overview', 'manage_transfer_task']
+    assert executed == ['get_financial_overview', 'manage_task_card']
     assert statuses(only(second)) == {key: 'done' for key in ('n1', 'n2', 'n3', 'n4')}
     assert only(second)['version'] == 1
 
@@ -838,7 +838,7 @@ async def test_answering_a_query_clarification_resumes_original_prepare_node(con
     async def execute(call, _context):
         name = call['function']['name']
         executed.append(name)
-        if name == 'manage_transfer_task':
+        if name == 'manage_task_card':
             live['T1'] = {'type': 'execute', 'state': 'waiting_user'}
         return {'data': {'ok': True}}
 
@@ -857,11 +857,11 @@ async def test_answering_a_query_clarification_resumes_original_prepare_node(con
 
     model = GraphModel([delta(continue_graphs=['TG-original'])], node_calls={
         'n1': [nova_runtime.PlannedCall(name='get_financial_overview', arguments={})],
-        'n3': [nova_runtime.PlannedCall(name='manage_transfer_task', arguments={'action': 'create'})]})
+        'n3': [nova_runtime.PlannedCall(name='manage_task_card', arguments={'action': 'create'})]})
     result = await nova_runtime.chat('18465.18', [], model=model, context=context)
     assert '"graph_id": "TG-original"' in model.graph_prompts[0]
     assert only(result)['graph_id'] == 'TG-original' and only(result)['version'] == 1
-    assert executed == ['get_financial_overview', 'manage_transfer_task']
+    assert executed == ['get_financial_overview', 'manage_task_card']
     assert statuses(only(result)) == {'n1': 'done', 'n2': 'done', 'n3': 'done', 'n4': 'waiting_user'}
 
 
@@ -1033,7 +1033,7 @@ async def test_prepare_finish_is_refused_when_only_other_tasks_have_cards(contex
     monkeypatch.setattr(task_graph_status, 'card_states', card_states)
     monkeypatch.setattr(nova, 'execute_tool', execute)
     model = FinishingModel([draft(node('n1', '为每位联系人准备转账', kind='prepare', domains=['transfer']))],
-                           calls=[nova_runtime.PlannedCall(name='manage_transfer_task', arguments={'action': 'create'})])
+                           calls=[nova_runtime.PlannedCall(name='manage_task_card', arguments={'action': 'create'})])
     result = await nova_runtime.chat('给所有联系人转账', [], model=model, context=context)
     assert statuses(only(result)) == {'n1': 'failed'}
     assert only(result)['nodes'][0].get('task_ids', []) == []
@@ -1069,7 +1069,7 @@ async def test_prepare_node_creates_every_draft_in_one_step_of_the_shared_conver
             else:
                 # n2 sees n1's contact list as a native tool result in the same conversation.
                 assert any(item['role'] == 'tool' and '赵六' in item['content'] for item in kwargs['messages'])
-                calls = [tool_message(f'draft-{name}', 'manage_transfer_task', {'action': 'create', 'recipient': name})
+                calls = [tool_message(f'draft-{name}', 'manage_task_card', {'action': 'create', 'recipient': name})
                          for name in ('李四', '王五', '赵六')]
             return SimpleNamespace(data={'role': 'assistant', 'content': None, 'tool_calls': calls})
 
@@ -1104,7 +1104,7 @@ async def test_prepare_node_that_answers_in_text_must_call_a_tool_next(context, 
                 return SimpleNamespace(data={'role': 'assistant', 'content': '请先告诉我金额。'})
             if len(choices) == 2:
                 return SimpleNamespace(data={'role': 'assistant', 'content': None, 'tool_calls': [
-                    tool_message('forced', 'manage_transfer_task', {'action': 'create', 'recipient': '李四'})]})
+                    tool_message('forced', 'manage_task_card', {'action': 'create', 'recipient': '李四'})]})
             return SimpleNamespace(data=finish('done-finish'))
 
     monkeypatch.setattr(task_graph_status, 'card_states', card_states)
@@ -1269,7 +1269,7 @@ async def _waiting_transfer_graph(context, monkeypatch):
     async def execute(call, _context):
         name = call['function']['name']
         executed.append(name)
-        if name == 'manage_transfer_task':
+        if name == 'manage_task_card':
             live['T1'] = {'type': 'execute', 'state': 'waiting_user'}
         return {'data': {'task_opened': True}}
 
@@ -1277,9 +1277,9 @@ async def _waiting_transfer_graph(context, monkeypatch):
     monkeypatch.setattr(nova, 'execute_tool', execute)
     monkeypatch.setattr(llm_package, 'get_mode', lambda: 'model')
     first = GraphModel([TRANSFER_THEN_BALANCE], node_calls={
-        'n1': [nova_runtime.PlannedCall(name='manage_transfer_task', arguments={'action': 'create'})]})
+        'n1': [nova_runtime.PlannedCall(name='manage_task_card', arguments={'action': 'create'})]})
     result = await nova_runtime.chat('先给李四转账，再分析我现在的余额', [], model=first, context=context)
-    assert executed == ['manage_transfer_task']
+    assert executed == ['manage_task_card']
     assert statuses(only(result))['n2'] == 'waiting_user'
     await record_turn(context, 'r1')
     return live, executed
@@ -1312,7 +1312,7 @@ async def test_confirmed_card_continues_remaining_nodes_without_a_user_message(c
     assert await task_graph_resume.prepare(context, await _history(context)) is None
 
     result = await task_graph_resume.execute(continuation, model=_continuation_model())
-    assert executed == ['manage_transfer_task', 'get_financial_overview']
+    assert executed == ['manage_task_card', 'get_financial_overview']
     assert statuses(only(result)) == {key: 'done' for key in ('n1', 'n2', 'n3', 'n4')}
     assert only(result)['request_id'] == continuation.context.request_id
     assert result['reply']
@@ -1334,7 +1334,7 @@ async def test_cancelled_confirmation_continues_once_to_explain_without_running_
     continuation = await task_graph_resume.prepare(context, await _history(context))
     assert continuation is not None
     result = await task_graph_resume.execute(continuation, model=_continuation_model())
-    assert executed == ['manage_transfer_task']
+    assert executed == ['manage_task_card']
     graph = statuses(only(result))
     assert graph['n2'] == 'cancelled' and graph['n3'] == 'skipped' and graph['n4'] in {'skipped', 'blocked'}
     assert result['reply']

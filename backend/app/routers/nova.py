@@ -20,9 +20,8 @@ from ..services.ai import nova
 from ..services.ai import debug_trace
 from ..services.ai.llm import LLMError
 from ..services.ai.nlu import UnderstandingError
-from ..services.ai.transfer_manager import (
-    ManagerError, change_task_form, cancel_chat_task,
-)
+from ..services.ai.transfer_manager import ManagerError
+from ..services.ai import task_cards
 from ..services.ai.nova_session_view import get_session
 from ..services.ai.collection_manager import CollectionError, refresh_collection, submit_collection
 from ..services.ai.calendar_tools import update_chat_calendar_task
@@ -68,33 +67,18 @@ class ChatRequest(BaseModel):
         return value.strip()
 
 
-class TaskFormRequest(BaseModel):
+class TaskCardChangeRequest(BaseModel):
+    """本人在卡片上的一次修改；changes 与模型 manage_task_card 的修改内容使用同一 Schema。"""
     model_config = ConfigDict(extra="forbid")
     request_id: str = Field(min_length=8, max_length=64)
-    session_version: int = Field(ge=0)
-    recipient: str = Field(default="", max_length=100)
-    amount_yuan: str = Field(default="", max_length=30)
-    phone: str | None = Field(default=None, max_length=32)
-    card: str | None = Field(default=None, max_length=32)
-    clear_phone: bool = False
-    clear_card: bool = False
-    payer_account_id: str = Field(default="", max_length=64)
-    note: str = Field(default="", max_length=256)
-    execution_mode: Literal["instant", "scheduled"] | None = None
-    scheduled_at: datetime | None = None
-
-    @field_validator("scheduled_at")
-    @classmethod
-    def schedule_has_timezone(cls, value: datetime | None) -> datetime | None:
-        if value is not None and (value.tzinfo is None or value.utcoffset() is None):
-            raise ValueError("定时执行时间须包含时区")
-        return value
+    card_version: int = Field(ge=0)
+    changes: dict = Field(default_factory=dict)
 
 
-class TaskCardAction(BaseModel):
+class TaskCardCancelRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_id: str = Field(min_length=8, max_length=64)
-    session_version: int = Field(ge=0)
+    card_version: int = Field(ge=0)
 
 
 class CollectionSubmit(BaseModel):
@@ -504,28 +488,46 @@ async def dismiss_scheduled_card(session_id: str, entry_id: str,
         raise _transfer_error(error) from error
 
 
-@router.post("/task-sessions/{session_id}/tasks/{task_id}/form")
-async def save_task_form(session_id: str, task_id: str, request: TaskFormRequest,
-                         current_user: dict = Depends(get_current_user),
-                         db: AsyncSession = Depends(get_db)) -> dict:
+def _card_context(db: AsyncSession, current_user: dict, session_id: str, request_id: str) -> task_cards.CardContext:
+    return task_cards.CardContext(db=db, bank=get_bank_api(), user_id=current_user["user_id"],
+                                  session_id=session_id, request_id=request_id, actor="user")
+
+
+_CARD_ERRORS = (task_cards.TaskCardError, ManagerError, TaskError, BankApiError, BankError,
+                bank_conversations.ConversationError)
+
+
+@router.get("/task-sessions/{session_id}/cards/{card_type}/{card_id}")
+async def read_task_card(session_id: str, card_type: str, card_id: str,
+                         current_user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict:
     try:
         await bank_conversations.get(db, current_user["user_id"], session_id)
-        return await change_task_form(db, get_bank_api(), user_id=current_user["user_id"],
-                                      session_id=session_id, chat_task_id=task_id, **request.model_dump())
-    except (ManagerError, TaskError, BankApiError, BankError, bank_conversations.ConversationError) as error:
+        return await task_cards.user_read(_card_context(db, current_user, session_id, uuid4().hex), card_type, card_id)
+    except _CARD_ERRORS as error:
+        raise _transfer_error(error) from error
+
+
+@router.post("/task-sessions/{session_id}/cards/{card_type}/{card_id}/changes")
+async def change_task_card(session_id: str, card_type: str, card_id: str, request: TaskCardChangeRequest,
+                           current_user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict:
+    """本人修改、清空或勾选任务卡字段；与模型工具走同一个业务处理器。"""
+    try:
+        await bank_conversations.get(db, current_user["user_id"], session_id)
+        return await task_cards.user_change(_card_context(db, current_user, session_id, request.request_id),
+                                            card_type, card_id, request.card_version, request.changes)
+    except _CARD_ERRORS as error:
         await db.rollback()
         raise _transfer_error(error) from error
 
 
-@router.post("/task-sessions/{session_id}/tasks/{task_id}/cancel")
-async def cancel_task_card(session_id: str, task_id: str, request: TaskCardAction,
-                           current_user: dict = Depends(get_current_user),
-                           db: AsyncSession = Depends(get_db)) -> dict:
+@router.post("/task-sessions/{session_id}/cards/{card_type}/{card_id}/cancel")
+async def cancel_task_card(session_id: str, card_type: str, card_id: str, request: TaskCardCancelRequest,
+                           current_user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict:
     try:
         await bank_conversations.get(db, current_user["user_id"], session_id)
-        return await cancel_chat_task(db, get_bank_api(), user_id=current_user["user_id"],
-                                      session_id=session_id, chat_task_id=task_id, **request.model_dump())
-    except (ManagerError, TaskError, BankApiError, BankError, bank_conversations.ConversationError) as error:
+        return await task_cards.user_cancel(_card_context(db, current_user, session_id, request.request_id),
+                                            card_type, card_id, request.card_version)
+    except _CARD_ERRORS as error:
         await db.rollback()
         raise _transfer_error(error) from error
 

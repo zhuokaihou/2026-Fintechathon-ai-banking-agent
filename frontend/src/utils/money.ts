@@ -28,3 +28,18 @@ export function formatYuanText(value: string): string {
   const yuan = Number(value);
   return value.trim() !== '' && Number.isFinite(yuan) ? formatYuan(yuan) : `¥${value}`;
 }
+
+/** 表单里输入的元金额转成整数分；不是至多两位小数的正数时返回 null。不经过浮点运算。 */
+export function yuanTextToFen(value: string): number | null {
+  const match = value.trim().match(/^(\d{1,10})(?:\.(\d{1,2}))?$/);
+  if (!match) return null;
+  const fen = Number(match[1]) * 100 + Number((match[2] ?? '').padEnd(2, '0'));
+  return fen > 0 ? fen : null;
+}
+
+/** 整数分转成表单中可编辑的元金额文本，例如 12340 → "123.4"。 */
+export function fenToYuanText(fen: number | null | undefined): string {
+  if (fen === null || fen === undefined || !Number.isFinite(fen)) return '';
+  const cents = (fen % 100).toString().padStart(2, '0').replace(/0+$/, '');
+  return Math.floor(fen / 100).toString() + (cents ? `.${cents}` : '');
+}

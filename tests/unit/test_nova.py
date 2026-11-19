@@ -143,19 +143,19 @@ async def test_structured_route_forces_single_transfer_tool(monkeypatch):
         async def generate_with_tools(self, **kwargs):
             assert kwargs['tool_choice'] == 'required'
             assert [tool['function']['name'] for tool in kwargs['tools']] == [
-                'manage_transfer_task'
+                'manage_task_card'
             ]
             class Result:
                 data = {'role': 'assistant', 'content': None, 'tool_calls': [{
                     'id': 'transfer', 'type': 'function',
-                    'function': {'name': 'manage_transfer_task',
-                                     'arguments': '{"action":"create","recipient":"李四","amount_fen":10000}'},
+                    'function': {'name': 'manage_task_card',
+                                     'arguments': '{"card_type":"transfer","action":"create","transfer":{"set":{"recipient":"李四","amount_fen":10000}}}'},
                 }]}
             return Result()
 
     async def execute(call, context):
         assert json.loads(call['function']['arguments']) == {
-            'action': 'create', 'recipient': '李四', 'amount_fen': 10000}
+            'card_type': 'transfer', 'action': 'create', 'transfer': {'set': {'recipient': '李四', 'amount_fen': 10000}}}
         return {
             'reply': '已生成待确认计划', 'session_id': 'S1',
             'session_version': 1, 'transfer_tasks': [],
@@ -166,7 +166,7 @@ async def test_structured_route_forces_single_transfer_tool(monkeypatch):
     monkeypatch.setattr(nova, 'execute_tool', execute)
     result = await nova.chat('给李四转100元', [])
     assert '已生成待确认计划' in result['reply']
-    assert result['tool_calls'][0]['name'] == 'manage_transfer_task'
+    assert result['tool_calls'][0]['name'] == 'manage_task_card'
 
 
 @pytest.mark.asyncio

@@ -137,7 +137,7 @@ async def observe(ctx,result):
             found.append({'type':'wealth','id':c['task_id']})
     for t in result.get('transfer_tasks',[]):
         continuing=t.get('chat_task_id')==ctx.active_entry_id and any(
-            t['name']=='manage_transfer_task' and not t.get('result',{}).get('error') for t in result.get('tool_calls',[]))
+            t['name']=='manage_task_card' and 'transfer_tasks' in t.get('result',{}) for t in result.get('tool_calls',[]))
         if (t.get('origin_request_id')==ctx.request_id or continuing) and t.get('status') not in {'CANCELLED','SUCCEEDED','FAILED'}:
             found.append({'type':'transfer','id':t['chat_task_id']})
     for tool in result.get('tool_calls',[]):

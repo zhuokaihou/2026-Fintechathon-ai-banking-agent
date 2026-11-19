@@ -816,6 +816,24 @@
     "action": "link_card_task"
   },
   {
+    "method": "GET",
+    "path": "/api/v1/nova/task-sessions/{session_id}/cards/{card_type}/{card_id}",
+    "domain": "assistant",
+    "action": "read_task_card"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/nova/task-sessions/{session_id}/cards/{card_type}/{card_id}/cancel",
+    "domain": "assistant",
+    "action": "cancel_task_card"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/nova/task-sessions/{session_id}/cards/{card_type}/{card_id}/changes",
+    "domain": "assistant",
+    "action": "change_task_card"
+  },
+  {
     "method": "POST",
     "path": "/api/v1/nova/task-sessions/{session_id}/collections/{collection_id}/refresh",
     "domain": "assistant",
@@ -862,18 +880,6 @@
     "path": "/api/v1/nova/task-sessions/{session_id}/subscription-tasks/{entry_id}/select",
     "domain": "assistant",
     "action": "select_subscription_task"
-  },
-  {
-    "method": "POST",
-    "path": "/api/v1/nova/task-sessions/{session_id}/tasks/{task_id}/cancel",
-    "domain": "assistant",
-    "action": "cancel_task_card"
-  },
-  {
-    "method": "POST",
-    "path": "/api/v1/nova/task-sessions/{session_id}/tasks/{task_id}/form",
-    "domain": "assistant",
-    "action": "save_task_form"
   },
   {
     "method": "GET",

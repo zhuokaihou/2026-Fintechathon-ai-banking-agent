@@ -48,7 +48,7 @@ _CAPABILITIES = (
             {"tool": "list_transactions", "description": "查询已完成转出流水和历史转账记录"},
         ],
         "operations": [
-            {"tool": "manage_transfer_task", "description": "向别人付款：新建、补充、修改或撤销单张立即或定时人民币转账草稿"},
+            {"tool": "manage_task_card", "description": "向别人付款的转账任务卡（card_type=transfer）：读取、新建、补充、修改、勾选候选或撤销单张立即或定时人民币转账"},
         ],
     },
     {

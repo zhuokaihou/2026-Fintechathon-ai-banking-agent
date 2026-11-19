@@ -453,9 +453,9 @@ async def test_two_transfer_calls_use_distinct_receipts_and_latest_session_versi
 
     monkeypatch.setattr(nova, "execute_tool", execute)
     monkeypatch.setattr(nova_runtime, "get_session", bank)
-    model = FakeModel(False, ["manage_transfer_task"], [
-        nova_runtime.PlannedCall(name="manage_transfer_task", arguments={"action": "create"}),
-        nova_runtime.PlannedCall(name="manage_transfer_task", arguments={"action": "create"}),
+    model = FakeModel(False, ["manage_task_card"], [
+        nova_runtime.PlannedCall(name="manage_task_card", arguments={"action": "create"}),
+        nova_runtime.PlannedCall(name="manage_task_card", arguments={"action": "create"}),
     ])
     result = await nova_runtime.chat("发起两笔转账", [], model=model, context=context)
     assert observed == [("r1", 0), ("r1-t2", 1)]

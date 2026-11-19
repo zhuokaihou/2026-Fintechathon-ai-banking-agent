@@ -157,6 +157,40 @@ export type NovaTransferTask = {
   missing_fields: string[]; candidates: { candidate_id: string; label: string; kind: string }[];
   transfer_task_id?: string | null;
   task?: TaskSnapshot | null;
+  /** 统一任务卡视图：卡片只按它渲染，本人与 NOVA 的修改都写到它背后的同一份数据。 */
+  card: NovaTransferCardView;
+};
+
+/** 统一任务卡：所有业务共用的外层结构，fields 与 options 由各业务定义。 */
+export type NovaTaskCard<Fields, Options> = {
+  card_id: string; card_type: string; version: number; status: string;
+  fields: Fields; options: Options; missing_fields: string[];
+  editable: boolean; cancellable: boolean; agent_released: boolean;
+};
+/** 卡片上展示的银行计划信息；NOVA 读到的是同一份。 */
+export type NovaTransferBankPlan = {
+  phase: string; outcome: string; message: string | null; scheduled_at: string | null;
+  confirmation: { recipient_name: string | null; recipient_account_masked: string | null; payer_card_masked: string | null;
+    amount_fen: number | null; note: string | null; risk_level: string | null } | null;
+  awaiting_user: string[];
+};
+export type NovaTransferCardFields = {
+  recipient: string | null; amount_fen: number | null;
+  recipient_phone_masked: string | null; recipient_card_masked: string | null;
+  payer_account_id: string | null; payer_account_label: string | null; note: string | null;
+  execution_mode: 'instant' | 'scheduled'; scheduled_at: string | null;
+};
+export type NovaTransferCardView = NovaTaskCard<NovaTransferCardFields, {
+  candidates: { option_id: string; label: string; kind: string }[];
+  /** 付款账户下拉框的全部选项，NOVA 按尾号或“另一张卡”换付款账户时从同一份列表中选择。 */
+  payer_accounts: { option_id: string; label: string; account_type: string | null; available_fen: number | null; selected: boolean }[];
+}> & { bank_plan: NovaTransferBankPlan | null };
+/** 一次卡片修改：set 写入字段，clear 清空字段，select 勾选一个候选。与 NOVA 工具使用同一 Schema。 */
+export type NovaTransferCardChanges = {
+  set?: Partial<{ recipient: string; recipient_phone: string; recipient_card: string; amount_fen: number;
+    payer_account_id: string; note: string; execution_mode: 'instant' | 'scheduled'; scheduled_at: string }>;
+  clear?: ('recipient' | 'recipient_phone' | 'recipient_card' | 'amount' | 'payer_account_id' | 'note' | 'scheduled_at')[];
+  select?: string;
 };
 
 export type NovaCollectionCard = {
@@ -225,21 +259,18 @@ export async function getNovaTaskSession(sessionId: string) {
   return apiClient.get<NovaTaskSession>(`/nova/task-sessions/${sessionId}`).then(r => r.data);
 }
 
-export type NovaTaskForm = {
-  recipient: string; amount_yuan: string; phone?: string | null; card?: string | null;
-  clear_phone: boolean; clear_card: boolean; payer_account_id: string; note: string;
-  execution_mode: 'instant' | 'scheduled'; scheduled_at?: string | null;
-};
-export async function saveNovaTaskForm(sessionId: string, taskId: string, sessionVersion: number,
-                                       form: NovaTaskForm, requestId = crypto.randomUUID()): Promise<NovaTaskSession> {
-  return apiClient.post<NovaTaskSession>(`/nova/task-sessions/${sessionId}/tasks/${taskId}/form`, {
-    request_id: requestId, session_version: sessionVersion, ...form,
+export type NovaTaskCardResult = NovaTaskSession & { card_id: string; changed?: string[] };
+/** 本人在任务卡上的修改；与 NOVA 的 manage_task_card 进入同一个服务端处理器。 */
+export async function changeNovaTaskCard(sessionId: string, cardType: string, cardId: string, cardVersion: number,
+                                         changes: NovaTransferCardChanges, requestId = crypto.randomUUID()): Promise<NovaTaskCardResult> {
+  return apiClient.post<NovaTaskCardResult>(`/nova/task-sessions/${sessionId}/cards/${cardType}/${cardId}/changes`, {
+    request_id: requestId, card_version: cardVersion, changes,
   }).then(response => response.data);
 }
-export async function cancelNovaTaskCard(sessionId: string, taskId: string, sessionVersion: number,
-                                         requestId = crypto.randomUUID()): Promise<NovaTaskSession> {
-  return apiClient.post<NovaTaskSession>(`/nova/task-sessions/${sessionId}/tasks/${taskId}/cancel`, {
-    request_id: requestId, session_version: sessionVersion,
+export async function cancelNovaTaskCard(sessionId: string, cardType: string, cardId: string, cardVersion: number,
+                                         requestId = crypto.randomUUID()): Promise<NovaTaskCardResult> {
+  return apiClient.post<NovaTaskCardResult>(`/nova/task-sessions/${sessionId}/cards/${cardType}/${cardId}/cancel`, {
+    request_id: requestId, card_version: cardVersion,
   }).then(response => response.data);
 }
 

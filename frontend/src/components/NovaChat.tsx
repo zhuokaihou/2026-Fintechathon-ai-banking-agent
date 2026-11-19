@@ -678,7 +678,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
               onUpdated={updated => { if (billSession.current === updated.session_id) setBillActions(items => items.map(item => item.action_id === updated.action_id ? updated : item)); }} onActivity={onCardActivity} /></NovaTaskSlot>)}
             {taskGroups.get(index)?.map(task => <div key={task.chat_task_id} className="nova-task-anchor"
               ref={element => { taskAnchors.current[task.chat_task_id] = element; }}>
-              <NovaTaskSlot key={'transfer:'+task.chat_task_id} meta={metaFor('transfer:'+task.chat_task_id,'转账任务','transfer',['SUCCEEDED','CANCELLED','FAILED'].includes(task.status))}><NovaTransferCard task={task} session={taskSession!} accounts={payerAccounts}
+              <NovaTaskSlot key={'transfer:'+task.chat_task_id} meta={metaFor('transfer:'+task.chat_task_id,'转账任务','transfer',['SUCCEEDED','CANCELLED','FAILED'].includes(task.status))}><NovaTransferCard task={task} session={taskSession!}
                 disabled={busy || loadingConversation}
                 onUpdated={setTaskSession}
                 onTransferActivity={onCardActivity} /></NovaTaskSlot>

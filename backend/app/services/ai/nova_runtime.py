@@ -42,7 +42,7 @@ from .wealth_read_tools import READ_TOOL_NAMES as WEALTH_READ_TOOLS
 CALENDAR_READ_TOOLS = {'search_calendar_events', 'list_calendar_events', 'get_calendar_event'}
 SKILL_CONTEXTS = (
     ('collection', '收款业务规则', {'manage_collection_request', 'manage_payment_requests'}),
-    ('transfer', '转账业务规则', {'manage_transfer_task'}),
+    ('transfer', '转账业务规则', {'manage_task_card'}),
     ('wealth', '理财业务规则', WEALTH_TOOLS | WEALTH_READ_TOOLS),
     ('bills', '账单业务规则', {'get_bill_analysis', 'get_bill_catalog', 'list_bill_anomalies',
                             'preview_bill_merchant_change', 'prepare_bill_change', 'get_budget_status',
@@ -95,14 +95,14 @@ GRAPH_SYSTEM_PROMPT = (
     "未完成任务卡可以同时保留，包括同一业务的多张卡；引用旧卡时依据可信任务状态确认目标。")
 
 TOOL_SELECTION_PROMPT = """依据能力目录选择本轮需要的业务工具名称。
-用户明确要办理转账时选择 manage_transfer_task；收款人、金额等尚未提供也可打开空白转账草稿。
+用户明确要办理转账，或要读取、修改、勾选、撤销已有转账任务卡时选择 manage_task_card（card_type=transfer）；收款人、金额等尚未提供也可打开空白转账草稿。
 理财规划知识问答或规划邀请选 discuss_wealth_planning；只问产品信息、持仓、收益、资产或评估状态时选对应的只读理财工具；想理财、要推荐或想买选 manage_wealth_recommendation_task；本人明确启动规划选 manage_wealth_planning_task；要赎回选 manage_wealth_redemption_task；风险评估选 assess_wealth_risk。
 宽泛投资愿望不等于启动规划；未选产品或缺金额仍可由推荐、申购等现有功能承接。
 查看或处理现有收款申请使用 manage_payment_requests；新建、修改或撤销向别人收款的草稿时选择 manage_collection_request，查联系人后本轮仍须调用该办理工具。
 仅查看或处理已发出的收款申请使用 manage_payment_requests。
 打开或修改银行卡片任务时同时选择 list_cards 和 preview_card_operation；取消已有卡片任务可直接使用 preview_card_operation。
 用户要添加、修改或删除日程时必须选择 manipulate_calender_event；字段不全也可打开任务卡，不要只选择 get_current_time。
-用户要让 NOVA 到某个时间再办理一件事，或要为这类任务锁定、预留资金时选择 manage_scheduled_task；查看定时任务选择 list_scheduled_tasks；只在日历记一条安排才用日历工具，到时自动转账用 manage_transfer_task。
+用户要让 NOVA 到某个时间再办理一件事，或要为这类任务锁定、预留资金时选择 manage_scheduled_task；查看定时任务选择 list_scheduled_tasks；只在日历记一条安排才用日历工具，到时自动转账用 manage_task_card 的定时转账。
 用户要在花店或蛋糕店购买商品时选择 prepare_shop_purchase；商品或数量未确定也可打开订单表单，不要查完商品就结束。
 日历事件搜索无结果时继续选择 list_calendar_events 查看相关日期的活动。
 可选："""
@@ -114,7 +114,7 @@ def _phase_tools(registry: dict) -> set[str]:
     catalog = describe_capabilities(set(registry))
     reads = {entry["tool"] for business in catalog["businesses"]
              for entry in business["queries"]}
-    return (reads | {"manage_transfer_task", "manage_collection_request",
+    return (reads | {"manage_task_card", "manage_collection_request",
                      "manage_payment_requests",
                      "preview_card_operation", "prepare_bill_change", "manage_subscription_task", "manipulate_calender_event",
                      "prepare_shop_purchase", "manage_scheduled_task", *WEALTH_TOOLS}) & set(registry)
@@ -122,6 +122,11 @@ def _phase_tools(registry: dict) -> set[str]:
 
 def _task_description(task: dict) -> dict:
     form = task.get("form") or {}
+    card = task.get("card")
+    if card:
+        # 模型看到的就是卡片上展示给本人的内容：字段、可选项（含付款账户）、缺失项和银行计划信息。
+        return {key: card[key] for key in ("version", "fields", "options", "missing_fields", "bank_plan",
+                                           "editable", "cancellable")}
     return {
         "recipient": task.get("recipient"),
         "card_masked": form.get("card_masked"),
@@ -383,7 +388,7 @@ async def llm_finish_tool(context: ToolContext, trace: list[dict], *, waiting_us
               [t for t in state.get("target_execute_task_ids", []) if t in unfinished])
     reads = list(state.get("read_tasks", []))
     from .nova import TOOL_REGISTRY
-    execute_names = {"manage_transfer_task", "manage_collection_request", "prepare_bill_change",
+    execute_names = {"manage_task_card", "manage_collection_request", "prepare_bill_change",
                      "manage_payment_requests", *WEALTH_TOOLS,
                      "preview_card_operation", "manage_subscription_task", "manipulate_calender_event",
                      "prepare_shop_purchase", "manage_scheduled_task"}

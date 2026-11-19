@@ -85,9 +85,12 @@ def _plan_time(slots: dict) -> datetime | None:
     return datetime.fromisoformat(raw) if raw else None
 
 
-def _public_task(task: dict, snapshot: dict | None = None) -> dict:
+def _public_task(task: dict, snapshot: dict | None = None, payer_accounts: list[dict] | None = None) -> dict:
+    # card 是统一任务卡视图，前端与模型都按它读写；其余字段供既有的任务摘要读取，同样只来自 slots。
+    from .task_cards.transfer import card_view
     slots = task.get("slots", {})
     return {"chat_task_id": task["chat_task_id"], "status": task["status"],
+            "card": card_view(task, snapshot, payer_accounts),
             "origin_request_id": task.get("origin_request_id"),
             "recipient": slots.get("recipient"), "amount_fen": slots.get("amount_fen"),
             "form": {"recipient": slots.get("recipient") or "",
@@ -105,8 +108,10 @@ def _public_task(task: dict, snapshot: dict | None = None) -> dict:
 
 async def transfer_tasks_view(db: AsyncSession, row: NovaSessionORM) -> list[dict]:
     """Refresh this conversation's transfer drafts from bank task snapshots."""
+    from .task_cards.transfer import payer_accounts as list_payer_accounts
     state = row.state or {}
     transfer_tasks = []
+    payers = await list_payer_accounts(db, row.user_id) if state.get("tasks") else []
     for task in state.get("tasks", []):
         snapshot = None
         if task.get("transfer_task_id"):
@@ -115,142 +120,8 @@ async def transfer_tasks_view(db: AsyncSession, row: NovaSessionORM) -> list[dic
                 task = {**task, "status": snapshot["outcome"]}
             else:
                 task = {**task, "status": snapshot["phase"]}
-        transfer_tasks.append(_public_task(task, snapshot))
+        transfer_tasks.append(_public_task(task, snapshot, payers))
     return transfer_tasks
-
-
-@audited("transfer")
-async def change_task_form(db: AsyncSession, bank: BankApi, *, user_id: str, session_id: str,
-                           chat_task_id: str, session_version: int, request_id: str,
-                           recipient: str, amount_yuan: str, phone: str | None,
-                           card: str | None, clear_phone: bool, clear_card: bool,
-                           payer_account_id: str, note: str,
-                           execution_mode: str | None = None, scheduled_at: datetime | None = None) -> dict:
-    receipt_id = _digest([user_id, request_id])
-    payload = ["form", session_id, chat_task_id, session_version, recipient, amount_yuan,
-               phone, card, clear_phone, clear_card, payer_account_id, note,
-               execution_mode, scheduled_at.isoformat() if scheduled_at else None]
-    digest = _digest(payload)
-    receipt = await db.get(NovaMessageReceiptORM, receipt_id)
-    if receipt:
-        if receipt.payload_digest != digest:
-            raise ManagerError("相同请求编号不能用于不同修改", "MESSAGE_ID_CONFLICT")
-        return await _get_session(db, user_id, session_id)
-    row = await db.get(NovaSessionORM, session_id)
-    if row is None or row.user_id != user_id:
-        raise ManagerError("聊天任务会话不存在", "SESSION_NOT_FOUND", 404)
-    if row.version != session_version:
-        raise ManagerError("会话已更新，请刷新后重试", "STALE_SESSION_VERSION")
-    state = json.loads(json.dumps(row.state))
-    target = next((item for item in state["tasks"] if item["chat_task_id"] == chat_task_id), None)
-    if target is None or target["status"] in {"CANCELLED", "SUCCEEDED", "FAILED"}:
-        raise ManagerError("任务已结束或不存在", "TASK_NOT_EDITABLE", 409)
-    if target.get("transfer_task_id"):
-        current = await task_snapshot(db, target["transfer_task_id"], user_id)
-        if "modify" not in current["allowed_actions"]:
-            raise ManagerError("当前转账计划不能修改", "TASK_NOT_EDITABLE", 409)
-    slots = target["slots"]
-    recipient = recipient.strip()
-    amount_yuan = amount_yuan.strip()
-    note = note.strip()
-    if len(recipient) > 100 or len(note) > 256:
-        raise ManagerError("姓名或备注过长", "FORM_INVALID", 422)
-    if phone and not re.fullmatch(PHONE, phone.strip()):
-        raise ManagerError("请填写完整的手机号", "INVALID_PHONE", 422)
-    if card and not re.fullmatch(CARD, card.strip()):
-        raise ManagerError("请填写完整的银行卡号", "INVALID_CARD", 422)
-    if phone and card:
-        raise ManagerError("请只填写一种收款号码", "RECIPIENT_METHOD_CONFLICT", 422)
-    try:
-        amount = amount_fen(amount_yuan) if amount_yuan else None
-    except (ValueError, UnderstandingError) as error:
-        raise ManagerError(str(error), "INVALID_AMOUNT", 422) from error
-    if amount is not None and amount <= 0:
-        raise ManagerError("转账金额须大于零", "INVALID_AMOUNT", 422)
-    old = dict(slots)
-    slots["recipient"] = recipient or None
-    slots["amount_fen"] = amount
-    slots["note"] = note or None
-    if note:
-        slots.pop("note_cleared", None)
-    elif old.get("note"):
-        slots["note_cleared"] = True
-    if recipient != (old.get("recipient") or ""):
-        for key in ("phone", "card", "to_account", "phone_source"):
-            slots.pop(key, None)
-        slots.pop("no_auto_recipient", None)
-    if clear_phone:
-        slots.pop("phone", None)
-        slots.pop("phone_source", None)
-        slots.pop("to_account", None)
-        slots["no_auto_recipient"] = True
-    if clear_card:
-        slots.pop("card", None)
-        slots.pop("to_account", None)
-        slots["no_auto_recipient"] = True
-    if phone:
-        slots["phone"] = phone.strip()
-        slots.pop("card", None)
-        slots.pop("to_account", None)
-        slots.pop("no_auto_recipient", None)
-    if card:
-        slots["card"] = card.strip()
-        slots.pop("phone", None)
-        slots.pop("phone_source", None)
-        slots.pop("to_account", None)
-        slots.pop("no_auto_recipient", None)
-    if payer_account_id:
-        slots["from_account"] = payer_account_id
-        slots["payer"] = payer_account_id
-    elif old.get("from_account"):
-        slots.pop("from_account", None)
-        slots.pop("payer", None)
-    if execution_mode is not None:
-        if execution_mode not in {"instant", "scheduled"}:
-            raise ManagerError("执行方式无效", "INVALID_EXECUTION_MODE", 422)
-        slots["execution_mode"] = execution_mode
-        if execution_mode == "instant":
-            slots.pop("scheduled_at", None)
-        elif scheduled_at is None:
-            slots.pop("scheduled_at", None)
-        else:
-            slots["scheduled_at"] = _scheduled_iso(scheduled_at)
-    if slots == old:
-        return await view_session(db, row)
-    changed = await db.execute(update(NovaSessionORM).where(
-        NovaSessionORM.session_id == session_id, NovaSessionORM.version == session_version
-    ).values(version=session_version + 1))
-    if changed.rowcount != 1:
-        raise ManagerError("会话已更新，请刷新后重试", "STALE_SESSION_VERSION")
-    await _resolve(db, bank, user_id, target)
-    if target["missing_fields"] and target.get("transfer_task_id"):
-        current = await task_snapshot(db, target["transfer_task_id"], user_id)
-        await cancel_task(db, bank, task_id=current["task_id"], user_id=user_id,
-                          request_id=_bank_request_id("NOVA-CANCEL-", request_id), state_version=current["state_version"])
-        target.pop("transfer_task_id", None)
-    if not target["missing_fields"] and slots.get("to_account") and slots.get("from_account"):
-        form_id = _bank_request_id("NOVA-FORM-", request_id)
-        params = dict(user_id=user_id, request_id=form_id,
-                      operation_id=form_id,
-                      from_account=slots["from_account"], to_account=slots["to_account"],
-                      amount=Decimal(slots["amount_fen"]) / 100, note=slots.get("note"),
-                      note_source=("manual" if slots.get("note") else
-                                   "cleared" if slots.get("note_cleared") else "automatic"),
-                      recipient_phone=slots.get("phone"), scheduled_at=_plan_time(slots), commit=False)
-        if target.get("transfer_task_id"):
-            current = await task_snapshot(db, target["transfer_task_id"], user_id)
-            planned = await modify_task(db, bank, task_id=current["task_id"],
-                                        state_version=current["state_version"], **params)
-        else:
-            planned = await create_transfer_task(db, bank, recipient_card_number=slots.get("card"), **params)
-        target["transfer_task_id"] = planned["task_id"]
-        await fund_transfer_task(db, user_id, session_id, planned["task_id"])
-        target["status"] = planned["phase"]
-    row.state, row.version = state, session_version + 1
-    db.add(NovaMessageReceiptORM(receipt_id=receipt_id, user_id=user_id,
-                                 payload_digest=digest, response={"session_id": session_id}))
-    await db.commit()
-    return await view_session(db, row)
 
 
 @audited("transfer")
@@ -288,6 +159,7 @@ async def cancel_chat_task(db: AsyncSession, bank: BankApi, *, user_id: str, ses
     target["status"] = "CANCELLED"
     target["missing_fields"] = []
     target["candidates"] = []
+    target["card_version"] = target.get("card_version", 0) + 1
     row.state, row.version = state, session_version + 1
     db.add(NovaMessageReceiptORM(receipt_id=receipt_id, user_id=user_id,
                                  payload_digest=digest, response={"session_id": session_id}))
@@ -569,6 +441,7 @@ async def process_message(db: AsyncSession, bank: BankApi, nlu: NLUEngine, *, us
         target["missing_fields"] = []
         target["candidate_map"] = []
         target["candidates"] = []
+        target["card_version"] = target.get("card_version", 0) + 1
         row.state = state
         row.version = session_version + 1
         response = {"reply": "这笔转账草稿已取消，未创建转账计划。",
@@ -819,6 +692,10 @@ async def process_message(db: AsyncSession, bank: BankApi, nlu: NLUEngine, *, us
                     candidate["label"] for candidate in target["candidates"])
                 clarification += "。请在对话中说明选择哪一个。"
             messages.append(clarification)
+    # 统一任务卡版本：每张被本轮改动的卡都换新版本，卡片前端据此刷新，旧版本的修改会被拒绝。
+    for task in transfer_tasks:
+        if task["chat_task_id"] in touched:
+            task["card_version"] = task.get("card_version", 0) + 1
     state["tasks"] = transfer_tasks
     row.state = state
     row.version = session_version + 1

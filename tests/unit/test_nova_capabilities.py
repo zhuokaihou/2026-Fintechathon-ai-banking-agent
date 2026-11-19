@@ -29,11 +29,11 @@ async def test_capability_tool_lists_current_businesses_without_identity():
 
 
 def test_capability_catalog_hides_unregistered_features():
-    result = describe_capabilities({"get_current_time", "manage_transfer_task"})
+    result = describe_capabilities({"get_current_time", "manage_task_card"})
     assert {item["domain"] for item in result["businesses"]} == {"time", "transfer"}
     transfer = next(item for item in result["businesses"] if item["domain"] == "transfer")
     assert transfer["queries"] == []
-    assert [item["tool"] for item in transfer["operations"]] == ["manage_transfer_task"]
+    assert [item["tool"] for item in transfer["operations"]] == ["manage_task_card"]
 
 
 @pytest.mark.asyncio

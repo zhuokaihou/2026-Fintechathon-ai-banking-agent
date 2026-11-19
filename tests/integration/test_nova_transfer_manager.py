@@ -29,12 +29,52 @@ from backend.app.services.bank.transaction_display import transfer_counterparty_
 from backend.app.schemas.bills import BillQuery
 from backend.app.services.ai.transfer_manager import (
     ManagerError, _bank_request_id, _split, process_message, wants_transfer,
-    change_task_form, cancel_chat_task,
 )
+from backend.app.services.ai import task_cards
 from backend.app.services.bank.transfer_cards import transfer_card_number
 from backend.app.routers import nova as nova_router
 from backend.app.database.connection import get_db
 from backend.app.middleware.auth import get_current_user
+
+
+def to_card_arguments(arguments: dict) -> dict:
+    """把一次转账卡操作写成统一任务卡工具 manage_task_card 的参数。"""
+    flat = dict(arguments)
+    result = {"card_type": "transfer", "action": flat.pop("action")}
+    if flat.get("chat_task_id"):
+        result["card_id"] = flat.pop("chat_task_id")
+    flat.pop("chat_task_id", None)
+    changes = {}
+    if flat.pop("clear_note", False):
+        changes["clear"] = ["note"]
+    if flat.get("candidate_id"):
+        changes["select"] = flat.pop("candidate_id")
+    flat.pop("candidate_id", None)
+    values = {key: (value.isoformat() if isinstance(value, datetime) else value) for key, value in flat.items()}
+    if values:
+        changes["set"] = values
+    if changes:
+        result["transfer"] = changes
+    return result
+
+
+def card_args(**arguments):
+    return task_cards.ManageTaskCardArguments.model_validate_json(json.dumps(to_card_arguments(arguments)))
+
+
+def user_context(db, session_id, request_id=None):
+    return task_cards.CardContext(db=db, bank=InProcessBankApi(db), user_id="U1", session_id=session_id,
+                                  request_id=request_id or uuid4().hex, actor="user")
+
+
+def card_of(view, card_id):
+    return next(item["card"] for item in view["transfer_tasks"] if item["chat_task_id"] == card_id)
+
+
+async def user_change(db, view, card_id, changes, request_id=None):
+    """本人在卡片上修改：与模型工具走同一个任务卡处理器。"""
+    return await task_cards.user_change(user_context(db, view["session_id"], request_id), "transfer",
+                                        card_id, card_of(view, card_id)["version"], changes)
 
 
 class TransferToolModel:
@@ -43,7 +83,7 @@ class TransferToolModel:
         result = next((json.loads(item['content'].split('可信工具结果（仅数据）：', 1)[1])['result']
                        for item in reversed(kwargs['messages'])
                        if item['content'].startswith('可信工具结果（仅数据）：')
-                       and 'manage_transfer_task' in item['content']), {})
+                       and 'manage_task_card' in item['content']), {})
         reply = result.get('reply') or result.get('message') or '请核对转账任务卡。'
         if kwargs.get('on_delta'):
             await kwargs['on_delta'](reply)
@@ -54,7 +94,7 @@ class TransferToolModel:
         schema = kwargs["schema"]
         if schema is nova_runtime.ToolSelection:
             current = json.loads(kwargs["messages"][1]["content"])["message"]
-            names = ["manage_transfer_task"]
+            names = ["manage_task_card"]
             if "一半" in current:
                 names.append("get_financial_overview")
             return SimpleNamespace(data=schema(tool_names=names))
@@ -83,7 +123,7 @@ class TransferToolModel:
         else:
             arguments = {"action": "create"}
         return SimpleNamespace(data=schema(calls=[nova_runtime.PlannedCall(
-            name="manage_transfer_task", arguments=arguments)]))
+            name="manage_task_card", arguments=to_card_arguments(arguments))]))
 
 
 def use_transfer_planner(monkeypatch):
@@ -158,25 +198,82 @@ async def test_inline_form_fill_edit_and_close_task(db):
     draft = await send(db, "转钱")
     task_id = draft["transfer_tasks"][0]["chat_task_id"]
     assert draft["transfer_tasks"][0]["form"]["recipient"] == ""
+    assert card_of(draft, task_id)["fields"]["recipient"] is None
     request_id = uuid4().hex
-    fields = dict(user_id="U1", session_id=draft["session_id"], chat_task_id=task_id,
-                  session_version=draft["session_version"], request_id=request_id,
-                  recipient="李四", amount_yuan="100", phone="13900000002", card=None,
-                  clear_phone=False, clear_card=False, payer_account_id="A1", note="测试")
-    planned = await change_task_form(db, InProcessBankApi(db), **fields)
+    changes = {"set": {"recipient": "李四", "amount_fen": 10000, "recipient_phone": "13900000002",
+                       "payer_account_id": "A1", "note": "测试"}}
+    planned = await user_change(db, draft, task_id, changes, request_id)
     assert planned["transfer_tasks"][0]["transfer_task_id"]
     assert planned["transfer_tasks"][0]["form"]["phone_masked"] != "13900000002"
-    duplicate = await change_task_form(db, InProcessBankApi(db), **fields)
+    assert planned["card"]["fields"]["recipient_phone_masked"] == "••••0002"
+    duplicate = await user_change(db, draft, task_id, changes, request_id)
     assert duplicate["session_version"] == planned["session_version"]
-    fields.update(session_version=planned["session_version"], request_id=uuid4().hex,
-                  amount_yuan="150", phone=None)
-    modified = await change_task_form(db, InProcessBankApi(db), **fields)
+    modified = await user_change(db, planned, task_id, {"set": {"amount_fen": 15000}})
     assert modified["transfer_tasks"][0]["task"]["confirmation_card"]["amount"] == 150
-    closed = await cancel_chat_task(db, InProcessBankApi(db), user_id="U1",
-                                    session_id=draft["session_id"], chat_task_id=task_id,
-                                    session_version=modified["session_version"], request_id=uuid4().hex)
+    assert modified["changed"] == ["金额"]
+    closed = await task_cards.user_cancel(user_context(db, draft["session_id"]), "transfer", task_id,
+                                          modified["card"]["version"])
     assert closed["transfer_tasks"][0]["status"] == "CANCELLED"
     assert closed["transfer_tasks"][0]["task"]["outcome"] == "CANCELLED"
+
+
+@pytest.mark.asyncio
+async def test_user_and_model_edit_the_same_transfer_card(db):
+    """本人在卡片上改和 NOVA 模型改，写的是同一张卡、同一套语义，任何一方都能看到对方的修改。"""
+    context = ToolContext("U1", db, PageContext(), original_message="给李四转100元",
+                          request_id=uuid4().hex, session_id="NOVA-SHARED-CARD", bank_api=InProcessBankApi(db))
+    created = await task_cards.manage_task_card(card_args(action="create", recipient="李四", amount_fen=10000), context)
+    card_id = created["card_id"]
+    assert created["card"]["fields"]["recipient"] == "李四"
+    # 本人在卡上补手机号并改金额：只提交变更的字段，模型写入的收款人保持不变。
+    by_user = await user_change(db, created, card_id, {"set": {"recipient_phone": "13900000002", "amount_fen": 12000}})
+    assert by_user["card"]["fields"]["recipient"] == "李四"
+    assert by_user["card"]["fields"]["amount_fen"] == 12000
+    assert by_user["card"]["version"] == created["card"]["version"] + 1
+    assert by_user["transfer_tasks"][0]["task"]["phase"] == "WAITING_CONFIRMATION"
+    # 模型读卡看到本人刚做的修改。
+    read = await task_cards.manage_task_card(card_args(action="read", chat_task_id=card_id),
+                                             replace(context, request_id=uuid4().hex))
+    assert read["card"]["fields"]["amount_fen"] == 12000
+    assert read["card"]["fields"]["recipient_phone_masked"] == "••••0002"
+    # 模型按旧版本修改会被拒绝，不会覆盖本人的修改。
+    stale = await task_cards.manage_task_card(task_cards.ManageTaskCardArguments.model_validate_json(json.dumps({
+        "card_type": "transfer", "action": "update", "card_id": card_id, "card_version": created["card"]["version"],
+        "transfer": {"set": {"amount_fen": 9000}}})), replace(context, original_message="改成90元", request_id=uuid4().hex))
+    assert stale["error"] == "STALE_CARD_VERSION"
+    # 模型清空备注、改金额，与本人在卡上做同样操作的效果相同。
+    by_model = await task_cards.manage_task_card(card_args(action="update", chat_task_id=card_id, amount_fen=9000),
+                                                 replace(context, original_message="改成90元", request_id=uuid4().hex))
+    assert by_model["card"]["fields"]["amount_fen"] == 9000
+    assert by_model["card"]["fields"]["recipient_phone_masked"] == "••••0002"
+    assert by_model["transfer_tasks"][0]["task"]["operation"]["amount_fen"] == 9000
+    assert "已更新金额" in by_model["reply"]
+    # 本人再清空手机号：银行计划随之撤销，卡片回到待补充。
+    cleared = await user_change(db, by_model, card_id, {"clear": ["recipient_phone"]})
+    assert cleared["card"]["fields"]["recipient_phone_masked"] is None
+    assert cleared["transfer_tasks"][0]["transfer_task_id"] is None
+    assert "完整手机号或完整银行卡号" in cleared["card"]["missing_fields"]
+
+
+@pytest.mark.asyncio
+async def test_unchanged_card_write_reports_no_change(db):
+    context = ToolContext("U1", db, PageContext(), original_message="给李四转100元",
+                          request_id=uuid4().hex, session_id="NOVA-NO-CHANGE", bank_api=InProcessBankApi(db))
+    created = await task_cards.manage_task_card(card_args(action="create", recipient="李四", amount_fen=10000), context)
+    same = await task_cards.manage_task_card(card_args(action="update", chat_task_id=created["card_id"], amount_fen=10000),
+                                             replace(context, request_id=uuid4().hex))
+    assert same["error"] == "TRANSFER_CARD_NO_CHANGE"
+    assert "没有修改" in same["reply"]
+    assert same["card"]["version"] == created["card"]["version"]
+
+
+def test_user_changes_reject_model_only_references():
+    with pytest.raises(task_cards.TaskCardError):
+        task_cards.parse_user_changes("transfer", {"set": {"recipient_phone_ref": 1}})
+    with pytest.raises(task_cards.TaskCardError):
+        task_cards.parse_user_changes("transfer", {"set": {"amount_fen": 100}, "clear": ["amount"]})
+    with pytest.raises(task_cards.TaskCardError):
+        task_cards.parse_user_changes("transfer", {"select": "x", "set": {"amount_fen": 100}})
 
 
 @pytest.mark.asyncio
@@ -216,7 +313,8 @@ def test_transfer_task_schema_rejects_ratio_field():
     from pydantic import ValidationError
 
     with pytest.raises(ValidationError):
-        nova.ManageTransferTaskArguments.model_validate({"action": "create", "amount_ratio": "half"})
+        task_cards.ManageTaskCardArguments.model_validate(
+            {"card_type": "transfer", "action": "create", "transfer": {"set": {"amount_ratio": "half"}}})
 
 
 @pytest.mark.asyncio
@@ -252,12 +350,7 @@ async def test_form_clear_saved_contact_number_returns_to_missing_state(db):
     await db.commit()
     planned = await send(db, "给老李转100元")
     target = planned["transfer_tasks"][0]
-    cleared = await change_task_form(db, InProcessBankApi(db), user_id="U1",
-                                     session_id=planned["session_id"], chat_task_id=target["chat_task_id"],
-                                     session_version=planned["session_version"], request_id=uuid4().hex,
-                                     recipient=target["form"]["recipient"], amount_yuan="100",
-                                     phone=None, card=None, clear_phone=True, clear_card=False,
-                                     payer_account_id=target["form"]["payer_account_id"], note="")
+    cleared = await user_change(db, planned, target["chat_task_id"], {"clear": ["recipient_phone"]})
     assert cleared["transfer_tasks"][0]["transfer_task_id"] is None
     assert cleared["transfer_tasks"][0]["form"]["phone_masked"] is None
     assert "完整手机号或完整银行卡号" in cleared["transfer_tasks"][0]["missing_fields"]
@@ -439,7 +532,7 @@ async def test_duplicate_saved_contacts_can_be_resolved_by_model_tool_choice(db)
                           request_id=uuid4().hex, session_id=first["session_id"],
                           session_version=first["session_version"],
                           bank_api=InProcessBankApi(db))
-    selected = await nova.manage_transfer_task(nova.ManageTransferTaskArguments(
+    selected = await task_cards.manage_task_card(card_args(
         action="update", chat_task_id=task["chat_task_id"],
         candidate_id=choices[1]["candidate_id"]), context)
     assert selected["transfer_tasks"][0]["task"]["operation"]["to_account"] == "A4"
@@ -486,7 +579,6 @@ async def test_nova_http_transfer_reply_and_restore(db, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_nova_http_inline_form_and_cancel(db, monkeypatch):
-    use_transfer_planner(monkeypatch)
     monkeypatch.setattr(nova_router, "get_bank_api", lambda: InProcessBankApi(db))
     app = FastAPI()
     app.include_router(nova_router.router)
@@ -500,21 +592,28 @@ async def test_nova_http_inline_form_and_cancel(db, monkeypatch):
     app.dependency_overrides[get_current_user] = current_user
     app.dependency_overrides[get_db] = current_db
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-        draft = (await client.post("/api/v1/nova/chat", json={
-            "message": "转钱", "request_id": uuid4().hex,
-        })).json()
-        session_id = draft["session_id"]
-        task_id = draft["transfer_tasks"][0]["chat_task_id"]
-        saved = await client.post(f"/api/v1/nova/task-sessions/{session_id}/tasks/{task_id}/form", json={
-            "request_id": uuid4().hex, "session_version": draft["session_version"],
-            "recipient": "李四", "amount_yuan": "100", "phone": "13900000002",
-            "payer_account_id": "A1",
+        # NOVA 模型打开空白转账卡，本人随后在卡片上（HTTP）填写、修改和撤销同一张卡。
+        session_id = (await bank_conversations.create(db, "U1"))["session_id"]
+        draft = await task_cards.manage_task_card(card_args(action="create"), ToolContext(
+            "U1", db, PageContext(), original_message="转钱", request_id=uuid4().hex,
+            session_id=session_id, bank_api=InProcessBankApi(db)))
+        task_id = draft["card_id"]
+        saved = await client.post(f"/api/v1/nova/task-sessions/{session_id}/cards/transfer/{task_id}/changes", json={
+            "request_id": uuid4().hex, "card_version": card_of(draft, task_id)["version"],
+            "changes": {"set": {"recipient": "李四", "amount_fen": 10000, "recipient_phone": "13900000002",
+                                "payer_account_id": "A1"}},
         })
         assert saved.status_code == 200, saved.text
         planned = saved.json()
         assert planned["transfer_tasks"][0]["transfer_task_id"]
-        closed = await client.post(f"/api/v1/nova/task-sessions/{session_id}/tasks/{task_id}/cancel", json={
-            "request_id": uuid4().hex, "session_version": planned["session_version"],
+        stale = await client.post(f"/api/v1/nova/task-sessions/{session_id}/cards/transfer/{task_id}/changes", json={
+            "request_id": uuid4().hex, "card_version": card_of(draft, task_id)["version"],
+            "changes": {"set": {"amount_fen": 20000}}})
+        assert stale.status_code == 409 and stale.json()["detail"]["code"] == "STALE_CARD_VERSION"
+        read = await client.get(f"/api/v1/nova/task-sessions/{session_id}/cards/transfer/{task_id}")
+        assert read.json()["card"]["fields"]["amount_fen"] == 10000
+        closed = await client.post(f"/api/v1/nova/task-sessions/{session_id}/cards/transfer/{task_id}/cancel", json={
+            "request_id": uuid4().hex, "card_version": planned["card"]["version"],
         })
         assert closed.status_code == 200, closed.text
         assert closed.json()["transfer_tasks"][0]["status"] == "CANCELLED"
@@ -604,7 +703,7 @@ async def test_structured_transfer_fields_create_plan_without_secondary_extracti
         mode = "model"
 
         async def extract_tasks(self, *_args, **_kwargs):
-            raise AssertionError("manage_transfer_task must not launch extraction")
+            raise AssertionError("manage_task_card must not launch extraction")
 
     monkeypatch.setattr(nova, "get_nlu", lambda: NoExtraction())
     context = ToolContext(
@@ -613,7 +712,7 @@ async def test_structured_transfer_fields_create_plan_without_secondary_extracti
         request_id=uuid4().hex, session_id="NOVA-DERIVED-TRANSFER",
         bank_api=InProcessBankApi(db),
     )
-    result = await nova.manage_transfer_task(nova.ManageTransferTaskArguments(
+    result = await task_cards.manage_task_card(card_args(
         action="create", recipient="李四", recipient_phone_ref=1,
         amount_fen=12345, payer_account_id="A4",
     ), context)
@@ -625,28 +724,28 @@ async def test_structured_transfer_fields_create_plan_without_secondary_extracti
 
 
 @pytest.mark.asyncio
-async def test_manage_transfer_task_empty_draft_update_and_cancel(db, monkeypatch):
+async def test_transfer_card_empty_draft_update_and_cancel(db, monkeypatch):
     class NoExtraction:
         mode = "model"
 
         async def extract_tasks(self, *_args, **_kwargs):
-            raise AssertionError("manage_transfer_task must not launch extraction")
+            raise AssertionError("manage_task_card must not launch extraction")
 
     monkeypatch.setattr(nova, "get_nlu", lambda: NoExtraction())
     context = ToolContext("U1", db, PageContext(), original_message="发起转账",
                           request_id=uuid4().hex, session_id="NOVA-STRUCTURED-EDIT",
                           bank_api=InProcessBankApi(db))
-    draft = await nova.manage_transfer_task(nova.ManageTransferTaskArguments(action="create"), context)
+    draft = await task_cards.manage_task_card(card_args(action="create"), context)
     task_id = draft["transfer_tasks"][0]["chat_task_id"]
     assert draft["transfer_tasks"][0]["form"]["recipient"] == ""
     assert draft["transfer_tasks"][0]["amount_fen"] is None
-    updated = await nova.manage_transfer_task(nova.ManageTransferTaskArguments(
+    updated = await task_cards.manage_task_card(card_args(
         action="update", chat_task_id=task_id, recipient="李四", amount_fen=10000),
         replace(context, original_message="给李四转100元", request_id=uuid4().hex,
                 session_version=draft["session_version"]))
     assert updated["transfer_tasks"][0]["recipient"] == "李四"
     assert updated["transfer_tasks"][0]["amount_fen"] == 10000
-    cancelled = await nova.manage_transfer_task(nova.ManageTransferTaskArguments(
+    cancelled = await task_cards.manage_task_card(card_args(
         action="cancel", chat_task_id=task_id),
         replace(context, original_message="取消这笔", request_id=uuid4().hex,
                 session_version=updated["session_version"]))
@@ -654,14 +753,14 @@ async def test_manage_transfer_task_empty_draft_update_and_cancel(db, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_manage_transfer_task_scheduled_and_form_switches_execution_mode(db):
+async def test_transfer_card_scheduled_and_user_switches_execution_mode(db):
     scheduled_at = datetime.now(timezone.utc) + timedelta(hours=2)
     context = ToolContext(
         "U1", db, PageContext(), original_message="两小时后给李四手机号13900000002转100元",
         request_id=uuid4().hex, session_id="NOVA-SCHEDULED-TRANSFER",
         bank_api=InProcessBankApi(db),
     )
-    result = await nova.manage_transfer_task(nova.ManageTransferTaskArguments(
+    result = await task_cards.manage_task_card(card_args(
         action="create", recipient="李四", recipient_phone_ref=1, amount_fen=10000,
         execution_mode="scheduled", scheduled_at=scheduled_at,
     ), context)
@@ -672,22 +771,14 @@ async def test_manage_transfer_task_scheduled_and_form_switches_execution_mode(d
     assert task["task"]["phase"] == "WAITING_CONFIRMATION"
     assert (await db.get(AccountORM, "A1")).balance == 5000
 
-    form = dict(user_id="U1", session_id=result["session_id"],
-                chat_task_id=task["chat_task_id"],
-                session_version=result["session_version"], request_id=uuid4().hex,
-                recipient="李四", amount_yuan="100", phone=None, card=None,
-                clear_phone=False, clear_card=False, payer_account_id="A1", note="")
-    instant = await change_task_form(db, context.bank_api, **form,
-                                     execution_mode="instant", scheduled_at=None)
+    instant = await user_change(db, result, task["chat_task_id"], {"set": {"execution_mode": "instant"}})
     instant_task = instant["transfer_tasks"][0]
     assert instant_task["form"]["execution_mode"] == "instant"
     assert instant_task["task"]["scheduled_at"] is None
 
-    form["session_version"] = instant["session_version"]
-    form["request_id"] = uuid4().hex
     new_time = scheduled_at + timedelta(hours=1)
-    scheduled = await change_task_form(db, context.bank_api, **form,
-                                       execution_mode="scheduled", scheduled_at=new_time)
+    scheduled = await user_change(db, instant, task["chat_task_id"], {"set": {
+        "execution_mode": "scheduled", "scheduled_at": new_time.isoformat()}})
     assert datetime.fromisoformat(scheduled["transfer_tasks"][0]["task"]["scheduled_at"]) == new_time
 
     db.add(NovaConversationORM(conversation_id=context.session_id, user_id="U1", title_ciphertext="test"))
@@ -700,20 +791,20 @@ async def test_manage_transfer_task_scheduled_and_form_switches_execution_mode(d
     assert (await db.get(AccountORM, "A1")).balance == 5000
     assert (await nova_runtime.inspect_active_tasks(context))["unfinished_execute_tasks"] == []
     assert await task_flow.active(context) is None
-    finish = await nova_runtime.llm_finish_tool(context, [{"name": "manage_transfer_task", "result": {}}])
+    finish = await nova_runtime.llm_finish_tool(context, [{"name": "manage_task_card", "result": {}}])
     assert finish["outcome"] == "completed"
     assert finish["target_execute_task_ids"] == []
     assert finish["execute_tasks"][0]["completed"] is True
 
 
 @pytest.mark.asyncio
-async def test_manage_transfer_task_scheduled_without_time_keeps_editable_draft(db):
+async def test_transfer_card_scheduled_without_time_keeps_editable_draft(db):
     context = ToolContext(
         "U1", db, PageContext(), original_message="给李四定时转100元",
         request_id=uuid4().hex, session_id="NOVA-SCHEDULED-DRAFT",
         bank_api=InProcessBankApi(db),
     )
-    result = await nova.manage_transfer_task(nova.ManageTransferTaskArguments(
+    result = await task_cards.manage_task_card(card_args(
         action="create", recipient="李四", amount_fen=10000,
         execution_mode="scheduled",
     ), context)
@@ -751,10 +842,10 @@ async def test_scheduled_transfer_can_open_beside_unfinished_calendar_card(db):
                           bank_api=InProcessBankApi(db))
     context = await task_flow.focus(context)
     result = await nova.execute_tool({"function": {
-        "name": "manage_transfer_task", "arguments": json.dumps({
+        "name": "manage_task_card", "arguments": json.dumps(to_card_arguments({
             "action": "create", "recipient": "王五", "execution_mode": "scheduled",
             "scheduled_at": scheduled.isoformat(),
-        })}}, context)
+        }))}}, context)
     assert not result.get("error"), result
     assert result["transfer_tasks"][0]["form"]["execution_mode"] == "scheduled"
     assert datetime.fromisoformat(result["transfer_tasks"][0]["form"]["scheduled_at"]) == scheduled.astimezone(timezone.utc)
@@ -780,7 +871,7 @@ async def test_historical_recipient_is_completed_from_ledger(db, monkeypatch):
         mode = "model"
 
         async def extract_tasks(self, *_args, **_kwargs):
-            raise AssertionError("manage_transfer_task must not launch extraction")
+            raise AssertionError("manage_task_card must not launch extraction")
 
     monkeypatch.setattr(nova, "get_nlu", lambda: NoExtraction())
     context = ToolContext(
@@ -789,7 +880,7 @@ async def test_historical_recipient_is_completed_from_ledger(db, monkeypatch):
         request_id=uuid4().hex, session_id="NOVA-HISTORY-REFERENCE",
         bank_api=InProcessBankApi(db),
     )
-    result = await nova.manage_transfer_task(nova.ManageTransferTaskArguments(
+    result = await task_cards.manage_task_card(card_args(
         action="create", recipient="李四", amount_fen=23456,
     ), context)
     task = result["transfer_tasks"][0]
@@ -806,12 +897,12 @@ async def test_saved_contact_autofill_respects_conflicting_phone(db):
                       card_known=False, bank="AI 模拟银行", transfer_count=0))
     await db.commit()
     bank = InProcessBankApi(db)
-    good = await nova.manage_transfer_task(nova.ManageTransferTaskArguments(
+    good = await task_cards.manage_task_card(card_args(
         action="create", recipient="房东", amount_fen=10000),
         ToolContext("U1", db, PageContext(), original_message="给房东转100元",
                     request_id=uuid4().hex, session_id="NOVA-CONTACT-AUTOFILL", bank_api=bank))
     assert good["transfer_tasks"][0]["task"]["operation"]["to_account"] == "A2"
-    conflicting = await nova.manage_transfer_task(nova.ManageTransferTaskArguments(
+    conflicting = await task_cards.manage_task_card(card_args(
         action="create", recipient="李四", recipient_phone="13900000003", amount_fen=10000),
         ToolContext("U1", db, PageContext(), original_message="给李四手机号13900000003转100元",
                     request_id=uuid4().hex, session_id="NOVA-CONTACT-CONFLICT", bank_api=bank))
@@ -829,7 +920,7 @@ async def test_model_plans_relative_transfer_before_bank_read_and_redacts_identi
             if kwargs["schema"] is nova_runtime.ToolPlan:
                 events.append("model_plan")
                 assert "13900000002" not in kwargs["messages"][1]["content"]
-                assert "manage_transfer_task" in kwargs["messages"][-1]["content"]
+                assert "manage_task_card" in kwargs["messages"][-1]["content"]
             return await super().generate_structured(**kwargs)
 
     class ObservedBank(InProcessBankApi):
@@ -918,7 +1009,7 @@ async def test_nova_launch_transfer_returns_empty_chat_card(db, monkeypatch, mod
             assert result["tool_calls"] == []
             assert result.get("transfer_tasks", []) == []
             return
-        assert any(t["name"] == "manage_transfer_task" for t in result["tool_calls"])
+        assert any(t["name"] == "manage_task_card" for t in result["tool_calls"])
         assert len(result["transfer_tasks"]) == 1
         task = result["transfer_tasks"][0]
         assert task["status"] == "COLLECTING"
@@ -940,7 +1031,7 @@ async def test_capability_read_does_not_end_a_requested_empty_transfer_card(db, 
             schema = kwargs['schema']
             if schema is nova_runtime.ToolSelection:
                 return SimpleNamespace(data=schema(tool_names=[
-                    'describe_bank_capabilities', 'manage_transfer_task']))
+                    'describe_bank_capabilities', 'manage_task_card']))
             if schema is nova_runtime.ToolPlan:
                 self.plans += 1
                 if self.plans == 1:
@@ -968,12 +1059,62 @@ async def test_capability_read_does_not_end_a_requested_empty_transfer_card(db, 
             'message': '我要进行转账', 'request_id': uuid4().hex})
     assert response.status_code == 200, response.text
     events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')]
-    assert [event['name'] for event in events if event['type'] == 'tool'] == ['manage_transfer_task']
+    assert [event['name'] for event in events if event['type'] == 'tool'] == ['manage_task_card']
     assert any(event['type'] == 'status' and event['text'] == '正在整理回复' for event in events)
     result = next(event for event in events if event['type'] == 'done')
     assert model.plans == 2
-    assert [item['name'] for item in result['tool_calls'] if item['name'] == 'manage_transfer_task'] == ['manage_transfer_task']
+    assert [item['name'] for item in result['tool_calls'] if item['name'] == 'manage_task_card'] == ['manage_task_card']
     assert len(result['transfer_tasks']) == 1
     assert result['transfer_tasks'][0]['status'] == 'COLLECTING'
     assert {'收款人姓名', '转账金额'} <= set(result['transfer_tasks'][0]['missing_fields'])
     assert await db.scalar(select(func.count()).select_from(TransferTaskORM)) == 0
+
+
+@pytest.mark.asyncio
+async def test_model_switches_payer_account_from_card_options(db):
+    """付款账户下拉框的选项就在卡片里：模型按用户“换另一张卡”的说法从同一份选项中选择。"""
+    db.add_all([
+        AccountORM(account_id="A4", user_id="U1", account_type="savings", card_number="6222000000004444",
+                   balance=100000, daily_transfer_used=0, daily_transfer_limit=50000, status="active"),
+        AccountORM(account_id="A5", user_id="U1", account_type="credit", card_number="6222000000005555",
+                   balance=200000, daily_transfer_used=0, daily_transfer_limit=50000, status="active"),
+    ])
+    await db.commit()
+    session_id = (await bank_conversations.create(db, "U1"))["session_id"]
+    context = ToolContext("U1", db, PageContext(), original_message="给李四手机号13900000002转100元",
+                          request_id=uuid4().hex, session_id=session_id, bank_api=InProcessBankApi(db))
+    created = await task_cards.manage_task_card(
+        card_args(action="create", recipient="李四", recipient_phone_ref=1, amount_fen=10000), context)
+    card = created["card"]
+    options = card["options"]["payer_accounts"]
+    assert {item["option_id"] for item in options} >= {"A1", "A4"}
+    assert all("尾号" in item["label"] and item["available_fen"] is not None for item in options)
+    current = next(item for item in options if item["selected"])
+    assert card["fields"]["payer_account_label"] == current["label"]
+    assert card["bank_plan"]["confirmation"]["amount_fen"] == 10000
+    assert "等待本人在卡片上确认" in card["bank_plan"]["awaiting_user"]
+    # 模型在下一轮看到的任务摘要就是这张卡，包括全部付款账户选项和银行确认信息。
+    context = await task_flow.focus(replace(context, original_message="换另一张卡付", request_id=uuid4().hex))
+    active = await nova_runtime.inspect_active_tasks(context)
+    description = active["unfinished_execute_tasks"][0]["description"]
+    assert description["options"]["payer_accounts"] == options
+    assert description["bank_plan"] == card["bank_plan"]
+    other = next(item for item in options if not item["selected"])
+    switched = await task_cards.manage_task_card(
+        card_args(action="update", chat_task_id=created["card_id"], payer_account_id=other["option_id"]), context)
+    assert switched["card"]["fields"]["payer_account_id"] == other["option_id"]
+    assert switched["card"]["fields"]["payer_account_label"] == other["label"]
+    assert switched["transfer_tasks"][0]["task"]["operation"]["from_account"] == other["option_id"]
+    assert "已更新付款账户" in switched["reply"]
+    # 信用卡与储蓄卡一样出现在选项中，用户和模型都能选它付款。
+    credit = next(item for item in options if item["option_id"] == "A5")
+    assert credit["account_type"] == "credit" and credit["label"].startswith("credit · 尾号")
+    by_credit = await task_cards.manage_task_card(
+        card_args(action="update", chat_task_id=created["card_id"], payer_account_id="A5"),
+        replace(context, request_id=uuid4().hex))
+    assert by_credit["transfer_tasks"][0]["task"]["operation"]["from_account"] == "A5"
+    # 不在卡片选项中的账户被拒绝，卡片不变。
+    invalid = await task_cards.manage_task_card(
+        card_args(action="update", chat_task_id=created["card_id"], payer_account_id="A2"),
+        replace(context, request_id=uuid4().hex))
+    assert invalid["error"] == "PAYER_ACCOUNT_INVALID"
