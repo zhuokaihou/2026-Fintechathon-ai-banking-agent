@@ -180,6 +180,7 @@ export async function getNovaConversation(sessionId: string): Promise<NovaConver
   return apiClient.get<NovaConversationDetail>(`/bank/nova/conversations/${sessionId}`).then(response => response.data);
 }
 export type NovaReply = {
+  voice_reply?: string | null;
   task_graphs?: NovaTaskGraph[];
   bill_result_cards?: NovaBillResult[];
   execution_queue?: NovaExecutionQueue | null;
@@ -293,7 +294,11 @@ export const sendNovaCollection = (sessionId: string, collectionId: string, card
 
 export type NovaTaskRequest = {
   request_id: string; session_id?: string; session_version?: number;
+  voice_output?: boolean;
 };
+
+export const getNovaVoiceReply = (sessionId: string, requestId: string) =>
+  apiClient.post<{voice_reply:string|null}>(`/nova/conversations/${sessionId}/replies/${requestId}/voice`).then(r=>r.data.voice_reply);
 
 
 
@@ -389,12 +394,12 @@ async function readNovaStream(body: ReadableStream<Uint8Array>, onEvent: (event:
  * 是否续接由后端按卡片实际状态判断；无需续接时返回 null，否则先回调 resume 事件再流式输出回答。
  */
 export async function continueNovaTaskSpace(sessionId: string, signal: AbortSignal, pageContext: NovaPageContext,
-  onEvent: (event: NovaStreamEvent) => void): Promise<NovaReply | null> {
+  onEvent: (event: NovaStreamEvent) => void, voiceOutput = false): Promise<NovaReply | null> {
   const token = localStorage.getItem('token');
   const response = await fetch(`/api/v1/nova/conversations/${sessionId}/task-space/continue`, {
     method: 'POST', signal,
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-    body: JSON.stringify({ page_context: pageContext }),
+    body: JSON.stringify({ page_context: pageContext, voice_output: voiceOutput }),
   });
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));

@@ -34,12 +34,12 @@ function pcmFromChunk(encoded:string):Uint8Array{
 }
 
 export function useNovaSpeech(scope:string){
-  const [active,setActive]=useState<number|null>(null);
-  const [error,setError]=useState<{index:number;message:string}|null>(null);
+  const [active,setActive]=useState<string|null>(null);
+  const [error,setError]=useState<{id:string;message:string}|null>(null);
   const controller=useRef<AbortController|null>(null);
   const audioContext=useRef<AudioContext|null>(null);
   const sources=useRef<Set<AudioBufferSourceNode>>(new Set());
-  const activeRef=useRef<number|null>(null);
+  const activeRef=useRef<string|null>(null);
 
   const stop=useCallback(()=>{
     controller.current?.abort();controller.current=null;
@@ -50,16 +50,24 @@ export function useNovaSpeech(scope:string){
   },[]);
   useEffect(()=>()=>stop(),[scope,stop]);
 
-  const toggle=async(index:number,markdown:string)=>{
-    if(activeRef.current===index){stop();return;}
-    stop();setError(null);
+  const prepare=()=>{
+    if(typeof AudioContext==='undefined')return;
+    try{
+      if(!audioContext.current||audioContext.current.state==='closed')audioContext.current=new AudioContext();
+      void audioContext.current.resume().catch(()=>{});
+    }catch{}
+  };
+
+  const play=async(id:string,markdown:string)=>{
+    if(activeRef.current!==null)stop();
+    setError(null);
     const segments=speechSegments(markdown);
     if(!segments.length)return;
     const pending=new AbortController();controller.current=pending;
-    activeRef.current=index;setActive(index);
+    activeRef.current=id;setActive(id);
     try{
       if(typeof AudioContext==='undefined')throw new Error('当前浏览器不支持实时朗读。');
-      const context=new AudioContext();audioContext.current=context;
+      const context=audioContext.current??new AudioContext();audioContext.current=context;
       await context.resume();
       for(const segment of segments){
         let nextStart=context.currentTime+0.05;
@@ -97,11 +105,12 @@ export function useNovaSpeech(scope:string){
     }catch(failure){
       if(!pending.signal.aborted){
         const message=failure instanceof Error&&failure.message.startsWith('朗读')?failure.message:'朗读失败，请稍后重试。';
-        setError({index,message});
+        setError({id,message});
       }
     }finally{
       if(controller.current===pending)stop();
     }
   };
-  return {active,error,toggle,stop};
+  const toggle=(id:string,markdown:string)=>activeRef.current===id?stop():play(id,markdown);
+  return {active,error,play,toggle,prepare,stop};
 }

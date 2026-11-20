@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..schemas.nova import PageContext
 from ..services.ai.nova_tools import ToolContext
 from ..services.ai import nova
+from ..services.ai import voice_reply
 from ..services.ai import history_scope
 from ..services.ai import debug_trace
 from ..services.ai.llm import LLMError
@@ -54,6 +55,7 @@ class ChatRequest(BaseModel):
     session_id: str | None = Field(default=None, min_length=8, max_length=64)
     session_version: int = Field(default=0, ge=0)
     debug: bool = False
+    voice_output: bool = False
 
     @field_validator("message")
     @classmethod
@@ -134,6 +136,8 @@ async def _finish(request: ChatRequest, user_id: str, db: AsyncSession, reply: d
     reply = await _attach_state(user_id, db, request.session_id, request.request_id, request.page_context, reply)
     await bank_conversations.append_turn(db, user_id, request.session_id,
                                          request.request_id, request.message, reply["reply"])
+    if request.voice_output:
+        reply = {**reply, 'voice_reply': await voice_reply.compose(request.message, reply, request.request_id)}
     return {**reply, "session_id": request.session_id}
 
 
@@ -154,6 +158,27 @@ async def _attach_state(user_id: str, db: AsyncSession, session_id: str, request
     from ..services.bank import nova_bill_results
     return {**reply, "bill_result_cards": await nova_bill_results.save(
         db, user_id, session_id, request_id, reply)}
+
+
+@router.post('/conversations/{session_id}/replies/{request_id}/voice')
+async def spoken_conversation_reply(session_id: str, request_id: str,
+                                    current_user: dict = Depends(get_current_user),
+                                    db: AsyncSession = Depends(get_db)) -> dict:
+    """Generate speech for a stored reply, including replies made before voice mode was enabled."""
+    user_id = current_user['user_id']
+    try:
+        conversation = await bank_conversations.get(db, user_id, session_id)
+    except bank_conversations.ConversationError as error:
+        raise _transfer_error(error) from error
+    message = next((item for item in conversation['messages']
+                    if item['role'] == 'assistant' and item['request_id'] == request_id), None)
+    if message is None:
+        raise HTTPException(status_code=404, detail={'code': 'REPLY_NOT_FOUND', 'message': '回复不存在'})
+    prior = next((item['content'] for item in conversation['messages']
+                  if item['role'] == 'user' and item['request_id'] == request_id), '继续已完成的任务卡')
+    state = await get_session(db, user_id, session_id) if await db.get(NovaSessionORM, session_id) else {}
+    speech = await voice_reply.compose(prior, {'reply': message['content'], **state}, request_id)
+    return {'voice_reply': speech}
 
 
 def _transfer_error(error: Exception) -> HTTPException:
@@ -451,6 +476,7 @@ class TaskSpaceContinue(BaseModel):
     model_config = ConfigDict(extra="forbid")
     page_context: PageContext = Field(default_factory=PageContext)
     debug: bool = False
+    voice_output: bool = False
 
 
 @router.post('/conversations/{session_id}/task-space/continue')
@@ -487,6 +513,8 @@ async def continue_task_space(session_id: str, request: TaskSpaceContinue,
                 result = await task_graph_resume.execute(continuation, on_event=queue.put)
                 result = await _attach_state(user_id, db, session_id, request_id, request.page_context, result)
                 await bank_conversations.append_reply(db, user_id, session_id, request_id, result['reply'])
+                if request.voice_output:
+                    result = {**result, 'voice_reply': await voice_reply.compose('继续已完成的任务卡', result, request_id)}
                 result = {**result, 'session_id': session_id, 'request_id': request_id}
                 debug_trace.record('final_response', result)
             await queue.put({"type": "done", **jsonable_encoder(result)})

@@ -3,7 +3,7 @@ import {requestFeedback} from '../utils/requestFeedback';
 import {NovaTaskSlot,useNovaPresentation,type TaskMeta} from './NovaTaskPresentation';
 import {apiClient} from '../services/api';
 import './Wealth/novaWealth.css';
-import NovaVoiceInput from './NovaVoiceInput';
+import NovaVoiceInput, {type NovaVoicePhase} from './NovaVoiceInput';
 import {useNovaSpeech} from './useNovaSpeech';
 import { NovaMascotTarget as NovaMascot, type NovaMascotState } from './NovaMascot';
 import {appendVoiceText} from '../utils/voiceInput';
@@ -25,7 +25,7 @@ import {getNovaBillResults,getNovaTaskGraphs,type NovaBillResult,type BillResult
 import NovaTaskGraph from './NovaTaskGraph';
 import { getNovaBillActions, type NovaBillAction, type NovaPromptRequest } from '../services/nova';
 import { formatYuanText } from '../utils/money';
-import { streamNova, continueNovaTaskSpace, getNovaTaskSession, listNovaConversations, createNovaConversation, getNovaConversation, NovaConversation, NovaMessage, NovaReply, NovaPageContext, NovaStreamEvent, NovaTransferTask, NovaTaskRequest, NovaTaskSession, NovaCollectionCard as CollectionCard, NovaChatCardTask, NovaChatSubscriptionTask, NovaChatCalendarTask, NovaChatShopTask, NovaChatScheduledTask, NovaPaymentRequestTask } from '../services/nova';
+import { streamNova, continueNovaTaskSpace, getNovaVoiceReply, getNovaTaskSession, listNovaConversations, createNovaConversation, getNovaConversation, NovaConversation, NovaMessage, NovaReply, NovaPageContext, NovaStreamEvent, NovaTransferTask, NovaTaskRequest, NovaTaskSession, NovaCollectionCard as CollectionCard, NovaChatCardTask, NovaChatSubscriptionTask, NovaChatCalendarTask, NovaChatShopTask, NovaChatScheduledTask, NovaPaymentRequestTask } from '../services/nova';
 import {useNovaBillState,useNovaTaskState,useNovaWealthState,useNovaQueueState,useNovaPresentationState,
   businessRequestContext,prepareNovaBusinessTurn,
   type NovaCompletedTurn,type NovaFailedTurn} from './useNovaBusinessStates';
@@ -222,7 +222,14 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
   const [voiceBusy,setVoiceBusy]=useState(false);
   const [conversations, setConversations] = useState<NovaConversation[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
-  const speech=useNovaSpeech(`${userId}:${activeConversationId??''}:${open}`);
+  const speech=useNovaSpeech(`${userId}:${open}`);
+  const [voiceReplyError,setVoiceReplyError]=useState<{id:string;message:string}|null>(null);
+  const [voiceMode,setVoiceMode]=useState(false);
+  const [voicePhase,setVoicePhase]=useState<NovaVoicePhase>('idle');
+  const [voiceCancelSignal,setVoiceCancelSignal]=useState(0);
+  const voiceModeRef=useRef(voiceMode);voiceModeRef.current=voiceMode;
+  const openRef=useRef(open);openRef.current=open;
+  useEffect(()=>{setVoiceMode(false);setVoicePhase('idle');},[userId]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [showHelp, setShowHelp] = useState(false);
@@ -388,7 +395,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
   useEffect(()=>{setTaskMeta({});setPlacements({});},[activeConversationId]);
   useEffect(()=>{if(activeConversationId)void refreshPresentation(activeConversationId);},[activeConversationId,taskSession,wealthCards,billActions]);
   useEffect(()=>{
-    const released=(event:Event)=>{const detail=(event as CustomEvent<{session:string;key:string;message:string}>).detail;if(detail.session!==activeConversationId)return;setExecutionQueue(null);setMessages(items=>[...items,{role:'assistant',content:detail.message,request_id:'release-'+crypto.randomUUID()}]);void refreshPresentation(detail.session);
+    const released=(event:Event)=>{const detail=(event as CustomEvent<{session:string;key:string;message:string}>).detail;if(detail.session!==activeConversationId)return;const replyId='release-'+crypto.randomUUID();setExecutionQueue(null);setMessages(items=>[...items,{role:'assistant',content:detail.message,request_id:replyId}]);void refreshPresentation(detail.session);
       // 接管会推进会话版本；同步最新版本，否则下一条消息会因版本过期被拒。
       void getNovaTaskSession(detail.session).then(fresh=>{if(fresh.session_id===detail.session)setTaskSession(current=>current?.session_id===detail.session?fresh:current);}).catch(()=>{});};
     const updated=()=>{if(activeConversationId)void refreshPresentation(activeConversationId);};
@@ -412,6 +419,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
 
   async function selectConversation(sessionId: string) {
     if (busy || loadingConversation || sessionId === activeConversationId) return;
+    speech.stop();setVoicePhase('idle');
     setLoadingConversation(true); setError(''); setShowHelp(false);
     try {
       const [conversation, session] = await Promise.all([getNovaConversation(sessionId), getNovaTaskSession(sessionId)]);
@@ -427,6 +435,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
 
   async function newConversation() {
     if (busy || loadingConversation) return;
+    speech.stop();setVoicePhase('idle');
     setLoadingConversation(true); setError(''); setShowHelp(false);
     try {
       const created = await createNovaConversation();
@@ -469,6 +478,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
     const session = graphSession.current;
     if (!session) return;
     if (request.current || queueLock.current) { resumePending.current = true; return; }
+    speech.stop();
     resumePending.current = false;
     const controller = new AbortController();
     request.current = controller;
@@ -481,11 +491,12 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
       } else onEvent(event);
     };
     try {
-      const reply = await continueNovaTaskSpace(session, controller.signal, pageContext, onResumeEvent);
+      const reply = await continueNovaTaskSpace(session, controller.signal, pageContext, onResumeEvent, voiceModeRef.current);
       if (!reply || controller.signal.aborted || graphSession.current !== session || !requestId) return;
       const finished = requestId;
       updateDraft(() => ({ role: 'assistant', content: reply.reply, request_id: finished, details: reply }));
       setBusinessTurn({ reply, sessionId: session, requestId: finished });
+      if(voiceModeRef.current&&openRef.current&&reply.voice_reply)void speech.play(finished,reply.voice_reply);
       void listNovaConversations().then(setConversations).catch(() => {});
     } catch (failure: unknown) {
       if (!controller.signal.aborted && graphSession.current === session) {
@@ -506,6 +517,8 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
   async function send(text: string) {
     const content = text.trim();
     if (!content || busy || queueLock.current || loadingConversation || request.current) return;
+    speech.stop();
+    if(voiceModeRef.current)speech.prepare();
     //外部提示词：
     const source = outboundPrompt.current?.text === text ? outboundPrompt.current : null;
     outboundPrompt.current = null;
@@ -514,6 +527,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
     request.current = controller;
     const newRequest: NovaTaskRequest = {
       request_id: source?.id??crypto.randomUUID(), session_id: activeConversationId || undefined,
+      voice_output: voiceModeRef.current,
       ...businessContext,
     };
     //如果上一轮失败了，taskRequest用上一轮的
@@ -543,6 +557,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
         updateDraft(() => ({ role: 'assistant', content: reply.reply, request_id: taskRequest.request_id, details: reply }));
         const sessionId = taskRequest.session_id;
         if (sessionId) setBusinessTurn({reply,sessionId,requestId:taskRequest.request_id});
+        if(voiceModeRef.current&&openRef.current&&reply.voice_reply)void speech.play(taskRequest.request_id,reply.voice_reply);
         void listNovaConversations().then(setConversations).catch(() => {});
       }
     } catch (failure: unknown) {
@@ -560,9 +575,26 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
       if (!controller.signal.aborted) { setBusy(false); request.current = null; }
     }
   }
+  async function toggleSpokenReply(entry: Entry, index: number) {
+    const id=entry.request_id??`message-${index}`;
+    if(speech.active===id){speech.stop();return;}
+    setVoiceReplyError(null);
+    speech.prepare();
+    try {
+      const session=activeConversationId;
+      const spoken=entry.details?.voice_reply || (session&&entry.request_id
+        ? await getNovaVoiceReply(session,entry.request_id) : null);
+      if(session!==activeConversationId)return;
+      if(!spoken){setVoiceReplyError({id,message:'暂时无法生成这条回复的语音稿，请稍后重试。'});return;}
+      await speech.play(id,spoken);
+    } catch {
+      setVoiceReplyError({id,message:'语音稿生成失败，请稍后重试。'});
+    }
+  }
 
   async function removeConversation(){
     if(!deleteTarget||busy||loadingConversation)return;
+    if(activeConversationId===deleteTarget.session_id){speech.stop();setVoicePhase('idle');}
     setLoadingConversation(true);setError('');
     try{
       await deleteNovaConversation(deleteTarget.session_id);
@@ -579,6 +611,9 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
   // 吉祥物跟随界面：还没有消息、显示“今天想办理什么？”时在正中间，有消息后移到右侧。
   const isNewConversation = messages.length === 0;
   const mascotState: NovaMascotState = busy ? 'thinking' : (composerFocused || input.trim() ? 'typing' : 'waiting');
+  const voiceStage=voicePhase==='permission'?'正在打开麦克风…':voicePhase==='recording'?'录音中，点击麦克风结束':
+    voicePhase==='processing'?'正在识别语音…':busy?'NOVA 正在处理…':speech.active!==null?'正在朗读，点击停止或开始新一轮录音':
+    input.trim()?'请核对识别文字，确认后点击发送':'点击麦克风开始说话';
   useEffect(() => {
     if (!promptRequest || promptRequest.userId !== userId || handledPrompt.current === promptRequest.id
         || !open || busy || loadingConversation || queueBusy || queueLock.current || request.current) return;
@@ -601,7 +636,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
       </nav>;
   return <aside id="nova-panel" className="agent-panel" aria-label="NOVA 对话">
       <NovaMascot state={mascotState} started={!isNewConversation} />
-      <div className="agent-head"><div><div className="nova-title-row"><strong>NOVA</strong>{!headerControls&&handoffButton}{!headerControls&&historyButton}</div><small>你的银行智能体</small></div><button className="icon-button" aria-label="收起 NOVA" onClick={onClose}>×</button></div>
+      <div className="agent-head"><div><div className="nova-title-row"><strong>NOVA</strong>{!headerControls&&handoffButton}{!headerControls&&historyButton}</div><small>你的银行智能体</small></div><button className="icon-button" aria-label="收起 NOVA" onClick={()=>{speech.stop();onClose();}}>×</button></div>
       {!headerControls&&historyMenu}
       {headerControls&&createPortal(<>{handoffButton}{historyButton}{historyMenu}</>,headerControls)}
       <div className="agent-body" ref={body} onScroll={updatePinnedTasks}>
@@ -649,10 +684,11 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
               ? <details className="nova-result-evidence"><summary>查看完整分析与依据</summary><NovaMarkdown content={entry.content}/></details>
               : <NovaMarkdown content={entry.content} disabled={busy||loadingConversation||!!entry.streaming} onStartPlanning={()=>{void send('我确认进入理财规划，请开始新的理财规划任务');}} onConversation={id=>{if(id===activeConversationId)body.current?.scrollTo({top:0,behavior:'smooth'});else void selectConversation(id);}} />) : null) : <p>{entry.content}</p>}
             {entry.role==='assistant'&&entry.content&&!entry.streaming&&<div className="nova-speech-controls">
-              <button type="button" onClick={()=>void speech.toggle(index,entry.content)} aria-label={speech.active===index?'停止朗读 NOVA 回复':'朗读 NOVA 回复'} aria-pressed={speech.active===index}>
-                {speech.active===index?'■ 停止朗读':'▶ 朗读回复'}
+              <button type="button" onClick={()=>void toggleSpokenReply(entry,index)} aria-label={speech.active===(entry.request_id??`message-${index}`)?'停止朗读 NOVA 回复':'朗读 NOVA 回复'} aria-pressed={speech.active===(entry.request_id??`message-${index}`)}>
+                {speech.active===(entry.request_id??`message-${index}`)?'■ 停止朗读':'▶ 朗读回复'}
               </button>
-              {speech.error?.index===index&&<small role="alert">{speech.error.message}</small>}
+              {speech.error?.id===(entry.request_id??`message-${index}`)&&<small role="alert">{speech.error.message}</small>}
+              {voiceReplyError?.id===(entry.request_id??`message-${index}`)&&<small role="alert">{voiceReplyError.message}</small>}
             </div>}
             {entry.streaming && <p className="hint" role="status">{entry.status ? `${entry.status}…` : entry.content ? '▍' : '正在理解你的需求…'}</p>}
             {entry.details && <small>{entry.details.mode === 'offline' ? '离线规则' : '模型回答'}{visibleToolCalls(entry.details).length > 0 && ` · 处理记录 ${visibleToolCalls(entry.details).length} 项`}</small>}
@@ -737,8 +773,15 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
       {!showHelp&&messages.length===0&&pageContext.page==='home'&&<div className="nova-home-suggestions" aria-label="开始对话">
         {HOME_PROMPTS.map(prompt=><button type="button" key={prompt.text} disabled={busy||loadingConversation} title="填入输入框，编辑后发送" onClick={()=>{setInput(prompt.text);composerInput.current?.focus();}}>{prompt.label}<span aria-hidden="true">↗</span></button>)}
       </div>}
+      <div className="nova-voice-mode-bar">
+        <button type="button" aria-pressed={voiceMode} onClick={()=>{
+          const next=!voiceMode;voiceModeRef.current=next;setVoiceMode(next);
+          if(next)speech.prepare();else{speech.stop();setVoiceCancelSignal(value=>value+1);setVoicePhase('idle');}
+        }}>{voiceMode?'关闭语音模式':'开启语音模式'}</button>
+        {voiceMode&&<span role="status">{voiceStage}</span>}
+      </div>
       <div className="nova-composer-row">
-      <form className="agent-compose" onSubmit={event=>{if(voiceBusy)event.preventDefault();else submit(event);}}><input ref={composerInput} onFocus={() => setComposerFocused(true)} onBlur={() => setComposerFocused(false)} aria-label="向 NOVA 提问" maxLength={2000} value={input} disabled={busy || loadingConversation} onChange={event => setInput(event.target.value)} placeholder="输入你的问题和需求"/><NovaVoiceInput key={`${userId}:${activeConversationId??'new'}`} disabled={busy||loadingConversation} onBusy={setVoiceBusy} onText={text=>{const next=appendVoiceText(input,text);if(next===null)return false;setInput(next);composerInput.current?.focus();return true;}}/><button type="submit" aria-label="发送" disabled={busy || loadingConversation || voiceBusy || !input.trim()}>↑</button></form>
+      <form className="agent-compose" onSubmit={event=>{if(voiceBusy)event.preventDefault();else submit(event);}}><input ref={composerInput} onFocus={() => setComposerFocused(true)} onBlur={() => setComposerFocused(false)} aria-label="向 NOVA 提问" maxLength={2000} value={input} disabled={busy || loadingConversation} onChange={event => setInput(event.target.value)} placeholder="输入你的问题和需求"/><NovaVoiceInput key={`${userId}:${activeConversationId??'new'}`} disabled={busy||loadingConversation} cancelSignal={voiceCancelSignal} onStart={speech.stop} onPhaseChange={setVoicePhase} onBusy={setVoiceBusy} onText={text=>{const next=appendVoiceText(input,text);if(next===null)return false;setInput(next);composerInput.current?.focus();return true;}}/><button type="submit" aria-label="发送" disabled={busy || loadingConversation || voiceBusy || !input.trim()}>↑</button></form>
       <button type="button" className="nova-help-toggle nova-composer-side-help" aria-expanded={showHelp} aria-controls="nova-help" onClick={()=>{setShowHelp(value=>!value);setShowHistory(false);}}>{showHelp?'收起示例':'更多示例'} <span aria-hidden="true">{showHelp?'−':'+'}</span></button>
       </div>
       </div>

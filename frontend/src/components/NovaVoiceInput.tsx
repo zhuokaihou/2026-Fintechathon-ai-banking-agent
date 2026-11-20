@@ -3,22 +3,23 @@ import {getVoiceStatus,transcribeVoice,type VoiceStatus} from '../services/voice
 import {recordingMime,VOICE_MAX_BYTES,VOICE_MAX_SECONDS} from '../utils/voiceInput';
 import './novaVoice.css';
 
-type Phase='idle'|'permission'|'recording'|'processing';
+export type NovaVoicePhase='idle'|'permission'|'recording'|'processing';
+type Phase=NovaVoicePhase;
 
 /** Optional input accessory: never sends a message, confirms a card or calls MFA. */
-export default function NovaVoiceInput({disabled,onText,onBusy}:{disabled:boolean;onText:(text:string)=>boolean;onBusy:(busy:boolean)=>void}){
+export default function NovaVoiceInput({disabled,cancelSignal,onText,onBusy,onPhaseChange,onStart}:{disabled:boolean;cancelSignal?:number;onText:(text:string)=>boolean;onBusy:(busy:boolean)=>void;onPhaseChange?:(phase:Phase)=>void;onStart?:()=>void}){
   const [phase,setPhase]=useState<Phase>('idle');
   const [status,setStatus]=useState<VoiceStatus|null>(null);
   const [checking,setChecking]=useState(true),[notice,setNotice]=useState(''),[seconds,setSeconds]=useState(0);
   const live=useRef(true),generation=useRef(0),stream=useRef<MediaStream|null>(null),recorder=useRef<MediaRecorder|null>(null);
   const request=useRef<AbortController|null>(null),timer=useRef<ReturnType<typeof setInterval>|null>(null);
-  const callbacks=useRef({onText,onBusy});callbacks.current={onText,onBusy};
+  const callbacks=useRef({onText,onBusy,onPhaseChange,onStart});callbacks.current={onText,onBusy,onPhaseChange,onStart};
   const supported=typeof window!=='undefined'&&window.isSecureContext&&!!navigator.mediaDevices?.getUserMedia&&typeof MediaRecorder!=='undefined';
   const release=()=>{
     if(timer.current){clearInterval(timer.current);timer.current=null;}
     stream.current?.getTracks().forEach(track=>track.stop());stream.current=null;
   };
-  const changePhase=(next:Phase)=>{setPhase(next);callbacks.current.onBusy(next!=='idle');};
+  const changePhase=(next:Phase)=>{setPhase(next);callbacks.current.onBusy(next!=='idle');callbacks.current.onPhaseChange?.(next);};
   const cancel=()=>{
     generation.current++;request.current?.abort();request.current=null;
     if(recorder.current?.state==='recording')recorder.current.stop();
@@ -37,9 +38,11 @@ export default function NovaVoiceInput({disabled,onText,onBusy}:{disabled:boolea
     return()=>{live.current=false;generation.current++;request.current?.abort();if(recorder.current?.state==='recording')recorder.current.stop();release();callbacks.current.onBusy(false);};
   },[]);
   useEffect(()=>{if(disabled&&phase!=='idle')cancel();},[disabled]);
+  useEffect(()=>{if(phase!=='idle')cancel();},[cancelSignal]);
 
   const start=async()=>{
     if(disabled||phase!=='idle'||!status?.ready)return;
+    callbacks.current.onStart?.();
     const id=++generation.current;setNotice('');setSeconds(0);changePhase('permission');
     try{
       const microphone=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}});
