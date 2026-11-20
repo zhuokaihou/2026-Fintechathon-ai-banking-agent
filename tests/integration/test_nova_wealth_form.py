@@ -126,12 +126,16 @@ async def test_planning_form_generates_baseline_and_plan_on_the_server(store, mo
         assert result['card']['fields']['cash_yuan'] == '2000.00'
         assert [c['label'] for c in result['card']['options']['candidates']] == ['测试债基']
         result = await change(db, result['card']['version'], {'products': [{'candidate_index': 1}]}, 'wealth_planning', 'NW-plan')
-        result = await change(db, result['card']['version'], {'advance': 'next_step'}, 'wealth_planning', 'NW-plan')
+        from backend.app.routers.nova import WealthViewContext, wealth_card_view
+        steps = WealthViewContext(version=result['card']['version'], completed_stages=['match', 'selected'], selection_reviewed=True)
+        await wealth_card_view('NOVA-test-session', 'NW-plan', steps, {'user_id': 'U1'}, db)
+        result = await change(db, result['card']['version'], {'budget_field': 'reserve', 'budget_fen': 0, 'advance': 'next_step'}, 'wealth_planning', 'NW-plan')
         assert calls[-1] == ('plan_portfolio', {'selected': [{'product_id': 'F01A', 'product_version': 1, 'share_class': 'A'}],
-                                                'cash_reserve_fen': 200000, 'available_cash_fen': 1_000_000})
+                                                'cash_reserve_fen': 0, 'available_cash_fen': 1_000_000})
         stored = next(item for item in result['wealth_cards'] if item['task_id'] == 'NW-plan')
         assert stored['form']['portfolio']['portfolio_id'] == 'P2'
         assert 'budget' in stored['view_context']['completed_stages']
+        assert stored['view_context']['selection_reviewed'] is True
         # 规划资金改了：原配置方案作废，规划资金之后的步骤重新进行。
         result = await change(db, result['card']['version'], {'budget_fen': 300000}, 'wealth_planning', 'NW-plan')
         stored = next(item for item in result['wealth_cards'] if item['task_id'] == 'NW-plan')

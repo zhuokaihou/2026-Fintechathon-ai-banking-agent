@@ -4,7 +4,7 @@ import {createPortal} from 'react-dom';
 import {apiClient} from '../services/api';
 import {flushNovaWealthView} from '../services/nova';
 import {selectHandoffCandidate} from './novaHandoffCandidate';
-import {offerManualPrefill,clearManualPrefill} from '../services/manualPrefill';
+import {clearManualPrefill} from '../services/manualPrefill';
 import {agentDrafts,manualDrafts} from '../services/wealthManualDraft';
 import './novaTaskPresentation.css';
 
@@ -43,7 +43,9 @@ function LiveTask({item,onToggle,onComplete,onCancel,onFocus,onRecover,onResume,
  let node=item.node;
  if(isValidElement(node)){
   const props=(node as ReactElement<Record<string,unknown>>).props;
-  node=cloneElement(node as ReactElement<Record<string,unknown>>,{disabled:!!props.disabled||!!item.uncertain||item.meta.ready===false||!!item.meta.blocked,onUpdated:(updated:unknown)=>{(props.onUpdated as ((value:unknown)=>void)|undefined)?.(updated);window.dispatchEvent(new CustomEvent('nova-task-updated',{detail:{key:item.meta.key}}));}});
+  node=cloneElement(node as ReactElement<Record<string,unknown>>,{disabled:!!props.disabled||!!item.uncertain||item.meta.ready===false||!!item.meta.blocked,
+    ...(item.meta.destination==='wealth'?{collapsed}:{}),
+    onUpdated:(updated:unknown)=>{(props.onUpdated as ((value:unknown)=>void)|undefined)?.(updated);window.dispatchEvent(new CustomEvent('nova-task-updated',{detail:{key:item.meta.key}}));}});
  }
  // 人工接管后任务卡只留摘要；内容已带入对应页面的原表单，由本人在页面继续。
  const handedOff=item.handedOff||item.meta.released?.mode==='manual';
@@ -80,7 +82,7 @@ export function NovaPresentationProvider({children}:{children:ReactNode}){
  },[workbench,capture]);
  useLayoutEffect(()=>{
   const body=workbench?.closest<HTMLElement>('.agent-body');if(!body)return;
-  const update=()=>workbench?.style.setProperty('--nova-body-height',`${body.clientHeight-48}px`);
+  const update=()=>workbench?.style.setProperty('--nova-body-height',`${body.clientHeight}px`);
   const observer=new ResizeObserver(update);observer.observe(body);update();return()=>observer.disconnect();
  },[workbench]);
  const [records,setRecords]=useState<Map<string,RecordItem>>(new Map()),[dialog,setDialog]=useState<Dialog|null>(null),[notice,setNotice]=useState(''),[focusVersion,setFocusVersion]=useState(0);
@@ -103,9 +105,9 @@ export function NovaPresentationProvider({children}:{children:ReactNode}){
  // 打开对应页面，并把任务卡已填写的内容交给页面原表单。
  const openManual=(item:RecordItem,draft:Record<string,unknown>,handoff:Record<string,unknown>={})=>{
    if(item.meta.key.startsWith('wealth:')){const store=agentDrafts.get(item.meta.key.slice(7));if(store)manualDrafts.adopt(store);}
-   window.dispatchEvent(new CustomEvent('nova-manual-navigate',{detail:{destination:item.meta.destination,service:item.meta.service}}));
    const props=isValidElement(item.node)?(item.node.props as Record<string,unknown>):{};
-   offerManualPrefill({key:item.meta.key,draft:{...draft},handoff,sessionId:item.meta.session,task:((props.task??props.card)as Record<string,unknown>|undefined)??{}});
+   const prefill={key:item.meta.key,draft:{...draft},handoff,sessionId:item.meta.session,task:((props.task??props.card)as Record<string,unknown>|undefined)??{}};
+   window.dispatchEvent(new CustomEvent('nova-manual-navigate',{detail:{destination:item.meta.destination,service:item.meta.service,prefill}}));
  };
  const finishRelease=(item:RecordItem,mode:'manual'|'cancel',message:string,handoff:Record<string,unknown>={})=>{
    setRecords(old=>{const next=new Map(old);next.set(item.meta.key,{...item,uncertain:false,ended:true,handedOff:mode==='manual',handoff,receipt:message});return next;});

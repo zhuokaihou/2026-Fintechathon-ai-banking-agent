@@ -16,11 +16,11 @@ import StructuredActionPanel from './StructuredActionPanel';
 import './styles.css';
 import './wealthPage.css';
 import {competitionEnvironment,type WealthContexts} from '../../utils/wealthEnvironment';
-interface Props {assetSummary?:ReturnType<typeof useAssetSummary>;accounts:Account[];revision:number;onActivity:()=>void;userId:string;developmentManual?:boolean;agentCommand?:NovaWealthCommand;agentContext?:string;agentTaskId?:string;agentRequestId?:string;agentSelection?:NovaWealthView['selected_products'];onSwitchWorkflow?:(target:'planning'|'recommend')=>void;agentCard?:import('../../services/nova').NovaWealthCard;onCardChange?:(changes:Record<string,unknown>)=>Promise<void>;agentReassess?:boolean;agentRiskAnswers?:Record<string,number>;onView?:(view:Partial<NovaWealthView>)=>void;onPrepared?:(id:string)=>Promise<void>}
+interface Props {assetSummary?:ReturnType<typeof useAssetSummary>;accounts:Account[];revision:number;onActivity:()=>void;userId:string;developmentManual?:boolean;agentVisible?:boolean;agentCommand?:NovaWealthCommand;agentContext?:string;agentTaskId?:string;agentRequestId?:string;agentSelection?:NovaWealthView['selected_products'];onSwitchWorkflow?:(target:'planning'|'recommend')=>void;agentCard?:import('../../services/nova').NovaWealthCard;onCardChange?:(changes:Record<string,unknown>)=>Promise<string|undefined>;agentReassess?:boolean;agentRiskAnswers?:Record<string,number>;onView?:(view:Partial<NovaWealthView>)=>void;onPrepared?:(id:string)=>Promise<void>}
 type Contexts=WealthContexts;
 const explain=(e:unknown)=>(e as {response?:{data?:{detail?:{message?:string}}}})?.response?.data?.detail?.message||(e instanceof Error?e.message:'读取未完成，请刷新后重试。');
 /** Formal manual wealth entry. No research tool shell or separate chat workspace. */
-export default function Wealth({assetSummary,revision,onActivity,userId,agentCommand,agentContext,agentTaskId,agentRequestId,agentSelection,onSwitchWorkflow,agentCard,onCardChange,agentReassess,agentRiskAnswers,onView,onPrepared}:Props){
+export default function Wealth({assetSummary,revision,onActivity,userId,agentVisible,agentCommand,agentContext,agentTaskId,agentRequestId,agentSelection,onSwitchWorkflow,agentCard,onCardChange,agentReassess,agentRiskAnswers,onView,onPrepared}:Props){
  const [assessment,setAssessment]=useState<w.Assessment|null>(null),[questionnaire,setQuestionnaire]=useState<w.Questionnaire|null>(null);
  const [contexts,setContexts]=useState<Contexts|null>(null),[answers,setAnswers]=useState<Record<string,number>>(agentRiskAnswers??{});
  useEffect(()=>{if(agentRiskAnswers)setAnswers(agentRiskAnswers);},[agentRequestId,agentRiskAnswers]);
@@ -176,6 +176,6 @@ export default function Wealth({assetSummary,revision,onActivity,userId,agentCom
    <RecoveredPlan key={recoveredPlan} id={recoveredPlan} onPrepared={async id => { setRecoveredPlan(id); }} onActivity={changed} />
    <button type="button" className="secondary" onClick={() => { setRecoveredPlan(undefined); setManualHandoff(undefined); }}>返回理财工作台</button>
   </section>}
-  {!recoveredPlan&&contexts&&(!agentCommand||assessmentReady)&&<StructuredActionPanel continuedTask={continuedTask} workspaceActions={!agentCommand?riskRules:undefined} manualHandoff={manualHandoff} agentCommand={agentCommand} agentContext={agentContext} agentTaskId={agentTaskId} agentRequestId={agentRequestId} agentSelection={agentSelection} onSwitchWorkflow={onSwitchWorkflow} agentCard={agentCard} onCardChange={onCardChange} onView={onView} onPrepared={onPrepared} key={`${userId}:${contexts.selected}`} userId={userId} revision={revision+localRevision} onActivity={changed}/>}
+  {!recoveredPlan&&contexts&&(!agentCommand||assessmentReady)&&<StructuredActionPanel agentVisible={agentVisible} continuedTask={continuedTask} workspaceActions={!agentCommand?riskRules:undefined} manualHandoff={manualHandoff} agentCommand={agentCommand} agentContext={agentContext} agentTaskId={agentTaskId} agentRequestId={agentRequestId} agentSelection={agentSelection} onSwitchWorkflow={onSwitchWorkflow} agentCard={agentCard} onCardChange={onCardChange} onView={onView} onPrepared={onPrepared} key={`${userId}:${contexts.selected}`} userId={userId} revision={revision+localRevision} onActivity={changed}/>}
  </section>;
 }

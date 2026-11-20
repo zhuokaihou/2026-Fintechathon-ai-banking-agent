@@ -4,7 +4,7 @@ import {focusWorkspaceTarget} from './utils/workspaceFocus';
 import Modal from './components/Modal';
 import TransferTiming from './components/TransferTiming';
 import type {BillResultTarget} from './services/nova';
-import {useManualPrefill} from './services/manualPrefill';
+import {offerManualPrefill,useManualPrefill,type ManualPrefill} from './services/manualPrefill';
 import { FormEvent, useCallback, lazy, Suspense, useEffect, useRef, useState } from 'react';
 import * as bank from './services/bank';
 import {manualDrafts} from './services/wealthManualDraft';
@@ -184,9 +184,62 @@ function App() {
   const setWorkbenchInert = useCallback((element: HTMLDivElement | null) => {
     if (element) element.inert = workbenchExpanding;
   }, [workbenchExpanding]);
-  const modeTransition = useRef(false);
+  const modeTarget = useRef<boolean>();
   const modeTimers = useRef<number[]>([]);
-  useEffect(() => () => modeTimers.current.forEach(window.clearTimeout), []);
+  const afterDocking = useRef<(() => void) | undefined>();
+  const referenceContext = appView === 'thirdParty' ? '生活服务' :
+    ({transfer:'转账与收款',insights:'账单洞察',cards:'卡片管理',subscriptions:'订阅管理',scheduled:'定时任务',wealth:'理财规划'} as Partial<Record<BankingSection,string>>)[bankingSection];
+  const [collapseReference, setCollapseReference] = useState<string>();
+  const clearModeTransition = useCallback(() => {
+    modeTimers.current.forEach(window.clearTimeout);
+    modeTimers.current = [];
+    modeTarget.current = undefined;
+    afterDocking.current = undefined;
+  }, []);
+  useEffect(() => clearModeTransition, [clearModeTransition]);
+
+  const changeNovaMode = useCallback((expand: boolean, onDocked?: () => void) => {
+    if (modeTarget.current === expand) {
+      if (!expand && agentExpanded && onDocked) afterDocking.current = onDocked;
+      else onDocked?.();
+      return;
+    }
+    const reverseExpansion = !expand && modeTarget.current === true && agentExpanded;
+    clearModeTransition();
+    const change = () => {
+      setAgentExpanded(expand);
+      const completeDocking = afterDocking.current;
+      afterDocking.current = undefined;
+      completeDocking?.();
+    };
+    if (agentExpanded === expand || !window.matchMedia('(min-width: 1101px)').matches ||
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      setAgentModeDirection(null);
+      afterDocking.current = onDocked;
+      change();
+      return;
+    }
+    // Fade the titles before switching their layout. All entry points use this sequence.
+    modeTarget.current = expand;
+    afterDocking.current = onDocked;
+    if (!expand) setCollapseReference(referenceContext);
+    setAgentModeDirection(expand ? 'expanding' : 'collapsing');
+    if (reverseExpansion) {
+      // The titles are already hidden. Reverse without covering the visible workbench.
+      change();
+    }
+    modeTimers.current = [window.setTimeout(() => {
+      if (!reverseExpansion) flushSync(change);
+      modeTimers.current.push(window.setTimeout(() => {
+        clearModeTransition();
+        setAgentModeDirection(null);
+      }, 400)); // 380ms panel motion plus one display frame.
+    }, reverseExpansion ? 0 : 110)];
+  }, [agentExpanded, clearModeTransition, referenceContext]);
+  const showWorkbench = useCallback((onDocked?: () => void) => {
+    changeNovaMode(false, onDocked);
+    if (!window.matchMedia('(min-width: 1101px)').matches) setAgentOpen(false);
+  }, [changeNovaMode]);
   const [desktopLayout,setDesktopLayout]=useState(()=>window.matchMedia('(min-width: 1101px)').matches);
   const [novaControls,setNovaControls]=useState<HTMLDivElement|null>(null);
   useEffect(()=>{const media=window.matchMedia('(min-width: 1101px)'); const update=()=>setDesktopLayout(media.matches); media.addEventListener('change',update); return()=>media.removeEventListener('change',update);},[]);
@@ -212,27 +265,33 @@ function App() {
   // 人工接管：把聊天任务卡已填写的内容填入本页原表单，由本人在原表单继续。
   useEffect(() => {
     const navigate = (event: Event) => {
-      navigationVersion.current++;
-      setWorkspaceJump(undefined);
-      setTransferFocus(undefined);
-      setSubscriptionFocusId(undefined);
-      setBillNavigation(undefined);
-      const { destination, service } = (event as CustomEvent<{ destination: BankingSection | 'calendar' | 'thirdParty'; service?: 'flower' | 'cake' }>).detail;
-      if (destination === 'calendar' || destination === 'thirdParty') {
-        const tab = destination === 'calendar' ? 'calendar' : service;
-        setManualService(tab ? { tab } : undefined);
-        setAppView('thirdParty');
-      } else {
-        setAppView('banking');
-        setBankingSection(destination);
-      }
-      setStatus('');
-      setAgentExpanded(false);
-      if (!window.matchMedia('(min-width: 1101px)').matches) setAgentOpen(false);
+      const visit = ++navigationVersion.current;
+      const { destination, service, prefill } = (event as CustomEvent<{
+        destination: BankingSection | 'calendar' | 'thirdParty';
+        service?: 'flower' | 'cake';
+        prefill?: ManualPrefill;
+      }>).detail;
+      showWorkbench(() => {
+        if (visit !== navigationVersion.current) return;
+        setWorkspaceJump(undefined);
+        setTransferFocus(undefined);
+        setSubscriptionFocusId(undefined);
+        setBillNavigation(undefined);
+        if (destination === 'calendar' || destination === 'thirdParty') {
+          const tab = destination === 'calendar' ? 'calendar' : service;
+          setManualService(tab ? { tab } : undefined);
+          setAppView('thirdParty');
+        } else {
+          setAppView('banking');
+          setBankingSection(destination);
+        }
+        setStatus('');
+        if (prefill) offerManualPrefill(prefill);
+      });
     };
     window.addEventListener('nova-manual-navigate', navigate);
     return () => window.removeEventListener('nova-manual-navigate', navigate);
-  }, []);
+  }, [showWorkbench]);
 
   useEffect(() => {
     if (agentExpanded || !workspaceJump) return;
@@ -741,6 +800,8 @@ function App() {
   };
 
   const logout = () => {
+    clearModeTransition();
+    setAgentModeDirection(null);
     manualDrafts.clear();
     localStorage.removeItem('token'); localStorage.removeItem('bank-user');
     setUser(null); setAccounts([]); setRecipients([]); setTransferHistoryRecipients([]); setTransactions([]); setPaymentRequests([]); setSubscriptions([]); setPendingSubscription(null); setSubscriptionCancellationToken(''); setPendingChargeSubscription(null); setSubscriptionChargeId('');
@@ -799,7 +860,7 @@ function App() {
   const accountName = (type: string) => type === 'savings' ? '活期账户' : type === 'credit' ? '信用账户' : '银行账户';
   const payerOption = (a: bank.Account) => `${accountName(a.account_type)} ${maskCard(a.card_number)} · 可用 ${formatFen(a.available_fen ?? Math.round(a.balance * 100))}`;
 
-  const openSection = (section: BankingSection, target: string | false = 'top') => {
+  const openSection = (section: BankingSection, target: string | false = 'top', onDocked?: () => void) => {
     const visit=++navigationVersion.current;
     setWorkspaceJump(target||undefined);
     setTransferFocus(undefined);
@@ -810,27 +871,15 @@ function App() {
       setSelectedCardId(undefined); setSelectedSubscriptionId(undefined);
       if (section === 'insights') setBillPageContext({ version: 1, page: 'insights' });
     }
-    setAppView('banking'); setBankingSection(section); setAgentExpanded(false);
-    if (!window.matchMedia('(min-width: 1101px)').matches) setAgentOpen(false);
+    setAppView('banking'); setBankingSection(section);
+    showWorkbench(onDocked && (() => { if (visit === navigationVersion.current) onDocked(); }));
     return visit;
   };
   const switchAgentMode = () => {
     if (!window.matchMedia('(min-width: 1101px)').matches) { setAgentOpen(value => !value); return; }
-    if (modeTransition.current) return;
-    const expand = !novaExpanded;
-    const change = () => flushSync(() => { setAgentOpen(true); setAgentExpanded(expand); });
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { change(); return; }
-    // Fade only the moving titles first. Fixed controls never join the fade.
-    modeTransition.current = true;
-    flushSync(() => setAgentModeDirection(expand ? 'expanding' : 'collapsing'));
-    modeTimers.current = [window.setTimeout(() => {
-      change();
-      modeTimers.current.push(window.setTimeout(() => {
-        setAgentModeDirection(null);
-        modeTransition.current = false;
-        modeTimers.current = [];
-      }, 400)); // 380ms shared panel/mascot motion plus one display frame.
-    }, 110)];
+    if (modeTarget.current !== undefined) return;
+    setAgentOpen(true);
+    changeNovaMode(!novaExpanded);
   };
   const openServices = () => {
     navigationVersion.current++;
@@ -842,8 +891,7 @@ function App() {
       setManualService(undefined);
       setThirdPartyPageContext({ version: 1, page: 'thirdParty' });
     }
-    setAppView('thirdParty'); setAgentExpanded(false);
-    if (!window.matchMedia('(min-width: 1101px)').matches) setAgentOpen(false);
+    setAppView('thirdParty'); showWorkbench();
   };
   const openTransfer = (tab: TransferTab, scheduled = false) => {
     openSection('transfer', false);
@@ -852,7 +900,7 @@ function App() {
     if (tab === 'transfer') setHandoffTransferId(undefined);
     if (scheduled) setTransferMode('scheduled');
   };
-  const reviewCardOperation = (operationId: string) => { openSection('cards', false); setPendingCardOperationId(operationId); };
+  const reviewCardOperation = (operationId: string) => openSection('cards', false, () => setPendingCardOperationId(operationId));
 
   if (!user) return <LoginPage mode={loginMode} phone={phone} password={password} name={name}
     busy={isAuthenticating} status={status} onPhone={setPhone} onPassword={setPassword} onName={setName}
@@ -894,6 +942,7 @@ function App() {
     </div>
   );
 
+  const visibleReference = agentModeDirection === 'collapsing' ? collapseReference : referenceContext;
   return <main className={`app prototype-app home-workspace${agentOpen ? ' nova-open' : ''}${novaExpanded ? ' nova-expanded' : ' nova-docked'}${agentModeDirection ? ' nova-mode-changing' : ''}${workbenchCovered ? ' nova-workbench-covered' : ''}`}>
     {!workbenchCovered&&<WorkspaceScrollbar/>}
     <div className="bank-shell" ref={bankShellRef}>
@@ -910,7 +959,7 @@ function App() {
         </div>
       </aside>
       <div className="bank-workspace">
-        <header className="bank-topbar"><div><BeijingClock /><h1 className="workspace-label" id="workspace-title" tabIndex={-1}>{desktopLayout && workbenchCovered ? 'NOVA 银行智能体' : appView === 'thirdParty' ? '生活服务' : ({home:'财务概览',transfer:'转账与收款',insights:'账单洞察',cards:'卡片管理',subscriptions:'订阅管理',scheduled:'定时任务',wealth:'理财',audit:'操作记录'} as Record<BankingSection,string>)[bankingSection]}</h1>{desktopLayout&&workbenchCovered&&(bankingSection!=='home'||appView==='thirdParty')&&<small className="nova-reference-context">参考工作台：{appView==='thirdParty'?'生活服务':({transfer:'转账与收款',insights:'账单洞察',cards:'卡片管理',subscriptions:'订阅管理',scheduled:'定时任务',wealth:'理财规划'} as Partial<Record<BankingSection,string>>)[bankingSection]}</small>}</div><div className="top-actions"><div className="nova-header-slot" ref={setNovaControls} /><button id="nova-toggle" className="agent-button" aria-expanded={desktopLayout ? novaExpanded : agentOpen} aria-controls="nova-panel" title={desktopLayout ? (novaExpanded ? '切换为侧边对话，查看财务概览' : '展开 NOVA 对话') : (agentOpen ? '收起 NOVA 对话' : '打开 NOVA 对话')} onClick={switchAgentMode}>{(desktopLayout ? novaExpanded : agentOpen) ? '收起 NOVA' : '展开 NOVA'}</button><button className="icon-button auth-enroll-button" disabled={isActing} onClick={openEnroll} aria-label={totpEnabled ? '已绑定验证器' : '绑定验证器'} title={totpEnabled ? '已绑定验证器' : '绑定验证器'}>⌾</button><button className="profile-button" onClick={signOut} title="退出登录" aria-label="退出登录">{user.name.slice(0,1)}</button></div></header>
+        <header className="bank-topbar"><div><BeijingClock /><h1 className="workspace-label" id="workspace-title" tabIndex={-1}>{desktopLayout && workbenchCovered ? 'NOVA 银行智能体' : appView === 'thirdParty' ? '生活服务' : ({home:'财务概览',transfer:'转账与收款',insights:'账单洞察',cards:'卡片管理',subscriptions:'订阅管理',scheduled:'定时任务',wealth:'理财',audit:'操作记录'} as Record<BankingSection,string>)[bankingSection]}</h1>{desktopLayout && workbenchCovered && visibleReference && <small className="nova-reference-context">参考工作台：{visibleReference}</small>}</div><div className="top-actions"><div className="nova-header-slot" ref={setNovaControls} /><button id="nova-toggle" className="agent-button" aria-expanded={desktopLayout ? novaExpanded : agentOpen} aria-controls="nova-panel" title={desktopLayout ? (novaExpanded ? '切换为侧边对话，查看财务概览' : '展开 NOVA 对话') : (agentOpen ? '收起 NOVA 对话' : '打开 NOVA 对话')} onClick={switchAgentMode}>{(desktopLayout ? novaExpanded : agentOpen) ? '收起 NOVA' : '展开 NOVA'}</button><button className="icon-button auth-enroll-button" disabled={isActing} onClick={openEnroll} aria-label={totpEnabled ? '已绑定验证器' : '绑定验证器'} title={totpEnabled ? '已绑定验证器' : '绑定验证器'}>⌾</button><button className="profile-button" onClick={signOut} title="退出登录" aria-label="退出登录">{user.name.slice(0,1)}</button></div></header>
         <SecurityNotice userId={user.user_id} />
         {status && <p className="notice global-notice">{status}</p>}
         <div className="workspace-content" ref={setWorkbenchInert}>
@@ -937,12 +986,12 @@ function App() {
       </>}
     </section>
         </>}
-        {bankingSection === 'scheduled' && <Suspense fallback={<section className="card"><p>正在加载定时任务…</p></section>}><ScheduledTasks accounts={accounts} onFundsChanged={()=>{void load();}} onGoTransfer={()=>openTransfer('transfer', true)} onDispatch={task=>{if(!task.dispatch_request_id)return;setNovaPrompts(items=>[...items,{id:task.dispatch_request_id!,text:task.description,context:{version:1,page:'home'},userId:user.user_id}]);setAgentOpen(true);setAgentExpanded(false);}} /></Suspense>}
+        {bankingSection === 'scheduled' && <Suspense fallback={<section className="card"><p>正在加载定时任务…</p></section>}><ScheduledTasks accounts={accounts} onFundsChanged={()=>{void load();}} onGoTransfer={()=>openTransfer('transfer', true)} onDispatch={task=>{if(!task.dispatch_request_id)return;setNovaPrompts(items=>[...items,{id:task.dispatch_request_id!,text:task.description,context:{version:1,page:'home'},userId:user.user_id}]);showWorkbench();setAgentOpen(true);}} /></Suspense>}
         {bankingSection === 'wealth' && (showWealthPreview||workspaceReady!==user.user_id) && <AssetSummaryCard {...assetSummary} onRefresh={assetSummary.refresh} variant="compact" />}
         {bankingSection === 'wealth' && showWealthPreview && PortfolioConsumerPreview && <Suspense fallback={<section className="card">正在加载开发预览…</section>}><PortfolioConsumerPreview onReturn={()=>setShowWealthPreview(false)} accounts={accounts} revision={bankRevision} onActivity={load} userId={user.user_id} /></Suspense>}
         {bankingSection === 'wealth' && !showWealthPreview && <>{wealthConsumerPreviewEnabled&&<button className="secondary" onClick={()=>setShowWealthPreview(true)}>返回理财开发预览（保留输入）</button>}<Suspense fallback={<section className="card"><p>正在加载理财模拟…</p></section>}>{workspaceReady===user.user_id?<Wealth key={user.user_id} assetSummary={assetSummary} userId={user.user_id} accounts={accounts} revision={bankRevision} onActivity={load} />:<section className="card">{workspaceError?<><p role="alert">{workspaceError}</p><button onClick={()=>{workspaceBoot.current=null;setWorkspaceRetry(n=>n+1);}}>重新开启操作轮次</button></>:<p role="status">正在开启新的理财操作轮次…</p>}</section>}</Suspense></>}
         {bankingSection === 'audit' && <Suspense fallback={<section className="card"><p>正在加载操作记录…</p></section>}><Audit key={user.user_id} /></Suspense>}
-        {bankingSection === 'insights' && <><Suspense fallback={<section className="card"><p>正在加载账单分析…</p></section>}><BillAnalysis navigation={billNavigation} key={user.user_id} accounts={accounts} revision={bankRevision} onViewCashflows={() => openSection('home','overview-ledger')} onContextChange={updateBillPageContext} onManageSubscription={reviewBillSubscription} onAskNova={(text, context) => { setNovaPrompts(items => [...items,{id:crypto.randomUUID(),text,context,userId:user.user_id}]); setAgentOpen(true); setAgentExpanded(false); }} /></Suspense></>}
+        {bankingSection === 'insights' && <><Suspense fallback={<section className="card"><p>正在加载账单分析…</p></section>}><BillAnalysis navigation={billNavigation} key={user.user_id} accounts={accounts} revision={bankRevision} onViewCashflows={() => openSection('home','overview-ledger')} onContextChange={updateBillPageContext} onManageSubscription={reviewBillSubscription} onAskNova={(text, context) => { setNovaPrompts(items => [...items,{id:crypto.randomUUID(),text,context,userId:user.user_id}]); showWorkbench(); setAgentOpen(true); }} /></Suspense></>}
 
         {bankingSection === 'transfer' && <div className="transfers-page">
           <section className="transfer-board">
@@ -1041,7 +1090,7 @@ function App() {
         </div>
       </div>
     </div>
-    <NovaChat prepareLogoutRef={prepareNovaLogout} onBillNavigate={target=>{openSection('insights', false);setBillNavigation({id:crypto.randomUUID(),target});setAgentExpanded(false);if(!window.matchMedia('(min-width: 1101px)').matches)setAgentOpen(false);}} promptRequest={novaPrompts[0]} onPromptHandled={id => setNovaPrompts(items => items.filter(item => item.id !== id))} headerControls={desktopLayout?novaControls:null} pageContext={appView === 'thirdParty' ? thirdPartyPageContext : bankingSection === 'insights' ? billPageContext : bankingSection === 'cards' ? { version: 1, page: 'cards', cards: { selected_card_id: selectedCardId } } : bankingSection === 'subscriptions' ? { version: 1, page: 'subscriptions', subscriptions: { selected_subscription_id: activeSubscriptions.some(s => s.subscription_id === selectedSubscriptionId) ? selectedSubscriptionId : undefined } } : { version: 1, page: bankingSection === 'audit'||bankingSection === 'scheduled' ? 'home' : bankingSection }} key={user.user_id} name={user.name} userId={user.user_id} open={agentOpen} onClose={() => { if (window.matchMedia('(min-width: 1101px)').matches) setAgentExpanded(false); else setAgentOpen(false); }} onNavigate={section => section === 'services' ? openServices() : openSection(section)} onReviewCardOperation={reviewCardOperation} onTransferActivity={() => { void load(); }} />
+    <NovaChat prepareLogoutRef={prepareNovaLogout} onBillNavigate={target=>{openSection('insights', false, () => setBillNavigation({id:crypto.randomUUID(),target}));}} promptRequest={novaPrompts[0]} onPromptHandled={id => setNovaPrompts(items => items.filter(item => item.id !== id))} headerControls={desktopLayout?novaControls:null} pageContext={appView === 'thirdParty' ? thirdPartyPageContext : bankingSection === 'insights' ? billPageContext : bankingSection === 'cards' ? { version: 1, page: 'cards', cards: { selected_card_id: selectedCardId } } : bankingSection === 'subscriptions' ? { version: 1, page: 'subscriptions', subscriptions: { selected_subscription_id: activeSubscriptions.some(s => s.subscription_id === selectedSubscriptionId) ? selectedSubscriptionId : undefined } } : { version: 1, page: bankingSection === 'audit'||bankingSection === 'scheduled' ? 'home' : bankingSection }} key={user.user_id} name={user.name} userId={user.user_id} open={agentOpen} onClose={() => showWorkbench()} onNavigate={section => section === 'services' ? openServices() : openSection(section)} onReviewCardOperation={reviewCardOperation} onTransferActivity={() => { void load(); }} />
     {mfaOpen && <Modal className="transfers-mfa" role="dialog" aria-modal="true" aria-label="身份验证"
       onDismiss={() => { setMfaOpen(false); setMfaCode(''); }} dismissDisabled={isActing}
       onClick={() => { if (!isActing) { setMfaOpen(false); setMfaCode(''); } }}>

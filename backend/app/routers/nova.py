@@ -696,6 +696,7 @@ class WealthViewContext(BaseModel):
     risk_adult: bool | None = None
     chart_period: Literal['1m','3m','1y'] | None = None
     allocation: WealthAllocationView | None = None
+    selection_reviewed: bool = False
     completed_stages: list[Literal['match','cash_management','stable','growth','candidates','selected','budget','amounts','purchase_review','allocation','details','holdings','redemption_input','trade']] = Field(default_factory=list,max_length=16)
 
     @field_validator('amounts_yuan')
@@ -731,8 +732,9 @@ async def wealth_card_view(session_id:str,task_id:str,request:WealthViewContext,
             raise WealthPolicyError('理财卡片已变化，请重新读取','STALE_WEALTH_CARD',409)
         # Non-authorizing visible context only; all product identities are re-read
         # from the bank if the submodel subsequently resolves an ordinal.
+        view = {**(row.data.get('view_context') or {}), **request.model_dump(exclude={'version'}, exclude_unset=True)}
         saved=await db.execute(update(WealthConversationORM).where(WealthConversationORM.session_id==task_id,
-            WealthConversationORM.version==request.version).values(data={**row.data,'view_context':request.model_dump(exclude={'version'})}))
+            WealthConversationORM.version==request.version).values(data={**row.data,'view_context':view}))
         if saved.rowcount!=1:
             raise WealthPolicyError('理财卡片已变化，请重新读取','STALE_WEALTH_CARD',409)
         await db.commit()

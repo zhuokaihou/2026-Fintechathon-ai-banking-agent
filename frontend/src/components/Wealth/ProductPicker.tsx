@@ -1,4 +1,4 @@
-import AgentStepCard,{WealthStepContext,useStepReady,useStepVisible,PICKING_STAGES} from './AgentStepCard';
+import AgentStepCard,{WealthStepContext,useStepVisible,PICKING_STAGES} from './AgentStepCard';
 import { useEffect, useRef, useState,useContext } from 'react';
 import type {ReactNode} from 'react';
 import type { CandidateGroup } from '../../services/wealth';
@@ -8,7 +8,7 @@ import type { ProductDetailLoader } from './ProductDetail';
 import ProductComparison from './ProductComparison';
 import type { ComparisonLoader } from './ProductComparison';
 import { displayedShare, groupMessage, performanceText, selectionForScope, toggleProduct } from './productSelection';
-import {candidateStage} from './stepFlow';
+import {planningPoolStages} from './stepFlow';
 import type { ProductSelectionState } from './productSelection';
 import { oneYearSharpe, type SavedSharpe } from './oneYearSharpe';
 import './productPicker.css';
@@ -31,8 +31,6 @@ export default function ProductPicker({ groups, scopeKey, selection, onSelection
   const state = selectionForScope(selection, scopeKey);
   const [detailId, setDetailId] = useState<{id:string;version:number;name?:string} | null>(null);
   const [comparing, setComparing] = useState(false);
-  const steps=useContext(WealthStepContext);
-  useStepReady('selected',steps?.reopenedStage!=='selected'&&(state.items.length>0||allowEmptySelection));
   useEffect(() => { setDetailId(null); setComparing(false); }, [scopeKey]);
   // 规划流程的活钱、稳健、进取三组候选放在同一张卡片里，用顶部按钮切换查看。
   const bucketGroups=showBuckets?groups.filter(group=>!!group.bucket):[];
@@ -75,15 +73,15 @@ export default function ProductPicker({ groups, scopeKey, selection, onSelection
     {picking&&<><div className="consumer-card-head"><h2>选择适合的产品</h2><span>已选 {state.items.length} 个产品</span></div>
     <p>{selectionDescription??'请选择希望购买的产品，所选产品会保留在下方列表中。'}</p>
     {error && <p role="alert">{error}</p>}{busy && <p role="status">正在读取候选…</p>}</>}
-    {bucketGroups.length>1 ? <BucketTabsStep groups={bucketGroups} satisfied={groupSatisfied} countOf={group=>state.items.filter(item=>item.candidate.bucket===group.bucket).length}
+    {bucketGroups.length>0 ? <BucketTabsStep groups={bucketGroups} satisfied={groupSatisfied} countOf={group=>state.items.filter(item=>item.candidate.bucket===group.bucket).length}
         onAdvance={group=>{if(!busy&&!selectionLocked&&group.bucket!=='cash_management')onRefreshGroup(group,state.items.map(item=>item.candidate.family_id));}}
         renderGroup={renderGroup}/>
-      : groups.map((group, index) => <AgentStepCard stage={candidateStage(showBuckets,group.bucket)} canContinue={groupSatisfied(group)} onAdvance={()=>{if(!busy&&!selectionLocked&&group.bucket!=='cash_management')onRefreshGroup(group,state.items.map(item=>item.candidate.family_id));}} title={`${bucketNames[group.bucket||'']||'产品'}候选`} key={`${group.bucket??'general'}-${index}`}>{renderGroup(group)}</AgentStepCard>)}
-    <AgentStepCard stage="selected" canContinue={state.items.length>0||allowEmptySelection} title="本次已选产品"><section className="picker-selection" aria-label="已选产品"><div className="consumer-card-head"><h3>已选产品 · 换批后保留</h3><button className="secondary" disabled={state.items.length < 2} onClick={() => setComparing(true)}>比较已选产品</button></div>
+      : <AgentStepCard stage="candidates" canContinue={groups.some(groupSatisfied)} onAdvance={()=>{const group=groups.find(item=>item.next_cursor);if(group&&!busy&&!selectionLocked)onRefreshGroup(group,state.items.map(item=>item.candidate.family_id));}} title="产品候选">{groups.map((group,index)=><div key={index}>{renderGroup(group)}</div>)}</AgentStepCard>}
+    <AgentStepCard stage="selected" canContinue={!busy&&!selectionLocked&&(state.items.length>0||allowEmptySelection)} title="本次已选产品"><section className="picker-selection" aria-label="已选产品"><div className="consumer-card-head"><h3>已选产品 · 换批后保留</h3><button className="secondary" disabled={state.items.length < 2} onClick={() => setComparing(true)}>比较已选产品</button></div>
       {!state.items.length ? <p>尚未选择产品。</p> : <ul>{state.items.map(({ candidate, share }) => <li key={candidate.family_id}><span><strong>{candidate.name}{share.share_class ? ` · ${share.share_class}类` : ''}</strong><small>{showBuckets?`${bucketNames[candidate.bucket]} · `:''}{share.product_id}</small></span><button className="secondary" onClick={()=>setDetailId({id:share.product_id,version:share.product_version,name:candidate.name})}>查看已选产品详情</button><button className="secondary" disabled={busy||selectionLocked} onClick={() => onSelectionChange(toggleProduct(state, candidate))}>移除{candidate.name}</button></li>)}</ul>}
     </section></AgentStepCard>
     {onContinue&&<AgentStepCard stage="budget" title="本次规划资金">{beforeContinue}
-      {onContinue && <button disabled={busy || selectionLocked || !allowEmptySelection && !state.items.length || continueDisabled} onClick={() => onContinue(state)}>继续核对所选产品</button>}
+      <button type="button" disabled={busy || selectionLocked || !allowEmptySelection && !state.items.length || continueDisabled} onClick={() => onContinue(state)}>继续核对所选产品</button>
     </AgentStepCard>}
     {detailId && <ProductDetail productId={detailId.id} productVersion={detailId.version} productName={detailId.name} onClose={() => setDetailId(null)} loadDetail={loadDetail} />}
     {comparing && <ProductComparison products={state.items.map(item => ({ product_id: item.share.product_id, name: `${item.candidate.name}${item.share.share_class ? ' · '+item.share.share_class+'类' : ''}` }))} onClose={() => setComparing(false)} loadComparison={loadComparison} />}
@@ -96,21 +94,21 @@ function BucketTabsStep({groups,satisfied,countOf,onAdvance,renderGroup}:{groups
   satisfied:(group:CandidateGroup)=>boolean;countOf:(group:CandidateGroup)=>number;
   onAdvance:(group:CandidateGroup)=>void;renderGroup:(group:CandidateGroup)=>ReactNode}){
   const context=useContext(WealthStepContext);
-  const stages=groups.map(group=>group.bucket as string);
-  const stageKey=stages.join('|');
-  const [tab,setTab]=useState(stages[0]);
+  const tabsAvailable=groups.map(group=>group.bucket as string);
+  const stageKey=tabsAvailable.join('|');
+  const [tab,setTab]=useState(tabsAvailable[0]);
   const consumed=useRef<string>();
   const ready=groups.every(satisfied);
-  useEffect(()=>{if(!stages.includes(tab))setTab(stages[0]);},[stageKey]);
+  useEffect(()=>{if(!tabsAvailable.includes(tab))setTab(tabsAvailable[0]);},[stageKey]);
   useEffect(()=>{
     if(!context)return;
-    const releases=stages.map(stage=>context.register(stage));
+    const releases=planningPoolStages.map(stage=>context.register(stage));
     return()=>releases.forEach(release=>release());
-  },[stageKey,context?.register]);
+  },[context?.register]);
   // 聊天推进：next_batch 换对应类别的候选；continue 在各组都已选时完成全部类别步骤。
   useEffect(()=>{
     const command=context?.instruction;
-    if(!command?.stage||!stages.includes(command.stage)||consumed.current===command.id)return;
+    if(!command?.stage||!tabsAvailable.includes(command.stage)||consumed.current===command.id)return;
     consumed.current=command.id;
     if(command.action==='next_batch'){
       const group=groups.find(item=>item.bucket===command.stage);
@@ -118,7 +116,7 @@ function BucketTabsStep({groups,satisfied,countOf,onAdvance,renderGroup}:{groups
       if(group)onAdvance(group);
       return;
     }
-    if(ready)context?.complete(...stages);
+    if(ready)context?.complete(...planningPoolStages);
   },[context?.instruction?.id,context?.instruction?.stage,stageKey,ready]);
   const current=groups.find(group=>group.bucket===tab)??groups[0];
   const missing=groups.filter(group=>!satisfied(group)).map(group=>bucketNames[group.bucket||'']||'产品');
@@ -130,8 +128,8 @@ function BucketTabsStep({groups,satisfied,countOf,onAdvance,renderGroup}:{groups
   })}</div>;
   // 理财工作台页面没有步骤上下文，保持原样同时展示三组。
   if(!context)return <>{groups.map(group=><div key={group.bucket}>{renderGroup(group)}</div>)}</>;
-  const done=stages.every(stage=>context.completed.includes(stage));
-  const visible=stages.includes(context.shown??context.active??'');
+  const done=planningPoolStages.every(stage=>context.completed.includes(stage));
+  const visible=planningPoolStages.some(stage=>stage===(context.shown??context.active));
   return <section hidden={!visible} data-wealth-active={!done&&visible?'true':undefined}
     className={`wealth-step-card ${done?'is-completed':''}`} aria-label="候选产品">
     <header><strong>候选产品{done?' · 已完成':''}</strong></header>
@@ -140,6 +138,6 @@ function BucketTabsStep({groups,satisfied,countOf,onAdvance,renderGroup}:{groups
       <fieldset disabled={done||!visible}>{renderGroup(current)}</fieldset>
       {!done&&!ready&&<p className="consumer-note">还需要在{missing.join('、')}中各选择一个产品，可以点上方按钮切换类别。</p>}
     </div>
-    {!done&&ready&&<button type="button" onClick={()=>context.complete(...stages)}>继续</button>}
+    {!done&&ready&&<button type="button" onClick={()=>context.complete(...planningPoolStages)}>继续</button>}
   </section>;
 }

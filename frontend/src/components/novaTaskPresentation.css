@@ -33,9 +33,14 @@
 .nova-task-workbench{min-width:0}
 @media(min-width:1101px){
  .home-workspace.nova-expanded .agent-panel .agent-body{padding:24px}
+ .home-workspace.nova-expanded .agent-panel .agent-body:has(>.nova-conversation-layout.has-open-tasks){padding-block-start:0}
  .home-workspace.nova-expanded .nova-conversation-layout{display:grid;grid-template-columns:minmax(0,0fr) minmax(0,1fr);gap:0;padding-right:0;align-items:start;transition:grid-template-columns 380ms cubic-bezier(.333333,1,.666667,1),padding-right 380ms cubic-bezier(.333333,1,.666667,1),gap 380ms cubic-bezier(.333333,1,.666667,1)}
  .home-workspace.nova-expanded .nova-conversation-layout>.nova-messages{width:100%;max-width:780px;min-width:0;justify-self:center;grid-column:2}
- .home-workspace.nova-expanded .nova-task-workbench{display:block;grid-column:1;grid-row:1;min-width:0;position:sticky;top:0;max-height:max(0px,calc(var(--nova-body-height,65dvh) - var(--nova-composer-height,0px)));overflow:auto;overscroll-behavior:contain;direction:rtl;margin-left:-24px;padding-left:16px;padding-right:8px;scrollbar-gutter:stable}
+ .home-workspace.nova-expanded .nova-task-workbench{display:block;grid-column:1;grid-row:1;min-width:0;position:sticky;top:0;max-height:var(--nova-body-height,65dvh);overflow:auto;overscroll-behavior:contain;direction:rtl;margin-left:-24px;padding-left:16px;padding-right:8px;scrollbar-gutter:stable}
+ .home-workspace.nova-expanded .has-open-tasks>.nova-task-workbench{
+  padding-block-end:calc(var(--nova-composer-height,94px) + 12px);
+  scroll-padding-block-end:calc(var(--nova-composer-height,94px) + 12px);
+ }
  .home-workspace.nova-expanded .nova-task-workbench>.nova-task-host{direction:ltr}
  .home-workspace.nova-expanded .nova-conversation-layout.has-open-tasks{grid-template-columns:minmax(0,1.8fr) minmax(0,1.4fr);padding-right:12%;gap:24px}
  .nova-task-workbench>.nova-task-host:first-child>.nova-task-surface{margin-top:0}

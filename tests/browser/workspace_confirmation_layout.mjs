@@ -156,6 +156,10 @@ try{
        items:[{family_id:'layout-fund',name:fund.name,bucket:'stable',reason:'产品匹配',reason_codes:[],
          evidence:{fixture_only:false,cached_sharpe:{[fund.product_id]:{value:-0.25}}},share_classes:[candidateShare]}],
      }});
+     if(action.action==='compare_products')return json({...reply,data:[fund,tieredFund].map(product=>({
+       ...product,product_risk_level:2,rules:{min_amount_fen:10000,purchase_fee_rate:'0',redeem_fee_bands:[{rate:'0'}]},
+       disclosure:{fees:'赎回费率 0%'},
+     }))});
      assert.equal(action.action,'show_product_detail');
      assert.ok([fund.product_id,tieredFund.product_id].includes(action.params.product_id));
      const tiered=action.params.product_id===tieredFund.product_id;
@@ -238,12 +242,18 @@ try{
     const workbench=page.locator('.workspace-content');
     assert.equal(await toggle.evaluate(button=>getComputedStyle(button).borderRadius),'999px');
     assert.equal(await page.locator('.bank-sidebar nav button').first().evaluate(button=>getComputedStyle(button).borderRadius),'12px');
-    for(const expanded of [true,false]){
+    for(const [expanded, trigger] of [
+      [true, '#nova-toggle'],
+      [false, '#nova-toggle'],
+      [true, '#nova-toggle'],
+      [false, '.bank-sidebar [data-destination="transfer"]'],
+    ]){
       const before=await rect(novaPanel);
       const beforeWorkbench=await rect(workbench);
       const header=novaPanel.locator('.agent-head');
       const beforeHeader=await rect(header);
-      const frames=await page.evaluate(expected=>new Promise(resolve=>{
+      assert.match(await header.locator(':scope > div').evaluate(title=>getComputedStyle(title).transitionProperty),/\bopacity\b/);
+      const frames=await page.evaluate(({expected, trigger})=>new Promise(resolve=>{
         const panel=document.querySelector('#nova-panel');
         const header=panel.querySelector('.agent-head');
         const app=panel.closest('.home-workspace');
@@ -255,6 +265,7 @@ try{
           bounds.push({left,right,headerHeight:header.getBoundingClientRect().height,
             mask:getComputedStyle(header).backgroundColor,
             titleOpacity:Number(getComputedStyle(header.firstElementChild).opacity),
+            workspaceTitleOpacity:Number(getComputedStyle(app.querySelector('.bank-topbar > div:first-child')).opacity),
             workbenchTop:workbench.getBoundingClientRect().top,
             workbenchVisibility:getComputedStyle(workbench).visibility});
           if((app.classList.contains('nova-expanded')===expected&&!app.classList.contains('nova-mode-changing'))
@@ -264,9 +275,9 @@ try{
             requestAnimationFrame(sample);
           }
         };
-        document.querySelector('#nova-toggle').click();
+        document.querySelector(trigger).click();
         requestAnimationFrame(sample);
-      }),expanded);
+      }),{expected:expanded, trigger});
       assert.equal(await toggle.getAttribute('aria-expanded'),String(expanded));
       const after=await rect(novaPanel);
       const afterHeader=await rect(header);
@@ -278,7 +289,11 @@ try{
       assert.ok(frames.some(frame=>frame.headerHeight>Math.min(beforeHeader.height,afterHeader.height)+1
         &&frame.headerHeight<Math.max(beforeHeader.height,afterHeader.height)-1),'The header mask follows intermediate layout positions');
       assert.ok(frames.every(frame=>frame.mask!=='rgba(0, 0, 0, 0)'),'The mask remains visible throughout');
-      assert.ok(frames.some(frame=>frame.titleOpacity>0&&frame.titleOpacity<1),'The heading fades');
+      assert.ok(frames.some(frame=>frame.titleOpacity<0.8),'The heading is hidden during the move');
+      if (!expanded) {
+        assert.ok(frames.some(frame=>Math.abs(frame.left-before.x)<1 && frame.workspaceTitleOpacity<0.8),
+          `${trigger}: the top title fades before the expanded panel moves`);
+      }
       if(expanded){
         const uncovered=frames.filter(frame=>frame.left>after.x+2);
         assert.ok(uncovered.every(frame=>frame.workbenchVisibility==='visible'),
@@ -288,6 +303,8 @@ try{
       }
       assert.equal(await workbench.evaluate(element=>getComputedStyle(element).visibility),expanded?'hidden':'visible');
     }
+    await page.locator('.bank-sidebar [data-destination="home"]').click();
+    await ledger.waitFor();
     assert.deepEqual(await workspaceGeometry(),dockedGeometry);
     await page.emulateMedia({reducedMotion:'reduce'});
     await toggle.click();
@@ -563,6 +580,9 @@ try{
     await page.getByRole('tab',{name:'日历',exact:true}).click();
     await page.getByRole('button',{name:'导入 .ics'}).waitFor();
     const agenda=page.locator('.calendar-agenda');
+    const fixtureDay=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',dateStyle:'short'})
+      .format(new Date(calendarItems[0].starts_at));
+    await agenda.getByLabel('选择日历日期').fill(fixtureDay);
     await agenda.getByRole('heading',{name:'已加载日程'}).waitFor();
     const agendaHeight=(await rect(agenda)).height;
     await page.getByRole('button',{name:/添加事件/}).click();
@@ -950,11 +970,15 @@ try{
     await page.reload();
     await page.locator('[data-nova-task="card:batch-draft"]').getByText('关闭境外渠道').waitFor();
     const beforeRelease=writes.length;
+    assert.equal(await toggle.getAttribute('aria-expanded'),'true');
     await page.getByRole('button',{name:'人工接管',exact:true}).click();
+    await page.locator('.nova-mode-changing').waitFor();
     const targetRow=page.locator('.card-list > li').filter({hasText:cards[0].card_number});
     const pendingEdits=targetRow.getByLabel('待办修改');
     await pendingEdits.getByText('调整单笔限额').waitFor();
     await pendingEdits.getByText('关闭境外渠道').waitFor();
+    await page.locator('.nova-mode-changing').waitFor({state:'detached'});
+    assert.equal(await toggle.getAttribute('aria-expanded'),'false');
     assert.deepEqual(released.map(({key,mode})=>[key,mode]),[['card:batch-draft','manual']]);
     assert.equal(writes.slice(beforeRelease).filter(path=>path.includes('/cards/')||path.includes('/operations/')).length,0);
     await page.unroute('**/bank/nova/conversations/redemption-chat');
@@ -1040,6 +1064,165 @@ try{
         'The conversation reaches under the composer with a single bottom inset');
       assert.ok(layout.lastAtEnd<layout.composerTop-4,'The last message can scroll above the composer');
       assert.ok(layout.lastDuringScroll>layout.composerTop && layout.composerAbove,'Messages pass behind the composer');
+    }
+
+    const pools=['cash_management','stable','growth'];
+    const candidateGroups=pools.map((bucket,index)=>({
+      status:'ok',bucket,filter:{mode:'general',bucket},next_cursor:null,
+      items:Array.from({length:8},(_,item)=>{
+        const id=`test-${bucket}-${item}`;
+        return {family_id:id,name:`规划候选${index+1}-${item+1}`,bucket,reason:'候选样例',
+          reason_codes:[],evidence:{},share_classes:[{...candidateShare,product_id:id,detail_ref:id}]};
+      }),
+    }));
+    const baseline={
+      schema_version:'wealth-portfolio-plan-v1',context_id:'ctx',portfolio_id:'nova-plan-baseline',version:1,
+      snapshot_id:'nova-plan-snapshot',asset_scope_id:'fixture',as_of:'2026-11-19T00:00:00Z',
+      provider_id:'fixture',provider_version:'1',model_status:'ready',basis_kind:'assets',basis_status:'complete',
+      basis_fen:500000,cash_residual_fen:0,buckets:pools.map(bucket=>({
+        bucket,min_ratio:'0',target_ratio:'0.3',max_ratio:'1',target_fen:150000,current_fen:0,
+      })),candidate_groups:candidateGroups,selected_positions:[],missing_fields:[],reasons:[],data_versions:{},
+    };
+    const snapshot={schema_version:'wealth-asset-snapshot-v1',context_id:'ctx',snapshot_id:baseline.snapshot_id,
+      asset_scope_id:'fixture',basis_fen:500000,valuation_complete:true,positions:[],
+      accounts:[{account_id:'A1',balance_fen:500000,available_fen:500000}],account_ids:['A1'],receivable_fen:0};
+    activeWealthCard={...novaRedemption,version:1,command:{...novaRedemption.command,kind:'planning',products:[]},
+      form:{candidate_groups:candidateGroups,baseline},
+      view_context:{completed_stages:['match','selected'],selected_products:candidateGroups.map(group=>({
+        product_id:group.items[0].family_id,product_version:1,bucket:group.bucket,
+      }))}};
+    await page.route('**/wealth/assets',route=>route.fulfill({json:{
+      context_id:'ctx',cash:[{...account,available_fen:500000,balance_fen:500000}],lots:[],orders:[],
+      receivable_fen:0,business_at:assetSummary.business_at,asset_summary:assetSummary,
+    }}));
+    await page.route('**/wealth/portfolio/snapshot',route=>route.fulfill({json:snapshot}));
+    await page.route('**/nova/wealth-sessions/redemption-chat/cards/redemption-chat-task/view',route=>{
+      const {version,...view}=route.request().postDataJSON();
+      assert.equal(version,activeWealthCard.version);
+      activeWealthCard={...activeWealthCard,view_context:{...activeWealthCard.view_context,...view}};
+      return route.fulfill({json:{saved:true}});
+    });
+    const planningWrites=[];
+    const planningChanges=async route=>{
+      const {card_version,changes}=route.request().postDataJSON();
+      assert.equal(card_version,activeWealthCard.version);
+      if(!changes.advance){
+        activeWealthCard={...activeWealthCard,version:card_version+1,view_context:{...activeWealthCard.view_context,
+          cash_field:changes.budget_field==='invest'?'investment':changes.budget_field,cash_yuan:(changes.budget_fen/100).toFixed(2)}};
+        return route.fulfill({json:{wealth_cards:[activeWealthCard]}});
+      }
+      planningWrites.push(changes);
+      if(planningWrites.length===1){
+        // A retry must use the same task and the current amount after a visible failure.
+        return route.fulfill({status:503,json:{detail:'规划暂时不可用'}});
+      }
+      activeWealthCard={...activeWealthCard,version:card_version+1,
+        form:{...activeWealthCard.form,portfolio:{...baseline,portfolio_id:'nova-plan-reviewed'}},
+        view_context:{...activeWealthCard.view_context,cash_field:'reserve',cash_yuan:'0.00',
+          completed_stages:[...activeWealthCard.view_context.completed_stages,'budget']}};
+      return route.fulfill({json:{wealth_cards:[activeWealthCard]}});
+    };
+    await page.route('**/nova/task-sessions/redemption-chat/cards/wealth_planning/*/changes',planningChanges);
+    await page.reload();
+    const planning=page.locator('.nova-wealth-card');
+    const buckets=planning.getByRole('region',{name:'候选产品',exact:true});
+    await buckets.waitFor();
+    const progress=planning.getByRole('list',{name:'办理进度'});
+    assert.deepEqual((await progress.locator('.nova-wealth-progress-label').allTextContents()).slice(0,4),
+      ['匹配条件','产品候选','已选产品','规划资金']);
+    const fullHeight=await page.locator('.nova-task-workbench').evaluate(scroller=>{
+      const body=scroller.closest('.agent-body');
+      const composer=body.parentElement.querySelector('.agent-compose');
+      body.scrollTop=0;scroller.scrollTop=0;
+      const viewport=body.getBoundingClientRect(), workbench=scroller.getBoundingClientRect();
+      const footer=composer.getBoundingClientRect();
+      return {top:workbench.top-viewport.top,bottom:workbench.bottom,composerTop:footer.top,bodyEnd:viewport.bottom};
+    });
+    assert.ok(Math.abs(fullHeight.top)<2&&fullHeight.bottom>fullHeight.composerTop
+      &&Math.abs(fullHeight.bodyEnd-fullHeight.bottom)<2,JSON.stringify(fullHeight));
+    await buckets.getByRole('button',{name:'继续',exact:true}).click();
+    const selectedReview=planning.getByRole('region',{name:'本次已选产品'});
+    await selectedReview.getByRole('button',{name:'移除规划候选2-1',exact:true}).waitFor();
+    assert.equal(await progress.locator('[aria-current="step"] .nova-wealth-progress-label').innerText(),'已选产品');
+    await selectedReview.getByRole('button',{name:'继续',exact:true}).click();
+    const reserve=planning.getByRole('textbox',{name:'保留现金金额'});
+    const investment=planning.getByRole('textbox',{name:'本次投资金额'});
+    const total=planning.getByRole('textbox',{name:'总投资金额'});
+    for(const [input,nextInput,raw,expected] of [
+      [reserve,investment,'12.','12.00'],[investment,total,'25.6','25.60'],[total,reserve,'50','50.00'],
+    ]){
+      if(input===investment){
+        // Resume typing after the old save timer would have padded the integer.
+        await input.fill('25');
+        await page.waitForTimeout(800);
+        assert.equal(await input.inputValue(),'25');
+        await input.press('End');
+        await input.pressSequentially('.6');
+      }else await input.fill(raw);
+      assert.equal(await input.inputValue(),raw);
+      await input.press(input===total?'Shift+Tab':'Tab');
+      assert.equal(await input.inputValue(),expected);
+      await nextInput.focus();
+    }
+    assert.equal(await investment.inputValue(),'50.00');
+    await reserve.fill('123.45');
+    const review=planning.getByRole('button',{name:'继续核对所选产品'});
+    // An explicit review always uses the current amount, even before a blur save.
+    await review.evaluate(button=>button.click());
+    await planning.getByRole('alert').waitFor();
+    await page.waitForFunction(()=>[...document.querySelectorAll('.nova-wealth-card button')]
+      .some(button=>button.textContent==='继续核对所选产品'&&!button.disabled));
+    assert.equal(await reserve.inputValue(),'123.45');
+    await reserve.fill('0');
+    await review.click();
+    await planning.getByRole('region',{name:'整体资产配置'}).waitFor();
+    assert.deepEqual(planningWrites,[
+      {budget_field:'reserve',budget_fen:12345,advance:'next_step'},
+      {budget_field:'reserve',budget_fen:0,advance:'next_step'},
+    ]);
+    assert.equal(await progress.locator('[aria-current="step"] .nova-wealth-progress-label').innerText(),'配置建议');
+
+    for(const kind of ['recommend','purchase']){
+      const group={...candidateGroups[1],bucket:null,items:[candidateGroups[1].items[0]]};
+      activeWealthCard={...novaRedemption,version:1,command:{...novaRedemption.command,kind,products:[]},
+        form:{candidate_groups:[group]},
+        view_context:{completed_stages:['match','selected'],selected_products:[{
+          product_id:group.items[0].family_id,product_version:1,
+        }]}};
+      await page.reload();
+      const candidates=planning.getByRole('region',{name:'产品候选',exact:true});
+      await candidates.getByRole('button',{name:'继续',exact:true}).click();
+      await selectedReview.getByRole('button',{name:'移除规划候选2-1',exact:true}).waitFor();
+      await selectedReview.getByRole('button',{name:'继续',exact:true}).click();
+      await planning.getByRole('textbox',{name:'规划候选2-1申购金额（元）'}).fill('150');
+      const amounts=planning.getByRole('region',{name:'填写申购金额',exact:true});
+      await amounts.getByRole('button',{name:'继续',exact:true}).click();
+      const purchaseReview=planning.getByRole('region',{name:'申购合计与核对',exact:true});
+      await purchaseReview.getByText(/已填写申购金额合计.*150/).waitFor();
+      assert.equal(await purchaseReview.getByRole('button',{name:/统一申购全部已选/}).isEnabled(),true);
+    }
+    for(const [kind,products] of [
+      ['assets',[]],['detail',[fund]],['compare',[fund,tieredFund]],['assessment',[]],['positions',[]],
+    ]){
+      activeWealthCard={...novaRedemption,version:1,command:{...novaRedemption.command,kind,
+        products:products.map(product=>({product_id:product.product_id,product_version:product.version}))},
+        view_context:{completed_stages:[],selected_products:[]}};
+      await page.reload();
+      const card=page.locator('[data-nova-task="wealth:redemption-chat-task"]');
+      if(['assets','detail','compare'].includes(kind))await card.getByRole('button',{name:'展开',exact:true}).click();
+      if(kind==='assets')await card.getByRole('region',{name:'本人理财资产'}).getByText(/持仓市值/).waitFor();
+      if(kind==='detail'){
+        const modal=page.getByRole('dialog',{name:'产品详情',exact:true});
+        await modal.getByRole('heading',{name:fund.name,exact:true}).waitFor();
+        await modal.getByRole('button',{name:'关闭',exact:true}).click();
+      }
+      if(kind==='compare'){
+        const modal=page.getByRole('dialog',{name:'产品比较',exact:true});
+        await modal.getByRole('table',{name:'所选产品比较'}).getByRole('row').last().waitFor();
+        await modal.getByRole('button',{name:'关闭比较',exact:true}).click();
+      }
+      if(kind==='assessment')await card.getByRole('button',{name:'重新评估风险'}).waitFor();
+      if(kind==='positions')await card.getByRole('region',{name:'勾选要赎回的持仓'}).getByText(fund.name,{exact:true}).waitFor();
     }
 
     await page.route('**/nova/execution-queues/empty-chat',route=>route.fulfill({json:null}));
