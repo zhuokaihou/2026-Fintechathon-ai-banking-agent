@@ -1,0 +1,17 @@
+.home-workspace .transfer-timing { display:grid; gap:8px; min-width:0; }
+.home-workspace .transfer-field-head {
+  display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
+  gap:8px 12px; color:#475467; font-size:13px;
+}
+.home-workspace .transfer-field-head > .transfer-segmented {
+  display:inline-flex; gap:2px; padding:3px; border:1px solid #dcdfe6;
+  border-radius:999px; background:#fff;
+}
+.home-workspace .transfer-field-head > .transfer-segmented button {
+  width:auto; min-height:32px; padding:6px 16px; border:0; border-radius:999px;
+  background:transparent; color:#475467; font-size:13px;
+}
+.home-workspace .transfer-field-head > .transfer-segmented button[aria-pressed="true"] { background:#171b30; color:#fff; }
+.home-workspace .transfer-field-head > .transfer-segmented button:not([aria-pressed="true"], :disabled):hover { background:#f0f2f8; }
+.home-workspace .transfer-field-head > .transfer-segmented button:focus-visible { outline:2px solid #6750b5; outline-offset:2px; }
+.home-workspace .transfer-timing .transfer-schedule { display:grid; gap:6px; }

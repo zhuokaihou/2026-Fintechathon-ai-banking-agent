@@ -154,9 +154,9 @@ async def list_recurring(db, user_id):
         sample_count=s.sample_count, last_observed_at=utc(s.last_observed_at) if s.last_observed_at else None, next_expected_at=utc(s.next_expected_at) if s.next_expected_at else None,
         evidence_tx_ids=evidence[s.stream_id]) for s, name in rows],
         'notices': ['周期候选至少3笔：每周间隔6–8天，月／季度／年度按连续日历周期识别，日期差不超过3天或均为月末，金额跨度不超过中位数20%。',
-                    '历史工资估计默认纳入；识别出的周期支出须手动启用，停用仅改变预测，不停止真实扣费。',
-                    '可手动保存每周、每月、季度和年度计划；手动计划不会执行扣款。',
-                    '订阅计划由银行订阅状态维护，取消扣费请走订阅取消确认流程。']}
+                    '预测默认纳入历史工资估计。识别出的周期支出可手动纳入预测。',
+                    '手动计划可按周、月、季度或年度设置，用于预测。',
+                    '订阅扣费安排可在订阅页面管理。']}
 
 
 async def set_enabled(db, user_id, stream_id, request):

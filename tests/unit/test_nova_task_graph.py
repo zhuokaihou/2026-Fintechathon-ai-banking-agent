@@ -217,7 +217,7 @@ async def test_runtime_executes_ready_graph_nodes_and_persists_before_tools(cont
     assert {n["id"]: n["status"] for n in graph["nodes"]} == {'n1': 'done', 'n2': 'done', 'n3': 'done'}
     assert graph["state"] == "completed"
     assert sorted(item['node_id'] for item in result['tool_calls'] if item.get('node_id')) == ['n1', 'n2']
-    assert "任务空间目前为空" in model.graph_prompts[0]
+    assert "目前没有未结束的任务图" in model.graph_prompts[0]
 
     restored = await nova_task_graphs.graphs(context.db, "u1", "graph-session")
     assert [(g["graph_id"], g["version"]) for g in restored] == [(graph["graph_id"], 1)]
@@ -373,7 +373,8 @@ async def test_cancelled_graph_requires_a_new_graph_after_model_repair():
     model = GraphModel([repeated, fresh])
     updated, clarification, _ = await task_graph.update(model, [], CATALOG, space, "r2")
     assert clarification is None
-    assert '"status": "cancelled"' in model.graph_prompts[0]
+    assert 'TG-old' not in model.graph_prompts[0]
+    assert '目前没有未结束的任务图' in model.graph_prompts[0]
     assert '不能续接' in model.graph_prompts[1]
     graph = task_graph.graph_of(updated, updated["touched"][0])
     assert graph['graph_id'] != "TG-old" and graph['version'] == 1
@@ -395,10 +396,14 @@ async def test_runtime_planner_sees_live_cancellation_of_previous_card(context, 
 
     monkeypatch.setattr(task_graph_status, 'card_states', card_states)
     model = GraphModel([draft(node('n1', '说明下一步', kind='answer'))])
-    result = await nova_runtime.chat('接下来怎么办', [], model=model, context=context)
+    from backend.app.services.ai import history_scope
+    history, scoped = await history_scope.apply(context, [])
+    result = await nova_runtime.chat('接下来怎么办', history, model=model, context=scoped)
     context_text = ' '.join(item['content'] for item in model.graph_contexts[0])
-    assert '"status": "cancelled"' in context_text
-    assert '"T1": {"type": "execute", "state": "cancelled"}' in context_text
+    assert '"closed_task_index":' in context_text
+    assert '"graph_id": "TG-old"' in context_text
+    assert '"status": "cancelled"' not in context_text
+    assert '"T1"' not in context_text
     assert only(result)['graph_id'] != previous['graph_id']
 
 
@@ -477,7 +482,7 @@ async def test_failed_turn_graph_is_not_offered_as_a_continuation(context):
                                      context=replace(context, request_id='new-request',
                                                      original_message='给李四转账'))
     assert only(result)['graph_id'] != 'TG-failed'
-    assert '任务空间目前为空' in model.graph_prompts[0]
+    assert '目前没有未结束的任务图' in model.graph_prompts[0]
     assert '一半' not in ' '.join(str(item) for item in model.graph_contexts[0])
 
 

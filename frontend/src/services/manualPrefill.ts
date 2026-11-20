@@ -2,7 +2,7 @@ import {useEffect,useRef} from 'react';
 
 /** 人工接管：把聊天任务卡里已填写的内容交给对应页面的原表单。只在内存中保留，不含验证码或授权。 */
 /** handoff：服务端在接管时交回的本人收款信息（卡片上仅显示脱敏号码）。 */
-export type ManualPrefill={key:string;draft:Record<string,unknown>;task:Record<string,unknown>;handoff?:Record<string,unknown>};
+export type ManualPrefill={key:string;draft:Record<string,unknown>;task:Record<string,unknown>;handoff?:Record<string,unknown>;sessionId?:string};
 const pending=new Map<string,ManualPrefill>();
 const kindOf=(key:string)=>key.slice(0,key.indexOf(':'));
 

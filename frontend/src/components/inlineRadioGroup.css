@@ -1,0 +1,41 @@
+fieldset.inline-radio-group,
+.wealth-page fieldset.inline-radio-group {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+fieldset.inline-radio-group > legend,
+.wealth-page fieldset.inline-radio-group > legend {
+  padding: 0;
+  color: #475467;
+  font-size: 13px;
+  font-weight: 600;
+}
+.inline-radio-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 24px;
+}
+.inline-radio-options > label.inline-radio-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.inline-radio-options > label > input[type="radio"] {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--inline-radio-accent, #7135bb);
+}
+.inline-radio-options > label > input:checked + span { color: #4f267e; font-weight: 600; }
+.inline-radio-options > label > input:focus-visible { outline: 2px solid var(--inline-radio-accent, #7135bb); outline-offset: 3px; }
+.inline-radio-group:disabled .inline-radio-options > label { cursor: default; }

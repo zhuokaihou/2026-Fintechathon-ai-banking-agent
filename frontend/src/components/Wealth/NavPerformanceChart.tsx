@@ -15,7 +15,6 @@ export default function NavPerformanceChart({points=[],performance}:{points?:{da
   const gap=Math.max((high-low)*.08,.1);
   const description=performance?'个人整体理财区间收益率，已校正申赎现金流；缺失点不连线。':'本基金净值涨跌幅，所选区间首值为0%。';
   return <section aria-label={performance?'整体理财收益率':'本基金净值涨跌幅'}>
-    {!performance&&<p className="hint">以所选区间首个净值为基准，非含分红总回报。</p>}
     <Chart style={{height:290}} option={{animation:false,
       aria:{enabled:true,description},grid:{left:65,right:20,top:20,bottom:40},
       tooltip:{trigger:'axis',triggerOn:'mousemove|click',confine:true,renderMode:'richText',
@@ -25,6 +24,6 @@ export default function NavPerformanceChart({points=[],performance}:{points?:{da
       yAxis:{type:'value',min:low-gap,max:high+gap,axisLabel:{formatter:(v:number)=>`${Number(v.toFixed(2))}%`},splitLine:{lineStyle:{color:'#e2e8f0'}}},
       series:[{name:performance?'整体收益率':'本基金',type:'line',connectNulls:false,showSymbol:false,symbolSize:7,lineStyle:{width:2.5,color:'#3563e9'},itemStyle:{color:'#3563e9'},data:values}]
     }}/>
-    <span className="hint">{series[0].date} — {series[series.length-1].date}</span>
+    {performance&&<span className="hint">{series[0].date} — {series[series.length-1].date}</span>}
   </section>;
 }

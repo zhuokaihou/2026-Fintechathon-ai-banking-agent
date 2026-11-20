@@ -6,6 +6,7 @@ import { cancelNovaTaskCard, changeNovaTaskCard, getNovaTaskSession, NovaTaskSes
 import { SecondFactor } from './SecondFactor';
 import { fenToYuanText, formatFen, formatYuan, yuanTextToFen } from '../utils/money';
 import { beijingInput, beijingTime, fromBeijingInput } from '../utils/time';
+import TransferTiming from './TransferTiming';
 
 type Props = {
   manual?:boolean;
@@ -237,13 +238,9 @@ export default function NovaTransferCard({ task, session, disabled,
       </select></label>
       <label>备注（可选）<input value={note} maxLength={256} disabled={disabled || busy || !canSave}
         onChange={event => setNote(event.target.value)} placeholder="转账备注" /></label>
-      <label>执行方式<select value={executionMode} disabled={disabled || busy || !canSave}
-        onChange={event => setExecutionMode(event.target.value as 'instant' | 'scheduled')}><option value="instant">立即转账</option><option value="scheduled">定时转账</option></select></label>
-      {executionMode === 'scheduled' && <>
-        <label>执行时间（北京时间）<input type="datetime-local" required min={beijingInput(new Date())}
-          value={scheduledAt} disabled={disabled || busy || !canSave} onChange={event => setScheduledAt(event.target.value)} />
-          <small>到达设定时间后才执行；确认前可修改。</small></label>
-      </>}
+      <TransferTiming mode={executionMode} onModeChange={setExecutionMode} scheduledAt={scheduledAt}
+        onScheduledAtChange={setScheduledAt} scheduleHint="到达设定时间后才执行，确认前可修改。"
+        disabled={disabled || busy || !canSave} required />
       {canSave && <button type="submit" disabled={disabled || busy || (!dirty && !!visible)}>生成确认信息</button>}
     </form>
     {view.options.candidates.length > 0 && <div className="nova-transfer-candidates" role="group" aria-label="候选账户">

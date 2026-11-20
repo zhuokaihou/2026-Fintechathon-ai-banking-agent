@@ -1,45 +1,172 @@
-import Modal from '../Modal';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import * as w from '../../services/wealth';
-import { beijingTime } from '../../utils/time';
+import HelpTooltip from '../HelpTooltip';
+import Modal from '../Modal';
 import NavPerformanceChart from './NavPerformanceChart';
 import {useWealthChoices} from './formOptions';
-export interface ProductDetailData {
-  risk_source_kind?:string|null;project_policy_version?:string|null;public_risk_rating?:unknown;public_nav_date_basis?:string|null;execution_source_kind?:string;
-  name:string;product_id:string;identity:string;category?:string;risk_level?:number|null;latest_nav?:{nav:string;date:string};as_of:string;source?:string|{url?:string;title?:string};
-  rules?:{min_amount_fen?:number|null;holding_days?:number;cash_business_days?:number;purchase_fee_rate?:string|null;sales_service_fee_rate?:string|null;redeem_fee_bands?:{days_lt:number;rate:string}[];quick_redemption?:{start:string;end:string;daily_limit_fen:number;window:string}};
-  execution_price?:{value:string;date:string;source:string};simulated_unit_price?:string;history_source?:string;charts?:Record<string,ProductDetailData['chart']>;
-  chart:{points:{date:string;nav:string}[];window_start:string|null;window_end:string|null;notice:string;quality_flags:string[];
-    metrics:Record<string,{value_percent:string|null;reason:string|null}>}|null;
+import { oneYearSharpe, type SavedSharpe } from './oneYearSharpe';
+
+type Period = '1m' | '3m' | '1y';
+interface ProductChart {
+  points: { date: string; nav: string }[];
+  window_start: string | null;
+  window_end: string | null;
+  notice: string;
+  quality_flags: string[];
+  simulation?: boolean;
+  metrics: Partial<Record<string, { value_percent: string | null; reason: string | null }>>;
 }
-export type ProductDetailLoader = (productId: string, period: string, productVersion?:number) => Promise<ProductDetailData>;
-const bankDetail: ProductDetailLoader = (productId, period, version) => w.get<ProductDetailData>(`/products/${encodeURIComponent(productId)}/detail?period=${period}${version?`&product_version=${version}`:''}`);
-/** chartPeriod/onChartPeriod：聊天产品详情卡的观察范围存在卡片里，模型与本人改的是同一项。 */
-export default function ProductDetail({productId,productVersion,onClose,loadDetail=bankDetail,chartPeriod,onChartPeriod}:{productId:string;productVersion?:number;onClose:()=>void;loadDetail?:ProductDetailLoader;chartPeriod?:string;onChartPeriod?:(period:string)=>void}) {
-  const chartPeriods=useWealthChoices('chart_period');
-  const [localPeriod,setLocalPeriod]=useState('1y');
-  const period=chartPeriod??localPeriod;const setPeriod=(next:string)=>{if(onChartPeriod)onChartPeriod(next);else setLocalPeriod(next);};const [detail,setDetail]=useState<ProductDetailData|null>(null);const [error,setError]=useState('');
-  useEffect(()=>{let active=true;setDetail(null);setError('');
-    loadDetail(productId,'1y',productVersion).then(value=>{if(active){setDetail(value);}})
-      .catch(()=>{if(active)setError('暂时无法读取该版本详情，请关闭后重试。');});return()=>{active=false;};},[productId,productVersion,loadDetail]);
-  const activeChart=detail?.charts?detail.charts[period]:detail?.chart;
-  const points=activeChart?.points||[];
-  const labels:Record<string,string>={nav_change:'净值涨跌幅',max_drawdown:'最大回撤',volatility:'简单年化波动率'};
-  const reasons:Record<string,string>={AT_LEAST_TWO_OBSERVATIONS:'至少需要2个净值点',AT_LEAST_TWENTY_RETURNS:'至少需要20个有效日收益',DATA_QUALITY_REVIEW_REQUIRED:'数据质量待核对'};
-  const feeRate=(value:string|null|undefined)=>value==null?'未提供':`${(Number(value)*100).toLocaleString('zh-CN',{maximumFractionDigits:4})}%`;
-  const categories:Record<string,string>={cash_management:'活钱',stable:'稳健',growth:'进取',cash:'活钱',bond:'债券',mixed:'混合',equity:'权益',index:'指数'};
-  return <Modal className="wealth-modal" scope="wealth wealth-page"><section role="dialog" aria-modal="true" aria-label="产品详情" className="card wealth-detail"><button className="secondary" onClick={onClose}>关闭</button><h3>{detail?.name || '产品详情'}</h3>{error&&<p role="alert">{error}</p>}{!detail&&!error&&<p>正在读取已发布数据…</p>}
-    {detail&&<><p>{detail.identity}</p><p>{categories[detail.category || ''] || '类别待核对'} · {detail.risk_source_kind==='project_policy'?'项目等级（独立于发行人评级）':'风险'} {detail.risk_level?`R${detail.risk_level}`:'未审核'}</p>{detail.execution_price?<p>预览参考净值 {detail.execution_price.value} · 来源净值日期 {detail.execution_price.date}；交易前自动核对最新有效净值；本人确认与MFA后即时模拟成交。</p>:detail.simulated_unit_price?<p>项目模拟计价 {detail.simulated_unit_price}元／份；真实单位NAV未核实，收益率不转换成NAV。</p>:detail.latest_nav&&<p>已发布净值 {detail.latest_nav.nav} · {detail.latest_nav.date}</p>}
-      <p>本金可能亏损；R1和快赎均不代表本金或收益保证。公开更高评级或分类冲突不得降级。</p>
-      {detail.public_nav_date_basis?.includes('MM-DD')&&<p>原报告只有月日；年份按观测日前最近日期解释，原值与来源指纹已保留。</p>}
-      <p>起购 {w.money(detail.rules?.min_amount_fen)} · 持有期 {detail.rules?.holding_days ?? '未审核'}天 · 普通到账 {detail.rules?.cash_business_days ?? '未审核'}营业日</p>
-      <p>{detail.risk_source_kind==='project_policy'?'项目模拟费用：':''}申购费率 {feeRate(detail.rules?.purchase_fee_rate)} · 销售服务费率 {feeRate(detail.rules?.sales_service_fee_rate)}</p>
-      {detail.rules?.quick_redemption&&<p>模拟快赎：北京时间 {detail.rules.quick_redemption.start}—{detail.rules.quick_redemption.end} · {detail.rules.quick_redemption.window==='trading_day'?'交易日':'自然日'} · 每自然日限额 {w.money(detail.rules.quick_redemption.daily_limit_fen)}，成功不可撤。</p>}
-      <div role="group" aria-label="净值观察范围">{chartPeriods.map(({value,label})=><button key={value} className="secondary" aria-pressed={period===value} onClick={()=>{setPeriod(value);}}>{label}</button>)}</div>
-      {!activeChart?<><p>当前没有足够的可靠单位净值历史，图表和不足指标已隐藏。收益率不代替NAV。</p></>:<>{points.length<2?<p>本窗口历史不足，图表已隐藏。</p>:<><p>实际观察 {activeChart.window_start}—{activeChart.window_end} · {points.length}点{points.length===1?'；仅一个点，不连线或计算涨跌':''}</p>
-        <NavPerformanceChart key={period} points={points}/></>}
-        <div className="wealth-metric-grid">{Object.entries(labels).filter(([key])=>activeChart?.metrics[key]?.value_percent!=null).map(([key,label])=>{const metric=activeChart?.metrics[key];return <article key={key}><strong>{label}</strong><p>{metric?.value_percent==null?'暂无':`${metric.value_percent}%`}</p><small>{metric?.reason?reasons[metric.reason] || '资料不足':key==='volatility'?'按每年252个交易日折算的日收益波动':key==='max_drawdown'?'窗口内峰值到谷值的最大跌幅':'末值相对首值的变化'}</small></article>;})}</div><p className="hint">{activeChart.notice}</p>{activeChart.quality_flags.length>0&&<p>本窗口数据质量待核对。</p>}</>}
-      {detail.source && <p>来源：{typeof detail.source==='string'?<a href={detail.source} target="_blank" rel="noreferrer">原始资料</a>:detail.source.url?<a href={detail.source.url} target="_blank" rel="noreferrer">{detail.source.title || '官方规则参考资料'}</a>:'来源信息待核对'}</p>}
-      <p className="hint">历史仅在打开详情时按本代码查询，切窗口复用本次结果，不用于成交或选品。数据时点（北京时间）{beijingTime(detail.as_of)}。短历史按实际点展示，历史表现不代表未来回报。</p></>}
-  </section></Modal>;
+export interface ProductDetailData {
+  risk_source_kind?: string | null;
+  name: string;
+  product_id: string;
+  identity: string;
+  underlying_source_kind?: 'real' | 'simulated';
+  one_year_sharpe?: SavedSharpe | null;
+  category?: string;
+  risk_level?: number | null;
+  latest_nav?: { nav: string; date: string };
+  as_of: string;
+  source?: string | { url?: string; title?: string };
+  rules?: {
+    min_amount_fen?: number | null;
+    holding_days?: number | null;
+    purchase_fee_rate?: string | null;
+    sales_service_fee_rate?: string | null;
+    redeem_fee_bands?: { days_lt: number; rate: string }[] | null;
+    quick_redemption?: { start: string; end: string; daily_limit_fen: number; window: string };
+  };
+  execution_price?: { value: string; date: string; source: string };
+  simulated_unit_price?: string;
+  chart: ProductChart | null;
+  charts?: Record<Period, ProductChart | null>;
+}
+
+export type ProductDetailLoader = (productId: string, period: string, productVersion?: number) => Promise<ProductDetailData>;
+const bankDetail: ProductDetailLoader = (productId, period, version) => w.get<ProductDetailData>(`/products/${encodeURIComponent(productId)}/detail?period=${period}${version ? `&product_version=${version}` : ''}`);
+const metrics = [
+  ['nav_change', '净值涨跌幅', '相对期初单位净值的变化，未计现金分红。'],
+  ['max_drawdown', '最大回撤', '区间内从高点到随后低点的最大跌幅。'],
+  ['volatility', '简单年化波动率', '按每年 252 个交易日折算，至少需要 20 个有效日收益。'],
+] as const;
+const missingReasons: Record<string, string> = {
+  AT_LEAST_TWO_OBSERVATIONS: '净值点不足',
+  AT_LEAST_TWENTY_RETURNS: '日收益样本不足',
+  DATA_QUALITY_REVIEW_REQUIRED: '数据待核对',
+};
+const categories: Record<string, string> = { cash_management: '活钱', stable: '稳健', growth: '进取', cash: '活钱', bond: '债券', mixed: '混合', equity: '权益', index: '指数' };
+const feeRate = (value: string | null | undefined) => value == null ? '未提供' : `${(Number(value) * 100).toLocaleString('zh-CN', { maximumFractionDigits: 4 })}%`;
+const openEndedFeeBand = 1_000_000;
+
+export default function ProductDetail({ productId, productVersion, productName, onClose, loadDetail = bankDetail, chartPeriod, onChartPeriod }: {
+  productId: string; productVersion?: number; productName?: string; onClose: () => void; loadDetail?: ProductDetailLoader;
+  chartPeriod?: Period; onChartPeriod?: (period: Period) => void;
+}) {
+  const periods = useWealthChoices('chart_period').map(choice => [choice.value as Period, choice.label] as const);
+  const [localPeriod, setLocalPeriod] = useState<Period>(chartPeriod ?? '1y');
+  const period = onChartPeriod ? chartPeriod ?? localPeriod : localPeriod;
+  const setPeriod = onChartPeriod ?? setLocalPeriod;
+  const [snapshot, setSnapshot] = useState<{ scope: string; data: ProductDetailData } | null>(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+  const inFlight = useRef<{ scope: string; loader: ProductDetailLoader; promise: Promise<ProductDetailData> } | null>(null);
+  const scope = JSON.stringify([productId, productVersion]);
+  const detail = snapshot?.scope === scope ? snapshot.data : null;
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError('');
+    if (inFlight.current?.scope !== scope || inFlight.current.loader !== loadDetail) {
+      const promise = loadDetail(productId, '1y', productVersion);
+      inFlight.current = { scope, loader: loadDetail, promise };
+    }
+    const request = inFlight.current;
+    request.promise
+      .then(data => { if (active) setSnapshot({ scope, data }); })
+      .catch(() => { if (active) setError('暂时无法读取该版本详情，请关闭后重试。'); })
+      .finally(() => {
+        if (inFlight.current === request) inFlight.current = null;
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, [productId, productVersion, loadDetail, scope]);
+
+  const activeChart = detail?.charts ? detail.charts[period] : period === '1y' ? detail?.chart : null;
+  const rules = detail?.rules;
+  const quickRedemption = rules?.quick_redemption;
+  const nav = detail?.latest_nav;
+  const price = detail?.execution_price;
+  const reference = detail?.source;
+  const referenceUrl = typeof reference === 'string' ? reference : reference?.url;
+  const feeBands = rules?.redeem_fee_bands;
+  const flatRedemptionRate = feeBands?.length && feeBands.every(band => Number(band.rate) === 0) ? '0'
+    : feeBands?.length === 1 && feeBands[0].days_lt === openEndedFeeBand ? feeBands[0].rate : undefined;
+  const sharpe = detail?.underlying_source_kind === 'real'
+    ? oneYearSharpe(detail.product_id, detail.one_year_sharpe) : undefined;
+  return <Modal className="wealth-modal" scope="wealth wealth-page" onDismiss={onClose}>
+    <section role="dialog" aria-modal="true" aria-label="产品详情" className="card wealth-detail">
+      <header className="wealth-detail-heading">
+        <h3>{detail?.name || productName || '产品详情'}</h3>
+      </header>
+      <span className="returns-refresh-status" role="status">{loading && detail ? '正在更新资料…' : ''}</span>
+      {error && <p role="alert">{error}</p>}
+      {!detail && !error && <p>正在读取产品资料…</p>}
+      {detail && <>
+        <p className="wealth-detail-category">{categories[detail.category || ''] || '类别待核对'} · 风险 {detail.risk_level ? `R${detail.risk_level}` : '待核对'}</p>
+        <dl className="wealth-detail-facts">
+          {(nav || price) && <div>
+            <dt>{price ? '参考净值' : '已发布净值'}</dt>
+            <dd>{price?.value ?? nav?.nav}<small>{price?.date ?? nav?.date}</small></dd>
+          </div>}
+          {!nav && !price && detail.simulated_unit_price && <div><dt>模拟计价</dt><dd>{detail.simulated_unit_price} 元／份</dd></div>}
+          <div><dt>起购金额</dt><dd>{w.money(rules?.min_amount_fen)}</dd></div>
+          <div><dt>最低持有期</dt><dd>{rules?.holding_days == null ? '待核对' : `${rules.holding_days} 天`}</dd></div>
+          <div><dt>赎回到账</dt><dd>成交后即时到账</dd></div>
+        </dl>
+        <div className="wealth-detail-terms">
+          <div className="wealth-detail-fees">
+            <span>申购费率 {feeRate(rules?.purchase_fee_rate)}</span>
+            <span>销售服务费率 {feeRate(rules?.sales_service_fee_rate)}</span>
+            {feeBands?.length && flatRedemptionRate === undefined ? <details className="wealth-redemption-fees">
+              <summary>赎回费率按持有期计费</summary>
+              <ul>{feeBands.map((band, index) => {
+                const from = feeBands[index - 1]?.days_lt;
+                const range = band.days_lt === openEndedFeeBand
+                  ? (from === undefined ? '任意持有期' : `持有满 ${from} 天`)
+                  : (from === undefined ? `持有不满 ${band.days_lt} 天` : `持有满 ${from} 天且不满 ${band.days_lt} 天`);
+                return <li key={band.days_lt}>{range} · {feeRate(band.rate)}</li>;
+              })}</ul>
+            </details> : <span>赎回费率 {feeRate(flatRedemptionRate)}</span>}
+            {referenceUrl && <a href={referenceUrl} target="_blank" rel="noreferrer"
+              aria-label={typeof reference === 'object' && reference.title ? `产品资料：${reference.title}` : undefined}>产品资料 ↗</a>}
+          </div>
+          {quickRedemption && <p>赎回时段 北京时间 {quickRedemption.start}—{quickRedemption.end}（{quickRedemption.window === 'trading_day' ? '交易日' : '自然日'}），每日限额 {w.money(quickRedemption.daily_limit_fen)}。成交后不可撤回。</p>}
+          <p>投资可能损失本金。</p>
+        </div>
+        <section className="wealth-detail-performance" aria-label="净值走势">
+          <div className="wealth-detail-period" role="group" aria-label="净值观察范围">
+            {periods.map(([key, label]) => <button type="button" key={key} className="secondary" disabled={!detail.charts && key !== '1y'} aria-pressed={period === key} onClick={() => setPeriod(key)}>{label}</button>)}
+          </div>
+          {activeChart && activeChart.points.length >= 2 ? <>
+            <p className="wealth-detail-window">{activeChart.window_start} — {activeChart.window_end}{activeChart.simulation ? ' · 模拟净值' : ''}</p>
+            <NavPerformanceChart key={period} points={activeChart.points} />
+          </> : <p className="wealth-detail-empty">该区间暂无足够的净值记录。</p>}
+          <div className="wealth-metric-grid">
+            {metrics.map(([key, label, explanation]) => {
+              const metric = activeChart?.metrics[key];
+              const value = metric?.value_percent;
+              return <article key={key}>
+                <div className="wealth-metric-label"><strong>{label}</strong><HelpTooltip label={`${label}说明`} text={explanation} /></div>
+                <p>{value == null ? '—' : `${value}%`}</p>
+                {value == null && metric?.reason && <small>{missingReasons[metric.reason] ?? '资料不足'}</small>}
+              </article>;
+            })}
+            <article><strong>近一年夏普比率</strong><p>{sharpe?.toFixed(2) ?? '—'}</p></article>
+          </div>
+          {!!activeChart?.quality_flags.length && <p className="wealth-detail-window">该区间有净值记录待核对。</p>}
+        </section>
+      </>}
+    </section>
+  </Modal>;
 }

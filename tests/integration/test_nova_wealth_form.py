@@ -126,12 +126,16 @@ async def test_planning_form_generates_baseline_and_plan_on_the_server(store, mo
         assert result['card']['fields']['cash_yuan'] == '2000.00'
         assert [c['label'] for c in result['card']['options']['candidates']] == ['测试债基']
         result = await change(db, result['card']['version'], {'products': [{'candidate_index': 1}]}, 'wealth_planning', 'NW-plan')
-        result = await change(db, result['card']['version'], {'advance': 'next_step'}, 'wealth_planning', 'NW-plan')
+        from backend.app.routers.nova import WealthViewContext, wealth_card_view
+        steps = WealthViewContext(version=result['card']['version'], completed_stages=['match', 'selected'], selection_reviewed=True)
+        await wealth_card_view('NOVA-test-session', 'NW-plan', steps, {'user_id': 'U1'}, db)
+        result = await change(db, result['card']['version'], {'budget_field': 'reserve', 'budget_fen': 0, 'advance': 'next_step'}, 'wealth_planning', 'NW-plan')
         assert calls[-1] == ('plan_portfolio', {'selected': [{'product_id': 'F01A', 'product_version': 1, 'share_class': 'A'}],
-                                                'cash_reserve_fen': 200000, 'available_cash_fen': 1_000_000})
+                                                'cash_reserve_fen': 0, 'available_cash_fen': 1_000_000})
         stored = next(item for item in result['wealth_cards'] if item['task_id'] == 'NW-plan')
         assert stored['form']['portfolio']['portfolio_id'] == 'P2'
         assert 'budget' in stored['view_context']['completed_stages']
+        assert stored['view_context']['selection_reviewed'] is True
         # 规划资金改了：原配置方案作废，规划资金之后的步骤重新进行。
         result = await change(db, result['card']['version'], {'budget_fen': 300000}, 'wealth_planning', 'NW-plan')
         stored = next(item for item in result['wealth_cards'] if item['task_id'] == 'NW-plan')
@@ -161,7 +165,7 @@ async def test_redemption_form_selects_and_fills_several_holdings_in_one_change(
         await wealth_form.sync(db, 'U1', 'NW-redeem')
         # 模型一次勾选两只并都按持仓比例 100% 赎回。
         result = await user_change(agent(db), 'wealth_redemption', 'NW-redeem', None, {'holdings': [
-            {'position_key': 'P1', 'input_mode': 'holding_ratio', 'value': '100'},
+            {'position_key': 'P1', 'input_mode': 'holding_ratio', 'value': '100', 'redemption_mode': 'quick'},
             {'position_key': 'P2', 'input_mode': 'holding_ratio', 'value': '100', 'redemption_mode': 'standard'}]})
         card_view = result['card']
         assert [c['position_key'] for c in card_view['options']['candidates']] == ['P1', 'P2']
@@ -175,6 +179,12 @@ async def test_redemption_form_selects_and_fills_several_holdings_in_one_change(
                                    {'holdings': [{'position_key': 'P1', 'input_mode': 'units', 'value': '500'}]})
         assert 'holdings' in result['card']['fields']['completed_stages'] and not result['card']['pending_backtrack']
         assert {i['position_key']: i['value'] for i in result['card']['fields']['holding_inputs']} == {'P1': '500', 'P2': '100'}
+        result = await user_change(user(db), 'wealth_redemption', 'NW-redeem', result['card']['version'],
+                                   {'holdings': [{'position_key': 'P1', 'input_mode': 'market_value', 'value': None}]})
+        stored = next(item for item in result['wealth_cards'] if item['task_id'] == 'NW-redeem')
+        inputs = stored['view_context']['redemption_inputs']
+        assert (inputs['P1']['mode'], inputs['P1']['value'], inputs['P1']['redemption']) == ('market_value', '', 'quick')
+        assert inputs['P2']['value'] == '100'
         # 取消勾选：勾选步骤要重新完成，这只持仓的输入随之清除。
         result = await user_change(user(db), 'wealth_redemption', 'NW-redeem', result['card']['version'],
                                    {'holdings': [{'position_key': 'P2'}], 'selection': 'remove'})

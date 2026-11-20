@@ -42,12 +42,15 @@ def overview(replay,query,scope):
     ids=sorted(replay.errors)
     amount,rate=measure(replay,ids,start,end)
     points=[]
+    has_valuation_gap=False
     for offset in range((end-start).days+1):
         day=start+timedelta(days=offset)
-        _,value=measure(replay,ids,start,day)
+        profit,value=measure(replay,ids,start,day)
+        has_valuation_gap=has_valuation_gap or profit is None
         points.append({'date':day.isoformat(),'rate_percent':value})
     notice=('收益记录暂时无法核对，已有资金和持仓不受影响。' if any(replay.errors.values()) else
-        '部分净值尚未更新，收益暂不可用。' if amount is None else '')
+        '缺少可核验净值，区间收益暂不可用。' if amount is None else
+        '部分日期缺少可核验净值，收益曲线暂时留空。' if has_valuation_gap else '')
     positions=[]
     if query.period=='day':
         orders,lots,settlements,versions,navs,now=replay.source

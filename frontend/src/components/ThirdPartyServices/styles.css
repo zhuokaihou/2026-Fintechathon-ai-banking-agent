@@ -1,7 +1,6 @@
 .third-party { container: services / inline-size; display: grid; gap: 20px; min-width: 0; color: #171b30; }
-.third-party .third-party-title, .third-party .section-heading { display: flex; align-items: start; justify-content: space-between; flex-wrap: wrap; gap: 16px; }
-.third-party .third-party-title h1 { margin: 6px 0 10px; font-size: 28px; line-height: 1.3; letter-spacing: -.5px; color: #171b30; }
-.third-party .third-party-title p:not(.eyebrow), .third-party .flower-hero p { color: #667085; margin: 0; max-width: 660px; font-size: 13px; line-height: 1.7; }
+.third-party .section-heading { display: flex; align-items: start; justify-content: space-between; flex-wrap: wrap; gap: 16px; }
+.third-party .flower-hero p { color: #667085; margin: 0; max-width: 660px; font-size: 13px; line-height: 1.7; }
 .third-party .eyebrow { margin: 0; color: #287544; font-size: 11px; font-weight: 700; letter-spacing: 1.5px; text-transform: uppercase; }
 .third-party h2 { color: #171b30; font-size: 18px; line-height: 1.4; }
 .third-party .hint, .third-party small { color: #667085; font-size: 12px; line-height: 1.7; }

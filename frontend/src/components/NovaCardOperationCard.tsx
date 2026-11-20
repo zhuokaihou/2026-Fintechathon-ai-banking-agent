@@ -21,7 +21,7 @@ const errorText = requestFeedback;
 const SETTING_TABS = new Set<bank.CardAction>(['card_set_transaction_limits', 'card_adjust_credit_limit', 'card_set_channels']);
 const DANGER = new Set<bank.CardAction>(['card_report_lost', 'card_cancel_virtual']);
 type Props = { task: NovaChatCardTask; sessionId: string; disabled: boolean;
-  onUpdated: (tasks: NovaChatCardTask[]) => void; onActivity?: () => void };
+  onUpdated: (tasks: NovaChatCardTask[], nextCardId?: string) => void; onActivity?: () => void };
 
 /** 卡片写入：本人在卡上的修改与 NOVA 的 manage_task_card 进入同一个服务端处理器。 */
 function useCardWriter({ task, sessionId, disabled, onUpdated }: Props) {
@@ -34,8 +34,8 @@ function useCardWriter({ task, sessionId, disabled, onUpdated }: Props) {
     setBusy(true); setError('');
     try {
       const result = await changeNovaTaskCard(sessionId, view.card_type, task.entry_id, view.version, changes);
-      onUpdated(result.card_operations ?? []);
       const card = result.card as { notice?: string | null } | null;
+      onUpdated(result.card_operations ?? [], result.card_id);
       if (card?.notice) setError(card.notice);
     } catch (err) { setError(errorText(err)); }
     finally { setBusy(false); }

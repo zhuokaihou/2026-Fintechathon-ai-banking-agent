@@ -107,6 +107,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         workers.append(asyncio.create_task(wealth_task_loop(AsyncSessionLocal), name="wealth-dag-loop"))
         from .services.audit.writer import recovery_loop
         workers.append(asyncio.create_task(recovery_loop(AsyncSessionLocal), name="audit-recovery-loop"))
+        from .services.bank.wealth_market import MarketUpdates, enabled as market_enabled
+        app.state.market_updates = MarketUpdates(AsyncSessionLocal)
+        if market_enabled():
+            workers.append(asyncio.create_task(app.state.market_updates.run(), name="wealth-market-loop"))
         logger.info("AI Banking Agent API 启动完成 🚀")
         yield
     finally:
@@ -170,6 +174,8 @@ app.include_router(cards_router)
 app.include_router(bills_router)
 app.include_router(wealth_bank_router)
 app.include_router(wealth_router)
+from .routers.wealth_market import router as wealth_market_router
+app.include_router(wealth_market_router)
 app.include_router(system_router)
 app.include_router(nova_router)
 from .routers.nova_bills import router as nova_bills_router

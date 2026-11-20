@@ -86,12 +86,8 @@
 .transfers-page .transfer-form .span-2 {grid-column:1/-1}
 .transfers-page .transfer-form > p {margin:0}
 .transfers-page .transfer-field {display:grid;gap:8px;min-width:0}
-.transfers-page .transfer-field-head {display:flex;align-items:center;justify-content:space-between;gap:12px;color:#475467;font-size:13px}
 .transfers-page .transfer-field-label {color:#475467;font-size:13px;line-height:1.7}
-.transfers-page .transfer-segmented {display:inline-flex;gap:2px;padding:3px;border:1px solid #dcdfe6;border-radius:999px;background:#fff}
-.transfers-page .transfer-segmented button {min-height:32px;padding:6px 16px;border:0;background:transparent;color:#475467;font-size:13px}
-.transfers-page .transfer-segmented button[aria-pressed=true] {background:#171b30;color:#fff}
-.transfers-page .transfer-schedule {display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.home-workspace .transfers-page .transfer-timing .transfer-schedule {display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .transfers-page .transfer-schedule input {flex:0 1 240px}
 .transfers-page .transfer-submit {display:flex;flex-wrap:wrap;align-items:center;gap:12px}
 .transfers-page .transfer-text-actions button {width:auto;min-width:0;height:auto;padding:6px 12px;font-size:13px;background:transparent;border-color:transparent;color:#087785}
@@ -131,22 +127,50 @@
  .transfers-page .transfer-form {grid-template-columns:minmax(0,1fr)}
 }
 
-/* ---------- 两列各自往下排：卡片高度不同也不会留空白 ---------- */
-.transfers-page > .transfer-board {display:grid;grid-template-columns:minmax(0,1fr);gap:20px;align-items:start;margin-bottom:20px}
-.transfers-page .transfer-col {display:contents}
-.transfers-page .transfer-accounts {order:1}
-.transfers-page .transfer-compose {order:2}
-.transfers-page .transfer-request-create {order:3}
-.transfers-page .transfer-request-list {order:4}
+/* The action card comes first when the available workspace narrows. */
+.transfers-page > .transfer-board {
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  gap:20px;
+  align-items:start;
+  margin-bottom:20px;
+}
+.transfers-page .transfer-workspace {padding:0}
+.transfers-page .transfer-panel {padding:clamp(16px,3cqi,28px)}
+.transfers-page .transfer-panel[hidden] {display:none}
+.transfers-page .transfer-compose > .workbench-confirmation {
+  margin:20px 0 0;
+  padding-top:20px;
+  border-top:1px solid #e7e9f0;
+}
+.transfers-page .transfer-dialogue {
+  margin-top:24px;
+  padding-top:16px;
+  border-top:1px solid #e7e9f0;
+}
+.transfers-page .transfer-dialogue summary {cursor:pointer;color:#087785;font-weight:650}
+.transfers-page .transfer-dialogue[open] summary {margin-bottom:12px}
+.transfers-page .transfer-request-list .history > li {flex-wrap:wrap;min-width:0}
+.transfers-page .transfer-request-list .workbench-confirmation {flex:1 0 100%;margin:12px 0 0}
+.transfers-page .payment-request-highlight {scroll-margin-block:16px}
 @container transfers-page (min-width:900px) {
- .transfers-page > .transfer-board {grid-template-columns:repeat(2,minmax(0,1fr))}
- .transfers-page .transfer-col {display:grid;gap:20px;align-content:start;min-width:0}
+  .transfers-page > .transfer-board {grid-template-columns:minmax(0,2fr) minmax(240px,1fr)}
 }
 
-/* Keep the generated confirmation with its originating form at every width. */
-.transfers-page .transfer-compose-stack {display:grid;gap:20px;min-width:0;order:2}
-.transfers-page .transfer-compose-stack .transfer-task {margin-bottom:0}
-.transfers-page .transfer-compose-stack > .transfer-compose {order:0}
-.transfers-page .transfer-compose-stack > .transfer-task {order:1}
+.transfers-page .transfer-compose form {margin-bottom:0}
+.transfers-page .transfer-recipient-actions {display:flex;justify-content:flex-end}
+.transfers-page .transfer-recipient-actions .transfer-text-actions button {
+  width:auto;
+  min-width:fit-content;
+  height:auto;
+  padding-inline:12px;
+}
 
-.transfers-page .transfer-compose > .workbench-confirmation {margin:20px 0 0;padding-top:20px;border-top:1px solid #e7e9f0}
+
+.transfers-page .transfer-new-draft {margin-top:12px}
+.transfers-page .transfer-workspace .transfer-compose [hidden] {display:none}
+.transfers-page .transfer-request-list .history > li > strong {font-variant-numeric:tabular-nums}
+.transfers-page .transfer-request-list .history > li > span {overflow-wrap:anywhere}
+
+.transfers-page :is(.transfer-submit, .transfer-task .confirm) > button:not(.secondary),
+.transfers-page .transfer-wide-button {background:#087785;border-color:#087785;color:#fff}

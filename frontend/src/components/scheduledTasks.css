@@ -1,4 +1,4 @@
-.scheduled-tasks-page{display:grid;gap:20px;max-width:1080px;margin:0 auto;padding-bottom:40px}
+.scheduled-tasks-page{display:grid;gap:20px;min-width:0;padding-bottom:40px}
 .scheduled-tasks-create,.scheduled-tasks-list{padding:24px}
 .scheduled-tasks-create form{display:grid;gap:14px;max-width:650px}
 .scheduled-tasks-create label{display:grid;gap:8px;font-weight:600}
@@ -20,3 +20,11 @@
 .scheduled-tasks-lock small{color:#52637a;font-weight:400}
 .scheduled-tasks-list li small.scheduled-tasks-lock-state{color:#3b4a8f}
 .scheduled-tasks-actions{display:flex;gap:8px;flex-wrap:wrap}
+
+
+.scheduled-tasks-create summary,.scheduled-tasks-group summary {cursor:pointer;font-weight:700}
+.scheduled-tasks-create[open] summary,.scheduled-tasks-group[open] summary {margin-bottom:14px}
+.scheduled-tasks-list-head {flex-wrap:wrap}
+.scheduled-tasks-list-head h2 {margin:0}
+.scheduled-tasks-list li {border-width:0 0 1px;border-radius:0;padding-inline:0}
+.scheduled-tasks-actions .scheduled-tasks-refresh { min-inline-size: 6.5em; white-space: nowrap; }

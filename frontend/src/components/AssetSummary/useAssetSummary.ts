@@ -10,10 +10,10 @@ export function useAssetSummary(userId:string|null,revision:number,page:string|n
   const snapshot=useSyncExternalStore(store.subscribe,store.getSnapshot);
   useEffect(()=>{store.setOwner(userId);return()=>store.setOwner(null);},[store,userId]);
   useEffect(()=>{
-    if(previousRevision.current!==revision){store.invalidate();previousRevision.current=revision;}
+    if(previousRevision.current!==revision){store.invalidate({retainData:true});previousRevision.current=revision;}
     if(!userId)return;
     if(page)void store.refresh(userId);
-    const unsubscribe=subscribeAssetSummaryChanges(()=>{store.invalidate();if(page)void store.refresh(userId);});
+    const unsubscribe=subscribeAssetSummaryChanges(scopeChanged=>{store.invalidate({retainData:!scopeChanged});if(page)void store.refresh(userId);});
     const timer=page?window.setInterval(()=>void store.refresh(userId,{background:true}),5000):null;
     return()=>{unsubscribe();if(timer!==null)window.clearInterval(timer);};
   },[store,userId,revision,page]);

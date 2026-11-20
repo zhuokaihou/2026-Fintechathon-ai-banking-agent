@@ -1,6 +1,15 @@
+.wealth-returns .returns-period-tabs {
+  --workspace-tab-accent:#6528a3;
+  justify-content:center;
+  gap:0 clamp(10px,2vw,28px);
+  padding-inline:8px;
+}
+.wealth-returns .returns-period-tabs > button {white-space:nowrap}
+
 .wealth-returns { min-width:0; margin:20px 0; }
 .returns-heading { display:flex; justify-content:space-between; gap:16px; align-items:flex-start; }
 .returns-heading h2 { margin:0 0 8px; }
+.returns-refresh-status { margin-inline-start:auto; color:#536176; font-size:12px; white-space:nowrap; }
 .returns-heading p { margin-top:0; }
 .returns-heading button { white-space:nowrap; }
 .returns-controls { display:grid; grid-template-columns:1fr 1.3fr 1fr; gap:14px; margin:22px 0 16px; }
@@ -9,9 +18,10 @@
 .returns-periods { display:flex; flex-wrap:wrap; gap:8px; }
 .returns-periods button { min-width:60px; }
 .returns-periods button[aria-pressed="true"] { background:#3157e8; color:white; }
-.returns-summary { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin:20px 0; }
+.returns-summary { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin:20px 0; container-type:inline-size; }
 .returns-summary > div { padding:16px; background:#f5f7fc; border-radius:12px; }
 .returns-summary dt { color:#667085; font-size:13px; }
+.returns-rate-label { display:flex; align-items:center; gap:6px; }
 .returns-summary dd { margin:8px 0 0; font-weight:650; font-size:clamp(18px,2vw,28px); overflow-wrap:anywhere; }
 .wealth-returns .returns-note { color:#667085; font-size:12px; line-height:1.7; overflow-wrap:anywhere; }
 .returns-calendar { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:6px; }

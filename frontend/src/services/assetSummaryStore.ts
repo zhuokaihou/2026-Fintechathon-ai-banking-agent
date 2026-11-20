@@ -15,10 +15,16 @@ export class AssetSummaryStore {
   subscribe=(listener:()=>void)=>{this.listeners.add(listener);return()=>{this.listeners.delete(listener);};};
   private publish(state:AssetSummaryState){this.state=state;for(const notify of this.listeners)notify();}
   setOwner(owner:string|null){if(owner!==this.state.owner){this.generation++;this.pending=null;this.publish(empty(owner));}}
-  invalidate(){this.generation++;this.pending=null;this.publish(empty(this.state.owner));}
+  invalidate({retainData=false}:{retainData?:boolean}={}){
+    this.generation++;this.pending=null;
+    if(!retainData)this.publish(empty(this.state.owner));
+  }
   refresh(owner:string,{background=false}:{background?:boolean}={}):Promise<void>{
     this.setOwner(owner);
-    if(this.pending)return this.pending;
+    if(this.pending){
+      if(!background&&!this.state.loading)this.publish({...this.state,loading:true});
+      return this.pending;
+    }
     const generation=++this.generation;
     // 定时回读已有资产时保持展示稳定；首次读取和主动刷新仍提示加载。
     if(!background||!this.state.data)this.publish({...this.state,loading:true,error:''});

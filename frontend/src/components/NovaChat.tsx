@@ -10,7 +10,7 @@ import {appendVoiceText} from '../utils/voiceInput';
 import {getNovaExecutionQueue,advanceNovaExecutionQueue,stopNovaExecutionQueue,type NovaExecutionQueue} from '../services/nova';
 import {createPortal} from 'react-dom';
 import {getNovaWealthCards,deleteNovaConversation,type NovaWealthCard as WealthCard} from '../services/nova';
-import { FormEvent, useEffect, useRef, useState, lazy, Suspense } from 'react';
+import { FormEvent, type MutableRefObject, useEffect, useLayoutEffect, useRef, useState, lazy, Suspense } from 'react';
 import NovaMarkdown from './NovaMarkdown';
 import NovaTransferCard from './NovaTransferCard';
 import NovaCollectionCard from './NovaCollectionCard';
@@ -46,7 +46,7 @@ const TOOL_LABELS: Record<string, string> = {
   list_payment_requests: '现有收款申请',
   search_wealth_products:'理财产品检索',get_wealth_product:'理财产品资料',compare_wealth_products:'理财产品比较',get_wealth_positions:'理财持仓',get_wealth_returns:'理财收益',get_wealth_assets:'理财资产概览',get_wealth_risk_assessment:'风险评估状态',
   get_bill_catalog: '商户、标签与分类规则', list_bill_anomalies: '账单异常核对',
-  preview_bill_merchant_change: '商户变更预览', 
+  preview_bill_merchant_change: '商户变更预览',
   get_budget_status: '预算与预警', list_forecast_reviews: '预测复盘', list_recurring_records: '周期收支',
 };
 const VISIBLE_TOOL_NAMES = new Set(Object.keys(TOOL_LABELS).filter(name => name !== 'describe_bank_capabilities'));
@@ -189,12 +189,13 @@ function promptsFor(context: NovaPageContext): Prompt[] {
   return prompts;
 }
 
-export default function NovaChat({ headerControls, name, userId, open, onClose, onNavigate, pageContext, onTransferActivity, promptRequest, onPromptHandled, onBillNavigate }: {
+export default function NovaChat({ headerControls, name, userId, open, onClose, onNavigate, pageContext, onTransferActivity, promptRequest, onPromptHandled, onBillNavigate, prepareLogoutRef }: {
   headerControls?:HTMLElement|null; name: string; userId: string; open: boolean; onClose: () => void; pageContext: NovaPageContext;
   onNavigate: (section: 'transfer' | 'insights' | 'wealth' | 'cards' | 'subscriptions' | 'services') => void;
   onReviewCardOperation?: (operationId: string) => void;
   onTransferActivity?: () => void;
   promptRequest?: NovaPromptRequest | null;
+  prepareLogoutRef: MutableRefObject<(() => Promise<void>) | null>;
   onPromptHandled?: (id: string) => void;
   onBillNavigate:(target:BillResultTarget)=>void;
 }) {
@@ -315,8 +316,11 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
   const bottom = useRef<HTMLDivElement>(null);
   const composerInput = useRef<HTMLInputElement>(null);
   const body = useRef<HTMLDivElement>(null);
+  const composerArea = useRef<HTMLDivElement>(null);
   const taskAnchors = useRef<Record<string, HTMLDivElement | null>>({});
   const [pinnedTaskIds, setPinnedTaskIds] = useState<string[]>([]);
+  const signingOut = useRef(false);
+  const nextConversationKey = 'nova-next-conversation:' + userId;
   useEffect(() => () => { request.current?.abort(); }, []);
   useEffect(() => {
     let cancelled = false;
@@ -325,21 +329,21 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
     listNovaConversations().then(async items => {
       if (cancelled) return;
       setConversations(items);
-      if (!items.length) return;
-      const [conversation, session] = await Promise.all([
-        getNovaConversation(items[0].session_id), getNovaTaskSession(items[0].session_id),
-      ]);
+      const preparedId = localStorage.getItem(nextConversationKey);
+      const sessionId = preparedId === null ? items[0]?.session_id : items.find(item => item.session_id === preparedId)?.session_id;
+      if (!sessionId) return;
+      const [conversation, session] = await Promise.all([getNovaConversation(sessionId), getNovaTaskSession(sessionId)]);
       if (!cancelled) {
-        setActiveConversationId(items[0].session_id);
+        setActiveConversationId(sessionId);
         setMessages(conversation.messages);
         setTaskSession(session);
       }
+    }).then(() => {
+      if (!cancelled && !signingOut.current) localStorage.removeItem(nextConversationKey);
     }).catch(() => { if (!cancelled) setError('读取历史对话失败，请稍后重试。'); })
       .finally(() => { if (!cancelled) setLoadingConversation(false); });
     return () => { cancelled = true; };
-  }, [userId]);
-  useEffect(() => { bottom.current?.scrollIntoView({ block: 'nearest' }); }, [messages, busy, open]);
-
+  }, [nextConversationKey]);
   const visibleTasks = taskSession?.transfer_tasks.filter(task => task.status !== 'CANCELLED') || [];
   const taskGroups = new Map<number, NovaTransferTask[]>();
   for (const task of visibleTasks) {
@@ -618,6 +622,55 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
   function submit(event: FormEvent) { event.preventDefault(); void send(input); }
   // 吉祥物跟随界面：还没有消息、显示“今天想办理什么？”时在正中间，有消息后移到右侧。
   const isNewConversation = messages.length === 0;
+  const hasSavedContent = !isNewConversation || !!executionQueue ||
+    billActions.length > 0 || billResults.length > 0 || wealthCards.length > 0 ||
+    [taskGroups, collectionGroups, paymentRequestGroups, scheduledGroups, shopGroups,
+      calendarGroups, subscriptionGroups, cardOperationGroups].some(group => group.size > 0);
+  useLayoutEffect(() => {
+    prepareLogoutRef.current = async () => {
+      signingOut.current = true;
+      request.current?.abort();
+      const emptyConversation = hasSavedContent ? '' : activeConversationId ?? localStorage.getItem(nextConversationKey) ?? '';
+      localStorage.setItem(nextConversationKey, emptyConversation);
+      if (!hasSavedContent) return;
+      setLoadingConversation(true);
+      try {
+        const created = await createNovaConversation({ timeout: 2500 });
+        localStorage.setItem(nextConversationKey, created.session_id);
+      } catch {
+        // The empty selection still opens a blank chat if the service was unreachable at sign-out.
+      }
+    };
+    return () => { prepareLogoutRef.current = null; };
+  }, [activeConversationId, hasSavedContent, nextConversationKey, prepareLogoutRef]);
+  const hasConversationContent = hasSavedContent || !!error;
+  const showExamples = !hasConversationContent && !loadingConversation && !busy;
+  useLayoutEffect(() => {
+    const area = composerArea.current;
+    const viewport = body.current;
+    const panel = area?.parentElement;
+    if (!open || !hasConversationContent || !area || !viewport || !panel) return;
+
+    let height = 0;
+    const updateClearance = () => {
+      const nextHeight = area.offsetHeight;
+      if (height === nextHeight) return;
+      const wasAtEnd = viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 2;
+      height = nextHeight;
+      panel.style.setProperty('--nova-composer-height', `${height}px`);
+      if (wasAtEnd) viewport.scrollTop = viewport.scrollHeight;
+    };
+    updateClearance();
+    const observer = new ResizeObserver(updateClearance);
+    observer.observe(area);
+    return () => {
+      observer.disconnect();
+      panel.style.removeProperty('--nova-composer-height');
+    };
+  }, [open, hasConversationContent]);
+  useEffect(() => {
+    if (hasConversationContent) bottom.current?.scrollIntoView({ block: 'nearest' });
+  }, [messages, busy, open, hasConversationContent]);
   const mascotState: NovaMascotState = busy ? 'thinking' : (composerFocused || input.trim() ? 'typing' : 'waiting');
   const voiceStage=voicePhase==='permission'?'正在打开麦克风…':voicePhase==='recording'?'录音中，松开发送':
     voicePhase==='processing'?'正在识别语音…':busy?'NOVA 正在处理…':speech.active!==null?'正在朗读，点击停止或开始新一轮录音':
@@ -631,7 +684,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
     onPromptHandled?.(promptRequest.id);
   }, [promptRequest, userId, open, busy, loadingConversation, queueBusy]);
   if (!open) return null;
-  const handoffButton=<button type="button" className="nova-handoff-button" disabled={busy||loadingConversation||queueBusy||!activeConversationId||!presentation.canHandoff(activeConversationId)} title="保留输入，转到对应工作台继续；结束当前Agent任务并取消后续队列" onClick={()=>{if(activeConversationId)void presentation.handoff(activeConversationId);}}>人工接管</button>;
+  const handoffButton=<button type="button" className="nova-handoff-button" disabled={busy||loadingConversation||queueBusy||!activeConversationId||!presentation.canHandoff(activeConversationId)} title="转到工作台继续，取消尚未开始的后续任务" onClick={()=>{if(activeConversationId)void presentation.handoff(activeConversationId);}}>人工接管</button>;
   const historyButton=<button type="button" className="nova-history-toggle" title="展开新建对话和历史记录" aria-expanded={showHistory} aria-controls="nova-history" onClick={() => { setShowHistory(value => !value); setShowHelp(false); }}>＋ 新建/历史对话 <svg className="nova-history-chevron" aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="m4 6 4 4 4-4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg></button>;
   const historyMenu=showHistory && <nav id="nova-history" className="nova-conversation-nav" aria-label="NOVA 对话历史">
         <button type="button" className="secondary" disabled={busy || loadingConversation} onClick={() => void newConversation()}>＋ 新建对话</button>
@@ -642,7 +695,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
             title={conversation.title}>{conversation.title}</button><button className="nova-history-remove" type="button" aria-label={`删除对话：${conversation.title}`} disabled={busy||loadingConversation} onClick={()=>void presentation.confirm('永久移除这段对话？',`将删除“${conversation.title}”的聊天记录及相关草稿缓存，无法恢复。已成交银行记录、资金和审计保留。`,'确认永久移除').then(yes=>{if(yes)setDeleteTarget(conversation);})}>×</button></div>)}
         </div>
       </nav>;
-  return <aside id="nova-panel" className="agent-panel" aria-label="NOVA 对话">
+  return <aside id="nova-panel" className={hasConversationContent ? 'agent-panel has-conversation' : 'agent-panel'} aria-label="NOVA 对话">
       <NovaMascot state={mascotState} started={!isNewConversation} />
       <div className="agent-head"><div><div className="nova-title-row"><strong>NOVA</strong>{!headerControls&&handoffButton}{!headerControls&&historyButton}</div><small>你的银行智能体</small></div><button className="icon-button" aria-label="收起 NOVA" onClick={()=>{speech.stop();onClose();}}>×</button></div>
       {!headerControls&&historyMenu}
@@ -675,7 +728,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
             })}
           </div>
         </div>}
-        {messages.length === 0 && !error && <div className="nova-empty" aria-label={`${name}的银行助手`}><div className="eyebrow">YOUR AI BANKING AGENT</div><h1>今天想办理什么？</h1><p>查账、转账、管理财务，直接告诉 NOVA。</p><nav className="nova-topic-ribbon" aria-label="业务场景">
+        {showExamples && <div className="nova-empty" aria-label={`${name}的银行助手`}><div className="eyebrow">YOUR AI BANKING AGENT</div><h1>今天想办理什么？</h1><p>查账、转账、管理财务，直接告诉 NOVA。</p><nav className="nova-topic-ribbon" aria-label="业务场景">
           {([['cards', '💳 账户与卡片'], ['insights', '🧾 账单洞察'], ['wealth', '📈 理财'], ['transfer', '🔁 转账'], ['subscriptions', '🔄 订阅'], ['services', '🛍️ 生活服务']] as const).map(([section, label]) =>
             <button key={section} type="button" data-destination={section} onClick={() => onNavigate(section)}>{label}</button>)}
         </nav></div>}
@@ -757,12 +810,12 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
         </div>
         </div>
       </div>
-      <div className="nova-composer-area">
-      <div className="agent-controls">
+      <div className="nova-composer-area" ref={composerArea}>
+      {showExamples && <div className="agent-controls">
         <div className="nova-guide-row">
           <button type="button" className="nova-help-toggle" aria-expanded={showHelp} aria-controls="nova-help" onClick={() => { setShowHelp(value => !value); setShowHistory(false); }}>{showHelp ? '收起示例' : '更多示例'} <span aria-hidden="true">{showHelp ? '−' : '+'}</span></button>
         </div>
-        {!showHelp && messages.length === 0 && pageContext.page !== 'home' && <div className="nova-quick-prompts" aria-label="快捷提问">
+        {!showHelp && pageContext.page !== 'home' && <div className="nova-quick-prompts" aria-label="快捷提问">
           {prompts.slice(0, 2).map(prompt => <button type="button" key={prompt.text} className="nova-chip" disabled={busy || loadingConversation} onClick={() => void send(prompt.text)}>问：{prompt.label}</button>)}
         </div>}
         {showHelp && <div id="nova-help" className="nova-help">
@@ -774,11 +827,10 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
           <div className="nova-workspace-links" aria-label="打开工作台">
             {(['transfer', 'insights', 'wealth'] as const).map((section, index) => <button type="button" key={section} onClick={() => { onNavigate(section); setShowHelp(false); }}>打开{['转账与收款', '账单洞察', '理财规划'][index]} <span aria-hidden="true">→</span></button>)}
           </div>
-          <p>账户资金与交易均为模拟。卡片变更会先生成预览，需在卡片页核对、确认；转账与理财需求会生成待确认任务；理财问卷由本人填写，申购和赎回各自独立确认及MFA。</p>
         </div>}
-      </div>
+      </div>}
 
-      {!showHelp&&messages.length===0&&pageContext.page==='home'&&<div className="nova-home-suggestions" aria-label="开始对话">
+      {showExamples&&!showHelp&&pageContext.page==='home'&&<div className="nova-home-suggestions" aria-label="开始对话">
         {HOME_PROMPTS.map(prompt=><button type="button" key={prompt.text} disabled={busy||loadingConversation} title="填入输入框，编辑后发送" onClick={()=>{setInput(prompt.text);composerInput.current?.focus();}}>{prompt.label}<span aria-hidden="true">↗</span></button>)}
       </div>}
       <div className="nova-voice-mode-bar">
@@ -789,8 +841,12 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
         {voiceMode&&<span role="status">{voiceStage}</span>}
       </div>
       <div className="nova-composer-row">
-      <form className="agent-compose" onSubmit={event=>{if(voiceBusy)event.preventDefault();else submit(event);}}><input ref={composerInput} onFocus={() => setComposerFocused(true)} onBlur={() => setComposerFocused(false)} aria-label="向 NOVA 提问" maxLength={2000} value={input} disabled={busy || loadingConversation} onChange={event => setInput(event.target.value)} placeholder="输入你的问题和需求"/><NovaVoiceInput key={`${userId}:${activeConversationId??'new'}`} disabled={busy||loadingConversation||queueLock.current} cancelSignal={voiceCancelSignal} onStart={()=>{speech.stop();speech.prepare();voiceModeRef.current=true;setVoiceMode(true);}} onPhaseChange={setVoicePhase} onBusy={setVoiceBusy} onText={text=>{const next=appendVoiceText(input,text);if(next===null||busy||loadingConversation||queueLock.current||request.current)return false;void send(next);return true;}}/><button type="submit" aria-label="发送" disabled={busy || loadingConversation || voiceBusy || !input.trim()}>↑</button></form>
-      <button type="button" className="nova-help-toggle nova-composer-side-help" aria-expanded={showHelp} aria-controls="nova-help" onClick={()=>{setShowHelp(value=>!value);setShowHistory(false);}}>{showHelp?'收起示例':'更多示例'} <span aria-hidden="true">{showHelp?'−':'+'}</span></button>
+      <form className="agent-compose" onSubmit={event=>{if(voiceBusy)event.preventDefault();else submit(event);}}>
+        <input ref={composerInput} onFocus={() => setComposerFocused(true)} onBlur={() => setComposerFocused(false)} aria-label="向 NOVA 提问" maxLength={2000} value={input} disabled={busy || loadingConversation} onChange={event => setInput(event.target.value)} placeholder="输入你的问题和需求"/>
+        <NovaVoiceInput key={`${userId}:${activeConversationId??'new'}`} disabled={busy||loadingConversation||queueLock.current} cancelSignal={voiceCancelSignal} onStart={()=>{speech.stop();speech.prepare();voiceModeRef.current=true;setVoiceMode(true);}} onPhaseChange={setVoicePhase} onBusy={setVoiceBusy} onText={text=>{const next=appendVoiceText(input,text);if(next===null||busy||loadingConversation||queueLock.current||request.current)return false;void send(next);return true;}}/>
+        <button type="submit" aria-label="发送" disabled={busy || loadingConversation || voiceBusy || !input.trim()}>↑</button>
+      </form>
+      {showExamples && <button type="button" className="nova-help-toggle nova-composer-side-help" aria-expanded={showHelp} aria-controls="nova-help" onClick={()=>{setShowHelp(value=>!value);setShowHistory(false);}}>{showHelp?'收起示例':'更多示例'} <span aria-hidden="true">{showHelp?'−':'+'}</span></button>}
       </div>
       </div>
   </aside>;

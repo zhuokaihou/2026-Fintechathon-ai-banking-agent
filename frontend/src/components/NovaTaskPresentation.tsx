@@ -4,7 +4,7 @@ import {createPortal} from 'react-dom';
 import {apiClient} from '../services/api';
 import {flushNovaWealthView} from '../services/nova';
 import {selectHandoffCandidate} from './novaHandoffCandidate';
-import {offerManualPrefill,clearManualPrefill} from '../services/manualPrefill';
+import {clearManualPrefill} from '../services/manualPrefill';
 import {agentDrafts,manualDrafts} from '../services/wealthManualDraft';
 import './novaTaskPresentation.css';
 
@@ -43,7 +43,9 @@ function LiveTask({item,onToggle,onComplete,onCancel,onFocus,onRecover,onResume,
  let node=item.node;
  if(isValidElement(node)){
   const props=(node as ReactElement<Record<string,unknown>>).props;
-  node=cloneElement(node as ReactElement<Record<string,unknown>>,{disabled:!!props.disabled||!!item.uncertain||item.meta.ready===false||!!item.meta.blocked,onUpdated:(updated:unknown)=>{(props.onUpdated as ((value:unknown)=>void)|undefined)?.(updated);window.dispatchEvent(new CustomEvent('nova-task-updated',{detail:{key:item.meta.key}}));}});
+  node=cloneElement(node as ReactElement<Record<string,unknown>>,{disabled:!!props.disabled||!!item.uncertain||item.meta.ready===false||!!item.meta.blocked,
+    ...(item.meta.destination==='wealth'?{collapsed}:{}),
+    onUpdated:(updated:unknown)=>{(props.onUpdated as ((value:unknown)=>void)|undefined)?.(updated);window.dispatchEvent(new CustomEvent('nova-task-updated',{detail:{key:item.meta.key}}));}});
  }
  // 人工接管后任务卡只留摘要；内容已带入对应页面的原表单，由本人在页面继续。
  const handedOff=item.handedOff||item.meta.released?.mode==='manual';
@@ -61,7 +63,7 @@ function LiveTask({item,onToggle,onComplete,onCancel,onFocus,onRecover,onResume,
   }}>
   <header className="nova-task-header"><div><h3>{item.meta.label}</h3><small>{item.completed?'已完成':item.meta.summary??(finished?'已完成':'待本人办理')}</small></div><div className="nova-task-controls"><button type="button" className="secondary" aria-expanded={!collapsed} onClick={onToggle}>{collapsed?'展开':'折叠'}</button>{!finished&&<button type="button" disabled={item.uncertain||item.meta.ready===false} aria-label={`结束${item.meta.label}`} onClick={onCancel}>×</button>}</div></header>
   {item.uncertain&&<p role="alert">接管状态尚未核实，请先核对，暂不重复办理。<button onClick={onRecover}>核对接管状态</button></p>}
-  <div hidden={collapsed}><TaskCompletionContext.Provider value={onComplete}><DraftContext.Provider value={item.draft}><TaskErrorBoundary key={item.meta.key}><Suspense fallback={<p>正在恢复任务表单…</p>}>{node}</Suspense></TaskErrorBoundary></DraftContext.Provider></TaskCompletionContext.Provider></div>
+  <div className="nova-task-body" hidden={collapsed}><TaskCompletionContext.Provider value={onComplete}><DraftContext.Provider value={item.draft}><TaskErrorBoundary key={item.meta.key}><Suspense fallback={<p>正在恢复任务表单…</p>}>{node}</Suspense></TaskErrorBoundary></DraftContext.Provider></TaskCompletionContext.Provider></div>
   {draftSync&&<small role="status">{draftSync==='saving'?'正在同步填写内容…':draftSync==='saved'?'填写内容已同步':'填写内容同步失败，请重试'}</small>}
  </section>;
 }
@@ -80,7 +82,7 @@ export function NovaPresentationProvider({children}:{children:ReactNode}){
  },[workbench,capture]);
  useLayoutEffect(()=>{
   const body=workbench?.closest<HTMLElement>('.agent-body');if(!body)return;
-  const update=()=>workbench?.style.setProperty('--nova-body-height',`${body.clientHeight-48}px`);
+  const update=()=>workbench?.style.setProperty('--nova-body-height',`${body.clientHeight}px`);
   const observer=new ResizeObserver(update);observer.observe(body);update();return()=>observer.disconnect();
  },[workbench]);
  const [records,setRecords]=useState<Map<string,RecordItem>>(new Map()),[dialog,setDialog]=useState<Dialog|null>(null),[notice,setNotice]=useState(''),[focusVersion,setFocusVersion]=useState(0);
@@ -103,12 +105,12 @@ export function NovaPresentationProvider({children}:{children:ReactNode}){
  // 打开对应页面，并把任务卡已填写的内容交给页面原表单。
  const openManual=(item:RecordItem,draft:Record<string,unknown>,handoff:Record<string,unknown>={})=>{
    if(item.meta.key.startsWith('wealth:')){const store=agentDrafts.get(item.meta.key.slice(7));if(store)manualDrafts.adopt(store);}
-   window.dispatchEvent(new CustomEvent('nova-manual-navigate',{detail:{destination:item.meta.destination,service:item.meta.service}}));
    const props=isValidElement(item.node)?(item.node.props as Record<string,unknown>):{};
-   offerManualPrefill({key:item.meta.key,draft:{...draft},handoff,task:((props.task??props.card)as Record<string,unknown>|undefined)??{}});
+   const prefill={key:item.meta.key,draft:{...draft},handoff,sessionId:item.meta.session,task:((props.task??props.card)as Record<string,unknown>|undefined)??{}};
+   window.dispatchEvent(new CustomEvent('nova-manual-navigate',{detail:{destination:item.meta.destination,service:item.meta.service,prefill}}));
  };
  const finishRelease=(item:RecordItem,mode:'manual'|'cancel',message:string,handoff:Record<string,unknown>={})=>{
-   setRecords(old=>{const next=new Map(old);next.set(item.meta.key,{...item,uncertain:false,ended:true,handedOff:mode==='manual',handoff,receipt:mode==='manual'?'已转人工办理：已填写的内容已带入对应页面的原表单，请在页面核对后继续。NOVA不再接收该任务的后续结果。':message});return next;});
+   setRecords(old=>{const next=new Map(old);next.set(item.meta.key,{...item,uncertain:false,ended:true,handedOff:mode==='manual',handoff,receipt:message});return next;});
    releaseRequests.current.delete(item.meta.key);
    if(mode==='manual')openManual(item,item.draft,handoff);
    window.dispatchEvent(new Event('nova-clear-verification'));
@@ -182,8 +184,12 @@ export function NovaPresentationProvider({children}:{children:ReactNode}){
  const value=useMemo(()=>({register,setWorkbench,confirm,handoff,flush,resume,canHandoff:(session:string)=>!!latest(session)}),[records,register,confirm,focusVersion]);
  return <Context.Provider value={value}>{children}
   {[...records.values()].map(item=>createPortal(<LiveTask item={item} onToggle={()=>changeCard(item.meta.key)} onComplete={()=>changeCard(item.meta.key,true)} onRecover={()=>void release(item,item.uncertainMode??'manual')} onResume={()=>resume(item.meta.key)} onDraftSpace={()=>saveDraft(item.meta.key)} onFocus={()=>{if(focused.current!==item.meta.key){focused.current=item.meta.key;setFocusVersion(v=>v+1);}}} onCancel={()=>void confirm('结束当前任务？','结束尚未提交的Agent任务及后续队列；已受理、已成交操作不会撤销。','确认结束').then(yes=>{if(yes)void release(item,'cancel');})}/>,item.host,item.meta.key))}
-  {dialog&&<Modal className="nova-confirm-overlay"><section role="dialog" aria-modal="true" aria-labelledby="nova-confirm-title" tabIndex={-1} ref={element=>element?.focus()} onKeyDown={event=>{if(event.key==='Escape'){dialog.resolve(false);setDialog(null);}if(event.key==='Tab'){const controls=event.currentTarget.querySelectorAll<HTMLButtonElement>('button');event.preventDefault();(document.activeElement===controls[0]&&!event.shiftKey?controls[1]:controls[0])?.focus();}}}><h3 id="nova-confirm-title">{dialog.title}</h3><p>{dialog.body}</p><footer><button type="button" className="secondary" onClick={()=>{dialog.resolve(false);setDialog(null);}}>取消</button><button type="button" onClick={()=>{dialog.resolve(true);setDialog(null);}}>{dialog.accept}</button></footer></section></Modal>}
-  {notice&&<Modal className="nova-confirm-overlay"><section role="alertdialog"><h3>暂未完成</h3><p>{notice}</p><button onClick={()=>setNotice('')}>知道了</button></section></Modal>}
+  {dialog&&<Modal className="nova-confirm-overlay" onDismiss={()=>{dialog.resolve(false);setDialog(null);}}>
+    <section role="dialog" aria-modal="true" aria-labelledby="nova-confirm-title"><h3 id="nova-confirm-title">{dialog.title}</h3><p>{dialog.body}</p><footer><button type="button" className="secondary" onClick={()=>{dialog.resolve(false);setDialog(null);}}>取消</button><button type="button" onClick={()=>{dialog.resolve(true);setDialog(null);}}>{dialog.accept}</button></footer></section>
+  </Modal>}
+  {notice&&<Modal className="nova-confirm-overlay" onDismiss={()=>setNotice('')}>
+    <section role="alertdialog" aria-modal="true" aria-labelledby="nova-notice-title"><h3 id="nova-notice-title">暂未完成</h3><p>{notice}</p><button onClick={()=>setNotice('')}>知道了</button></section>
+  </Modal>}
  </Context.Provider>;
 }
 

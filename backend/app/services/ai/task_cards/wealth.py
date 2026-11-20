@@ -62,7 +62,7 @@ class PurchaseChanges(BaseModel):
 class PlanningChanges(BaseModel):
     model_config = STRICT
     budget_field: BUDGET_FIELD | None = tools.PlanningTaskArguments.model_fields["budget_field"]
-    budget_fen: int | None = tools.PlanningTaskArguments.model_fields["budget_fen"]
+    budget_fen: int | None = Field(default=None, ge=0, le=2_000_000_000)
     products: list[tools.ProductRef] = tools.PlanningTaskArguments.model_fields["products"]
     selection: Literal["add", "replace", "remove"] = Field(default="add", description="products 与卡上已选产品的关系")
     advance: Literal["none", "next_step", "preview", "next_batch"] = Field(default="none", description=(

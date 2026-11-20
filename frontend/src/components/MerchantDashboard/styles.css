@@ -1,6 +1,6 @@
 .merchant-app { max-width: 1180px; margin: auto; padding: 30px 20px 60px; color: #172033; }
 .merchant-header { margin-bottom: 28px; }
-.merchant-header strong { font-size: 28px; }
+.merchant-header h1 { margin: 0 0 6px; font-size: 1.75rem; line-height: 1.3; }
 .merchant-kicker { margin: 0 0 5px; color: #a51d4f; font-size: 12px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; }
 .merchant-summary { display: grid; grid-template-columns: 1.5fr repeat(3, 1fr); gap: 16px; margin-bottom: 20px; }
 .merchant-summary article { min-height: 132px; display: grid; align-content: center; gap: 8px; padding: 20px; border-radius: 16px; background: #fff; box-shadow: 0 3px 14px #1b355314; }

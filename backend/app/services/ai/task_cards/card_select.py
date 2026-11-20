@@ -172,6 +172,8 @@ async def apply_changes(context: CardContext, *, card_id: str | None, expected_v
                 "error": "CARD_TASK_NO_CHANGE", "message": message}
     target, created, more = await card_operation.open_for_card(
         cc, state, chosen, origin_request_id=entry["origin_request_id"], intent=entry["intent"])
+    if entry.get("agent_released"):
+        target["agent_released"] = True
     entry.update(closed=True, switched_to=target[ID])
     bump(entry)
     bump(target)

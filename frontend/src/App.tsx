@@ -1,6 +1,10 @@
+import type {NovaBillAction} from './services/nova';
+import WorkspaceScrollbar from './components/WorkspaceScrollbar';
+import {focusWorkspaceTarget} from './utils/workspaceFocus';
 import Modal from './components/Modal';
+import TransferTiming from './components/TransferTiming';
 import type {BillResultTarget} from './services/nova';
-import {useManualPrefill} from './services/manualPrefill';
+import {offerManualPrefill,useManualPrefill,type ManualPrefill} from './services/manualPrefill';
 import { FormEvent, useCallback, lazy, Suspense, useEffect, useRef, useState } from 'react';
 import * as bank from './services/bank';
 import {manualDrafts} from './services/wealthManualDraft';
@@ -14,7 +18,9 @@ import AssetSummaryCard from './components/AssetSummary';
 import {useAssetSummary} from './components/AssetSummary/useAssetSummary';
 import NovaChat from './components/NovaChat';
 import LoginPage from './components/LoginPage';
+import { NOVA_ORB_BODY_RATIO } from './components/NovaMascot';
 import FinancialOverview from './components/FinancialOverview';
+import WorkspaceTabs from './components/WorkspaceTabs';
 import './homeWorkspace.css';
 import './subscriptions.css';
 import './cards.css';
@@ -22,7 +28,7 @@ import './transfers.css';
 import {flushSync} from 'react-dom';
 import type { NovaPageContext, NovaPromptRequest } from './services/nova';
 import { SecondFactor } from './components/SecondFactor';
-import { beijingTime, beijingInput, fromBeijingInput } from './utils/time';
+import { beijingTime, fromBeijingInput } from './utils/time';
 import { counterpartyLabel } from './utils/customerLabels';
 import { formatFen, formatYuan, maskCard } from './utils/money';
 import { isOutgoing, transactionStatus, transactionTypeLabel } from './utils/transactionLabels';
@@ -37,9 +43,43 @@ const ThirdPartyServices = lazy(() => import('./components/ThirdPartyServices'))
 const MerchantDashboard = lazy(() => import('./components/MerchantDashboard'));
 const ScheduledTasks = lazy(() => import('./components/ScheduledTasks'));
 
+function positionAuthMask(app: HTMLElement) {
+  const width = document.documentElement.clientWidth, height = window.innerHeight;
+  const orb = app.querySelector('.nova-global-orb[data-ready="true"]')?.getBoundingClientRect();
+  const x = orb ? orb.left + orb.width / 2 : width / 2;
+  const y = orb ? orb.top + orb.height / 2 : height / 2;
+  const near = orb ? orb.width * NOVA_ORB_BODY_RATIO : 0;
+  const far = Math.hypot(Math.max(x, width - x), Math.max(y, height - y)) + 48;
+
+  app.querySelectorAll<HTMLElement>(':scope > :not(.nova-global-orb)').forEach(surface => {
+    const bounds = surface.getBoundingClientRect();
+    surface.style.setProperty('--nova-auth-x', `${x - bounds.left}px`);
+    surface.style.setProperty('--nova-auth-y', `${y - bounds.top}px`);
+    surface.style.setProperty('--nova-auth-near', `${near}px`);
+    surface.style.setProperty('--nova-auth-far', `${far}px`);
+  });
+}
+
+function waitForAuthMask(app: HTMLElement) {
+  const surface = app.querySelector(':scope > :not(.nova-global-orb)');
+  const animation = surface?.getAnimations().find(item =>
+    'animationName' in item && item.animationName === 'nova-auth-iris');
+  return new Promise<void>(resolve => {
+    const finish = () => { window.clearTimeout(fallback); resolve(); };
+    const fallback = window.setTimeout(finish, animation ? 455 : 375);
+    void animation?.finished.then(finish, finish);
+  });
+}
+
 const newId = () => crypto.randomUUID?.() ?? `id-${Date.now()}-${Math.random()}`;
-const localDateTimeInput = beijingInput;
 type BankingSection = 'home' | 'transfer' | 'insights' | 'cards' | 'subscriptions' | 'scheduled' | 'wealth' | 'audit';
+const paymentRequestStatus: Record<bank.PaymentRequest['status'], string> = {
+  PENDING: '待付款', ACCEPTED: '待确认付款', PAID: '已付款',
+  REJECTED: '已拒绝', CANCELLED: '已取消', EXPIRED: '已过期',
+};
+const transferTabs = [['transfer', '转账'], ['collection', '发起收款'], ['requests', '收款申请']] as const;
+type TransferTab = typeof transferTabs[number][0];
+
 // 侧栏导航图标：只是彩色圆角方块里的白色线条，方块颜色仍由 data-destination 决定。
 const NAV_ICONS: Record<BankingSection | 'services', string> = {
   home: 'M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z',
@@ -60,8 +100,7 @@ function App() {
     localStorage.getItem('token') ? JSON.parse(localStorage.getItem('bank-user') || 'null') : null
   );
   useEffect(()=>{window.dispatchEvent(new Event('nova-owner-change'));},[user?.user_id]);
-  useEffect(()=>{const navigate=(event:Event)=>{const detail=(event as CustomEvent<{destination:string;service?:'flower'|'cake'}>).detail;const destination=detail.destination;setManualTab(destination==='calendar'?'calendar':detail.service);if(destination==='calendar'||destination==='thirdParty'){setAppView('thirdParty');}else openSection(destination as BankingSection);setAgentExpanded(false);};window.addEventListener('nova-manual-navigate',navigate);return()=>window.removeEventListener('nova-manual-navigate',navigate);},[]);
-  const [manualTab,setManualTab]=useState<'calendar'|'flower'|'cake'|undefined>();
+  const [manualService,setManualService]=useState<{ tab: 'calendar' | 'flower' | 'cake' }>();
   const [loginMode, setLoginMode] = useState<'login' | 'register'>('login');
   const [phone, setPhone] = useState('');
   const [name, setName] = useState('');
@@ -109,6 +148,17 @@ function App() {
   const [editNoteCleared, setEditNoteCleared] = useState(false);
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
+  const [paymentTask, setPaymentTask] = useState<{ taskId: string; requestId: string } | undefined>(() => {
+    if (!user) return;
+    const key = 'active-payment-request-' + user.user_id;
+    try {
+      const saved = JSON.parse(localStorage.getItem(key) || 'null');
+      if (typeof saved?.requestId === 'string' && saved.taskId === localStorage.getItem('active-task-' + user.user_id)) return saved;
+    } catch { localStorage.removeItem(key); }
+  });
+  const [handoffTransferId, setHandoffTransferId] = useState<string>();
+  const [transferTab, setTransferTab] = useState<TransferTab>(paymentTask ? 'requests' : 'transfer');
+  const [transferFocus, setTransferFocus] = useState<'form' | 'task' | 'request' | 'collection' | 'scheduled'>();
   const [transferMode, setTransferMode] = useState<'instant' | 'scheduled'>('instant');
   const [scheduledAt, setScheduledAt] = useState('');
   const [requestPayerIds, setRequestPayerIds] = useState<string[]>([]);
@@ -120,20 +170,76 @@ function App() {
   const [requestError, setRequestError] = useState('');
   const [ledgerPage, setLedgerPage] = useState(0);
   const [status, setStatus] = useState('');
-  const [chatInput, setChatInput] = useState('');
-  const [chat, setChat] = useState<string[]>([]);
   const [activeTask, setActiveTask] = useState<bank.TaskSnapshot | null>(null);
-  const [conversation, setConversation] = useState<bank.ChatReply | null>(null);
-  const [isChatting, setIsChatting] = useState(false);
-  const [retryChat, setRetryChat] = useState<bank.ChatRequest | null>(null);
   const [appView, setAppView] = useState<'banking' | 'thirdParty'>('banking');
   const [bankingSection, setBankingSection] = useState<BankingSection>(wealthConsumerPreviewEnabled ? 'wealth' : 'home');
+  const prepareNovaLogout = useRef<(() => Promise<void>) | null>(null);
+  const logoutPending = useRef(false);
   const [agentOpen, setAgentOpen] = useState(() => window.matchMedia('(min-width: 1101px)').matches);
   const [agentExpanded, setAgentExpanded] = useState(!wealthConsumerPreviewEnabled);
-  const [agentModeChanging, setAgentModeChanging] = useState(false);
-  const modeTransition = useRef(false);
+  const [agentModeDirection, setAgentModeDirection] = useState<'expanding' | 'collapsing' | null>(null);
+  const novaExpanded = agentOpen && agentExpanded;
+  const workbenchCovered = novaExpanded && agentModeDirection !== 'expanding';
+  const workbenchExpanding = novaExpanded && !workbenchCovered;
+  const setWorkbenchInert = useCallback((element: HTMLDivElement | null) => {
+    if (element) element.inert = workbenchExpanding;
+  }, [workbenchExpanding]);
+  const modeTarget = useRef<boolean>();
   const modeTimers = useRef<number[]>([]);
-  useEffect(() => () => modeTimers.current.forEach(window.clearTimeout), []);
+  const afterDocking = useRef<(() => void) | undefined>();
+  const referenceContext = appView === 'thirdParty' ? '生活服务' :
+    ({transfer:'转账与收款',insights:'账单洞察',cards:'卡片管理',subscriptions:'订阅管理',scheduled:'定时任务',wealth:'理财规划'} as Partial<Record<BankingSection,string>>)[bankingSection];
+  const [collapseReference, setCollapseReference] = useState<string>();
+  const clearModeTransition = useCallback(() => {
+    modeTimers.current.forEach(window.clearTimeout);
+    modeTimers.current = [];
+    modeTarget.current = undefined;
+    afterDocking.current = undefined;
+  }, []);
+  useEffect(() => clearModeTransition, [clearModeTransition]);
+
+  const changeNovaMode = useCallback((expand: boolean, onDocked?: () => void) => {
+    if (modeTarget.current === expand) {
+      if (!expand && agentExpanded && onDocked) afterDocking.current = onDocked;
+      else onDocked?.();
+      return;
+    }
+    const reverseExpansion = !expand && modeTarget.current === true && agentExpanded;
+    clearModeTransition();
+    const change = () => {
+      setAgentExpanded(expand);
+      const completeDocking = afterDocking.current;
+      afterDocking.current = undefined;
+      completeDocking?.();
+    };
+    if (agentExpanded === expand || !window.matchMedia('(min-width: 1101px)').matches ||
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      setAgentModeDirection(null);
+      afterDocking.current = onDocked;
+      change();
+      return;
+    }
+    // Fade the titles before switching their layout. All entry points use this sequence.
+    modeTarget.current = expand;
+    afterDocking.current = onDocked;
+    if (!expand) setCollapseReference(referenceContext);
+    setAgentModeDirection(expand ? 'expanding' : 'collapsing');
+    if (reverseExpansion) {
+      // The titles are already hidden. Reverse without covering the visible workbench.
+      change();
+    }
+    modeTimers.current = [window.setTimeout(() => {
+      if (!reverseExpansion) flushSync(change);
+      modeTimers.current.push(window.setTimeout(() => {
+        clearModeTransition();
+        setAgentModeDirection(null);
+      }, 400)); // 380ms panel motion plus one display frame.
+    }, reverseExpansion ? 0 : 110)];
+  }, [agentExpanded, clearModeTransition, referenceContext]);
+  const showWorkbench = useCallback((onDocked?: () => void) => {
+    changeNovaMode(false, onDocked);
+    if (!window.matchMedia('(min-width: 1101px)').matches) setAgentOpen(false);
+  }, [changeNovaMode]);
   const [desktopLayout,setDesktopLayout]=useState(()=>window.matchMedia('(min-width: 1101px)').matches);
   const [novaControls,setNovaControls]=useState<HTMLDivElement|null>(null);
   useEffect(()=>{const media=window.matchMedia('(min-width: 1101px)'); const update=()=>setDesktopLayout(media.matches); media.addEventListener('change',update); return()=>media.removeEventListener('change',update);},[]);
@@ -141,30 +247,101 @@ function App() {
   const [overviewError, setOverviewError] = useState('');
   const [selectedCardId, setSelectedCardId] = useState<string>();
   const [pendingCardOperationId, setPendingCardOperationId] = useState<string>();
+  const [subscriptionFocusId, setSubscriptionFocusId] = useState<string>();
   const [selectedSubscriptionId, setSelectedSubscriptionId] = useState<string>();
   useEffect(() => {
     setSelectedSubscriptionId(current => subscriptions.some(item => item.subscription_id === current && item.status === 'ACTIVE') ? current : undefined);
   }, [subscriptions]);
   useEffect(() => { setShowCancelledSubscriptions(false);setBillNavigation(undefined); }, [user?.user_id]);
-  const [billNavigation,setBillNavigation]=useState<{id:string;target:BillResultTarget}>();
+  const [billNavigation,setBillNavigation]=useState<{id:string;target:BillResultTarget;action?:NovaBillAction}>();
   const [billPageContext, setBillPageContext] = useState<NovaPageContext>({ version: 1, page: 'insights' });
   const [thirdPartyPageContext, setThirdPartyPageContext] = useState<NovaPageContext>({ version: 1, page: 'thirdParty' });
   const updateThirdPartyPageContext = useCallback((context: NovaPageContext) => setThirdPartyPageContext(context), []);
   const updateBillPageContext = useCallback((context: NovaPageContext) => setBillPageContext(context), []);
   const [highlightedPaymentRequest, setHighlightedPaymentRequest] = useState('');
+  const [workspaceJump, setWorkspaceJump] = useState<string>();
+  const navigationVersion = useRef(0);
+
   // 人工接管：把聊天任务卡已填写的内容填入本页原表单，由本人在原表单继续。
+  useEffect(() => {
+    const navigate = (event: Event) => {
+      const visit = ++navigationVersion.current;
+      const { destination, service, prefill } = (event as CustomEvent<{
+        destination: BankingSection | 'calendar' | 'thirdParty';
+        service?: 'flower' | 'cake';
+        prefill?: ManualPrefill;
+      }>).detail;
+      showWorkbench(() => {
+        if (visit !== navigationVersion.current) return;
+        setWorkspaceJump(undefined);
+        setTransferFocus(undefined);
+        setSubscriptionFocusId(undefined);
+        setBillNavigation(undefined);
+        if (destination === 'calendar' || destination === 'thirdParty') {
+          const tab = destination === 'calendar' ? 'calendar' : service;
+          setManualService(tab ? { tab } : undefined);
+          setAppView('thirdParty');
+        } else {
+          setAppView('banking');
+          setBankingSection(destination);
+        }
+        setStatus('');
+        if (prefill) offerManualPrefill(prefill);
+      });
+    };
+    window.addEventListener('nova-manual-navigate', navigate);
+    return () => window.removeEventListener('nova-manual-navigate', navigate);
+  }, [showWorkbench]);
+
+  useEffect(() => {
+    if (agentExpanded || !workspaceJump) return;
+    if (workspaceJump === 'top') {
+      bankShellRef.current?.scrollTo({top:0, behavior:'instant'});
+      window.scrollTo({top:0, behavior:'instant'});
+    } else if (!focusWorkspaceTarget(workspaceJump)) return;
+    setWorkspaceJump(undefined);
+  }, [workspaceJump, agentExpanded, appView, bankingSection]);
+
+  useEffect(() => {
+    if (!transferFocus || agentExpanded || appView !== 'banking' || bankingSection !== 'transfer') return;
+    const paymentRow = highlightedPaymentRequest
+      ? document.getElementById('payment-request-' + highlightedPaymentRequest)
+      : null;
+    if (transferFocus === 'request' && highlightedPaymentRequest && !paymentRow && overviewLoading) return;
+    const target = transferFocus === 'request'
+      ? paymentRow ?? document.getElementById('payment-requests')
+      : document.getElementById('transfer-focus-' + transferFocus);
+    const region = transferFocus === 'form' || transferFocus === 'scheduled'
+      ? target?.closest<HTMLElement>('.transfer-compose')
+      : transferFocus === 'collection' ? target?.closest<HTMLElement>('.transfer-request-create') : undefined;
+    if (focusWorkspaceTarget(target, region)) setTransferFocus(undefined);
+  }, [transferFocus, transferTab, agentExpanded, appView, bankingSection, highlightedPaymentRequest, paymentRequests, overviewLoading]);
+
+  useEffect(() => {
+    if (!subscriptionFocusId || agentExpanded || appView !== 'banking' || bankingSection !== 'subscriptions') return;
+    const row = document.getElementById('subscription-' + subscriptionFocusId);
+    if (!row && overviewLoading) return;
+    const target = row?.querySelector<HTMLElement>('.workbench-inline-panel') ?? row ?? document.getElementById('workspace-title');
+    if (focusWorkspaceTarget(target)) setSubscriptionFocusId(undefined);
+  }, [subscriptionFocusId, agentExpanded, appView, bankingSection, subscriptions, showCancelledSubscriptions, pendingSubscription, overviewLoading]);
+
   useManualPrefill(['transfer','collection','payment_request','subscription'],({key,draft,task,handoff={}})=>{
     const text=(value:unknown)=>typeof value==='string'?value:'';
     const known=(id:unknown)=>typeof id==='string'&&accounts.some(account=>account.account_id===id);
     if(key.startsWith('transfer:')){
       // 银行已生成待确认的转账：在本页“转账任务”中继续确认，不再重填表单，避免同一笔转账提交两次。
       const snapshot=task.task as bank.TaskSnapshot|null|undefined;
-      if(snapshot&&snapshot.phase!=='FINISHED'){
-        setActiveTask(snapshot);setStatus('已转人工办理：这笔转账已生成确认信息，请在下方“转账任务”中核对并确认。');
+      setTransferTab('transfer');
+      if (snapshot && snapshot.phase !== 'FINISHED') {
+        setPaymentTask(undefined);
+        setActiveTask(snapshot);
+        if (user) localStorage.removeItem('active-payment-request-' + user.user_id);
+        setHandoffTransferId(snapshot.task_id);
+        setTransferFocus('task');
         if(user)localStorage.setItem(`active-task-${user.user_id}`,snapshot.task_id);
-        setTimeout(()=>document.querySelector('.transfer-task')?.scrollIntoView({behavior:'smooth',block:'center'}),0);
         return;
       }
+      setHandoffTransferId(undefined);
       // 卡片只显示脱敏号码；完整号码与收款账户由服务端在接管时交回。
       const usable=(value:string)=>!!value&&!/[*•]/.test(value);
       const phone=usable(text(draft.phone))?text(draft.phone):text(handoff.phone);
@@ -180,19 +357,36 @@ function App() {
       if(known(draft.payer))setFromAccount(draft.payer as string);
       setTransferMode(draft.executionMode==='scheduled'?'scheduled':'instant');setScheduledAt(text(draft.scheduledAt));
       setTransferError('');
+      setTransferFocus('form');
     }else if(key.startsWith('collection:')){
+      setTransferTab('collection');
+      setTransferFocus('collection');
       if(Array.isArray(draft.selected))setRequestPayerIds(draft.selected.filter((id):id is string=>typeof id==='string'));
       if(known(draft.account))setRequestAccountId(draft.account as string);
       setRequestAmount(text(draft.amount));setSplitEqually(!!draft.split);setRequestNote(text(draft.note));setRequestError('');
     }else if(key.startsWith('payment_request:')){
       const requests=(task.requests as bank.PaymentRequest[]|undefined)??[];
-      const target=requests.find(request=>['PENDING','ACCEPTED'].includes(request.status))??requests[0];
-      if(target)setHighlightedPaymentRequest(target.payment_request_id);
+      const actionable=requests.filter(request=>['PENDING','ACCEPTED'].includes(request.status));
+      const target=requests.length===1?requests[0]:actionable.length===1?actionable[0]:undefined;
+      setTransferTab('requests');
+      setHighlightedPaymentRequest(target?.payment_request_id ?? '');
+      setTransferFocus('request');
     }else if(key.startsWith('subscription:')){
       const id=(task.subscription_id as string|null|undefined)??(task.subscription as bank.Subscription|null|undefined)?.subscription_id;
-      if(id)setSelectedSubscriptionId(id);
+      if (id) {
+        const target = subscriptions.find(item => item.subscription_id === id);
+        setSelectedSubscriptionId(id);
+        setSubscriptionFocusId(id);
+        if (target?.status === 'CANCELLED') setShowCancelledSubscriptions(true);
+        if (!target) setStatus('找不到这项订阅，请刷新后重试。');
+      }
     }
   },accounts.length>0);
+
+  useManualPrefill(['bill'], ({task}) => {
+    const action=task as unknown as NovaBillAction;
+    if (action.action_id) setBillNavigation({id:crypto.randomUUID(),target:action.target??{section:'overview'},action});
+  }, appView==='banking'&&bankingSection==='insights');
 
   const [isAuthenticating, setIsAuthenticating] = useState(false);
   const [isActing, setIsActing] = useState(false);
@@ -273,26 +467,46 @@ function App() {
   }, [activeTask?.task_id, activeTask?.phase]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    setConversation(null); setActiveTask(null); setRetryChat(null); setChat([]);
+    setActiveTask(null);
     if (!user) return;
+    const userId = user.user_id;
     let cancelled = false;
-    const scheduledTaskId = localStorage.getItem(`scheduled-task-${user.user_id}`);
-    const activeTaskId = localStorage.getItem(`active-task-${user.user_id}`);
-    const saved = localStorage.getItem(`transfer-session-${user.user_id}`);
-    if (saved) bank.getConversation(saved).then(reply => {
-      if (cancelled) return;
-      setConversation(reply); if (!scheduledTaskId) setActiveTask(reply.task || null); setChat([`系统：${reply.message}`]);
-    }).catch(error => { if (!cancelled) setStatus(message(error)); });
-    const pending = localStorage.getItem(`transfer-pending-${user.user_id}`);
-    if (pending) setRetryChat(JSON.parse(pending));
-    if (activeTaskId && !saved && !scheduledTaskId) bank.getTask(activeTaskId).then(task => {
-      if (!cancelled) setActiveTask(task);
-    }).catch(() => localStorage.removeItem(`active-task-${user.user_id}`));
-    if (scheduledTaskId) bank.getTask(scheduledTaskId).then(task => {
-      if (cancelled) return;
-      if (task.phase === 'FINISHED') localStorage.removeItem(`scheduled-task-${user.user_id}`);
-      else setActiveTask(task);
-    }).catch(() => localStorage.removeItem(`scheduled-task-${user.user_id}`));
+    const scheduledKey = `scheduled-task-${userId}`;
+    const activeKey = `active-task-${userId}`;
+    const scheduledTaskId = localStorage.getItem(scheduledKey);
+    const activeTaskId = localStorage.getItem(activeKey);
+    const legacySession = localStorage.getItem(`transfer-session-${userId}`);
+    const restoredPayment = paymentTask?.taskId === activeTaskId;
+    async function restoreTransfer() {
+      const ids = restoredPayment ? [activeTaskId] : [...new Set([scheduledTaskId, activeTaskId])];
+      for (const taskId of ids) {
+        if (!taskId) continue;
+        try {
+          const task = await bank.getTask(taskId);
+          if (cancelled) return;
+          if (task.phase === 'FINISHED' && taskId === scheduledTaskId && !restoredPayment) {
+            localStorage.removeItem(scheduledKey);
+            if (taskId === activeTaskId) localStorage.removeItem(activeKey);
+          } else {
+            setActiveTask(current => current ?? task);
+            return;
+          }
+        } catch (error) {
+          if (cancelled) return;
+          const code = (error as { response?: { status?: number } }).response?.status;
+          if (code !== 404) { setStatus(message(error)); return; }
+          if (taskId === activeTaskId) localStorage.removeItem(activeKey);
+          if (taskId === scheduledTaskId) localStorage.removeItem(scheduledKey);
+        }
+      }
+      // Only recover an existing task from the retired transfer conversation.
+      if (!legacySession || restoredPayment) return;
+      const { task } = await bank.getConversation(legacySession);
+      if (cancelled || !task || !task.allowed_actions.length) return;
+      setHandoffTransferId(task.task_id);
+      setActiveTask(current => current ?? task);
+    }
+    void restoreTransfer().catch(error => { if (!cancelled) setStatus(message(error)); });
     return () => { cancelled = true; };
   }, [user?.user_id]);
 
@@ -305,24 +519,42 @@ function App() {
       const result = loginMode === 'login' ? await bank.login(phone, password) : await bank.register(name, phone, password);
       localStorage.setItem('token', result.access_token);
       localStorage.setItem('bank-user', JSON.stringify(result.user));
-      document.documentElement.dataset.novaAuth='moving';
-      flushSync(()=>{setAgentOpen(true);setAgentExpanded(true);setUser(result.user);});
-      // The persistent orb reveals the workspace when its 500 ms move finishes.
-      // Merchant workspaces have no NOVA destination.
-      await new Promise<void>(resolve=>{
-        const finish=()=>{
-          window.removeEventListener('nova-auth-arrived',finish);clearTimeout(fallback);
-          document.documentElement.dataset.novaAuth='revealing';
-          window.setTimeout(()=>{
-            document.documentElement.removeAttribute('data-nova-auth');
-            document.querySelectorAll<HTMLElement>('#root > :not(.nova-global-orb)').forEach(element=>{element.inert=false;});
-            resolve();
-          },500);
-        };
-        const fallback=window.setTimeout(finish,550);
-        window.addEventListener('nova-auth-arrived',finish);
-        document.querySelectorAll<HTMLElement>('#root > :not(.nova-global-orb)').forEach(element=>{element.inert=true;});
-      });
+      const showWorkspace = () => flushSync(() => { setAgentOpen(true); setAgentExpanded(true); setUser(result.user); });
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { showWorkspace(); return; }
+
+      const root = document.documentElement;
+      const app = document.getElementById('root')!;
+      const controls = new AbortController();
+      const blockInput = (event: Event) => event.preventDefault();
+      const capture = { capture: true, passive: false, signal: controls.signal };
+      window.addEventListener('wheel', blockInput, capture);
+      window.addEventListener('touchmove', blockInput, capture);
+      window.addEventListener('keydown', blockInput, capture);
+      app.inert = true;
+      const phase = (value: 'leaving' | 'revealing') => {
+        positionAuthMask(app);
+        root.dataset.novaAuth = value;
+        return waitForAuthMask(app);
+      };
+      try {
+        await phase('leaving');
+        // The same orb travels for 500 ms between the login and NOVA anchors.
+        await new Promise<void>(resolve => {
+          const finish = () => {
+            window.removeEventListener('nova-auth-arrived', finish);
+            window.clearTimeout(fallback);
+            resolve(phase('revealing'));
+          };
+          const fallback = window.setTimeout(finish, 550); // Also covers workspaces with no orb anchor.
+          window.addEventListener('nova-auth-arrived', finish);
+          root.dataset.novaAuth = 'moving';
+          showWorkspace();
+        });
+      } finally {
+        delete root.dataset.novaAuth;
+        controls.abort();
+        app.inert = false;
+      }
     } catch (error) { setStatus(`${loginMode === 'login' ? '登录' : '注册'}失败：${message(error)}`); }
     finally { authenticationPending.current = false; setIsAuthenticating(false); }
   };
@@ -354,7 +586,7 @@ function App() {
       if (user && transferMode === 'scheduled') {
         localStorage.setItem(`scheduled-task-${user.user_id}`, task.task_id);
       }
-      setActiveTask(task); setStatus(task.message);
+      setActiveTask(task); setTransferFocus('task'); setStatus(task.message);
       if (user) localStorage.setItem(`active-task-${user.user_id}`, task.task_id);
     } catch (error) { setTransferError(message(error)); }
     finally { setIsActing(false); }
@@ -410,16 +642,16 @@ function App() {
     try {
       if (action === 'accept') {
         if (!fromAccount) throw new Error('请选择付款账户');
-        let task = await bank.acceptPaymentRequest(request, fromAccount);
-        // 第一次点击仅创建并展示安全转账任务；第二次“确认付款”才记录授权。
-        // 低风险授权后立即提交银行，大额则停在 MFA 验证阶段。
-        if (request.status === 'ACCEPTED' && task.allowed_actions.includes('confirm')) {
-          task = await bank.confirmTask(task, newId());
-        }
-        if (request.status === 'ACCEPTED' && task.allowed_actions.includes('accept')) {
-          task = await bank.acceptTask(task, newId());
-        }
+        const task = await bank.acceptPaymentRequest(request, fromAccount);
+        const payment = { taskId: task.task_id, requestId: request.payment_request_id };
+        setPaymentTask(payment);
         setActiveTask(task);
+        if (user && task.phase !== 'FINISHED') {
+          localStorage.setItem('active-task-' + user.user_id, task.task_id);
+          localStorage.setItem('active-payment-request-' + user.user_id, JSON.stringify(payment));
+        }
+        setHighlightedPaymentRequest(request.payment_request_id);
+        setTransferFocus('task');
         setStatus(task.message);
         await load();
         return;
@@ -434,13 +666,16 @@ function App() {
 
   const reviewBillSubscription = async (id: string) => {
     if (isActing) return;
+    const visit=navigationVersion.current;
     setIsActing(true); setStatus('');
     try {
       const subscription = subscriptions.find(item => item.subscription_id === id) || (await bank.listSubscriptions()).find(item => item.subscription_id === id);
       if (!subscription) throw new Error('订阅已变化，请刷新后重试');
       const preview = await bank.previewSubscriptionCancellation(subscription);
-      openSection('subscriptions');
+      if (visit!==navigationVersion.current) return;
+      openSection('subscriptions', false);
       setSelectedSubscriptionId(id);
+      setSubscriptionFocusId(id);
       setPendingChargeSubscription(null); setPendingSubscription(preview.subscription);
       setSubscriptionCancellationToken(preview.confirmation_token);
     } catch (error) { setStatus(message(error)); }
@@ -484,46 +719,8 @@ function App() {
     finally { setIsActing(false); }
   };
 
-  const sendChat = async (candidateId?: string, retry = false) => {
-    if (!user || isChatting || (!candidateId && !retry && !chatInput.trim())) return;
-    const input = candidateId ? '选择候选' : chatInput.trim();
-    const payload: bank.ChatRequest = retry && retryChat ? retryChat : {
-      request_id: newId(), operation_id: newId(), message: input,
-      session_id: conversation?.session_id, session_version: conversation?.session_version || 0,
-      candidate_id: candidateId, task_id: conversation?.task?.task_id,
-      state_version: activeTask?.task_id === conversation?.task?.task_id ? activeTask?.state_version : conversation?.task?.state_version,
-    };
-    setIsChatting(true); setRetryChat(payload);
-    localStorage.setItem(`transfer-pending-${user.user_id}`, JSON.stringify(payload));
-    try {
-      const reply = await bank.createChatTask(payload);
-      setConversation(reply); setChatInput(''); setRetryChat(null);
-      localStorage.removeItem(`transfer-pending-${user.user_id}`);
-      localStorage.setItem(`transfer-session-${user.user_id}`, reply.session_id);
-      setChat(items => [...items, `你：${payload.message}`, `系统：${reply.message}`]);
-      if (reply.task) setActiveTask(reply.task);
-      setStatus(reply.message);
-    } catch (error) {
-      setStatus(message(error));
-      const code = (error as { response?: { status?: number } }).response?.status;
-      if (code && code < 500) {
-        setRetryChat(null); localStorage.removeItem(`transfer-pending-${user.user_id}`);
-        if (conversation) {
-          const latest = await bank.getConversation(conversation.session_id).catch(() => null);
-          if (latest) { setConversation(latest); if (latest.task) setActiveTask(latest.task); }
-        }
-      }
-    } finally { setIsChatting(false); }
-  };
-
-  const newConversation = () => {
-    if (!user || retryChat || isChatting) return;
-    localStorage.removeItem(`transfer-session-${user.user_id}`);
-    setConversation(null); setActiveTask(null); setChat([]); setChatInput('');
-  };
-
   const actOnTask = async (action: 'confirm' | 'cancel' | 'reconcile') => {
-    if (!activeTask || isActing || isChatting || (conversation?.task?.task_id === activeTask.task_id && conversation.kind === 'clarification')) return;
+    if (!activeTask || isActing) return;
     setIsActing(true);
     try {
       let task = action === 'confirm' ? await bank.confirmTask(activeTask, newId())
@@ -559,7 +756,11 @@ function App() {
       setActiveTask(task); setStatus(task.message);
       setMfaOpen(false); setMfaCode('');
       if (task.phase === 'FINISHED') {
-        if (user) localStorage.removeItem(`scheduled-task-${user.user_id}`);
+        if (user) {
+          localStorage.removeItem('scheduled-task-' + user.user_id);
+          localStorage.removeItem('active-task-' + user.user_id);
+          localStorage.removeItem('active-payment-request-' + user.user_id);
+        }
         setAmount(''); setNote(''); setScheduledAt(''); await load();
       }
     } catch (error) {
@@ -599,19 +800,33 @@ function App() {
   };
 
   const logout = () => {
+    clearModeTransition();
+    setAgentModeDirection(null);
     manualDrafts.clear();
     localStorage.removeItem('token'); localStorage.removeItem('bank-user');
     setUser(null); setAccounts([]); setRecipients([]); setTransferHistoryRecipients([]); setTransactions([]); setPaymentRequests([]); setSubscriptions([]); setPendingSubscription(null); setSubscriptionCancellationToken(''); setPendingChargeSubscription(null); setSubscriptionChargeId('');
-    setChat([]); setActiveTask(null); setConversation(null); setRetryChat(null); setStatus('');
+    setActiveTask(null); setStatus('');
     setFromAccount(''); setRecipientName(''); setRequestPayerIds([]); setRequestAccountId(''); setScheduledAt('');
     setRecipientMode('phone'); setRecipientNumbers({ card: '', phone: '' }); setRecipientAccountIds({ card: '', phone: '' }); setRecipientPanel(null);
     setAmount(''); setNote(''); setEditingNote(null); setEditNoteCleared(false); setTransferMode('instant');
-    setRequestAmount(''); setRequestNote(''); setSplitEqually(false); setChatInput('');
+    setRequestAmount(''); setRequestNote(''); setSplitEqually(false);
+    setHandoffTransferId(undefined); setTransferTab('transfer'); setPaymentTask(undefined); setTransferFocus(undefined);
     setTotpEnabled(false); setMfaOpen(false); setMfaCode(''); setEnrollOpen(false); setEnrollData(null); setEnrollCode(''); setRebindConfirmOpen(false);
     setSelectedCardId(undefined); setSelectedSubscriptionId(undefined);
     setBillPageContext({ version: 1, page: 'insights' });
     setThirdPartyPageContext({ version: 1, page: 'thirdParty' });
     setAppView('banking'); setBankingSection('home'); setAgentOpen(window.matchMedia('(min-width: 1101px)').matches); setAgentExpanded(true); setHighlightedPaymentRequest('');
+  };
+
+  const signOut = async () => {
+    if (logoutPending.current) return;
+    logoutPending.current = true;
+    try {
+      await prepareNovaLogout.current?.();
+    } finally {
+      if (localStorage.getItem('token')) logout();
+      logoutPending.current = false;
+    }
   };
 
   useEffect(()=>{
@@ -621,11 +836,11 @@ function App() {
   },[]);
 
   const goToBankPayment = async (paymentRequestId?: string) => {
+    const visit=openSection('transfer', false);
     setHighlightedPaymentRequest(paymentRequestId || '');
-    setAppView('banking');
-    setBankingSection('transfer'); setAgentExpanded(false);
+    setTransferTab('requests');
     await load();
-    window.setTimeout(() => document.getElementById('payment-requests')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 50);
+    if (visit===navigationVersion.current) setTransferFocus('request');
   };
 
   const requestFen = Math.round((Number(requestAmount) || 0) * 100);
@@ -645,76 +860,115 @@ function App() {
   const accountName = (type: string) => type === 'savings' ? '活期账户' : type === 'credit' ? '信用账户' : '银行账户';
   const payerOption = (a: bank.Account) => `${accountName(a.account_type)} ${maskCard(a.card_number)} · 可用 ${formatFen(a.available_fen ?? Math.round(a.balance * 100))}`;
 
-  const openSection = (section: BankingSection) => {
+  const openSection = (section: BankingSection, target: string | false = 'top', onDocked?: () => void) => {
+    const visit=++navigationVersion.current;
+    setWorkspaceJump(target||undefined);
+    setTransferFocus(undefined);
+    setSubscriptionFocusId(undefined);
+    if (section==='insights') setBillNavigation(undefined);
     if (bankingSection !== section || appView !== 'banking') {
+      setStatus('');
       setSelectedCardId(undefined); setSelectedSubscriptionId(undefined);
       if (section === 'insights') setBillPageContext({ version: 1, page: 'insights' });
     }
-    setAppView('banking'); setBankingSection(section); setAgentExpanded(false);
-    bankShellRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    setAppView('banking'); setBankingSection(section);
+    showWorkbench(onDocked && (() => { if (visit === navigationVersion.current) onDocked(); }));
+    return visit;
   };
   const switchAgentMode = () => {
     if (!window.matchMedia('(min-width: 1101px)').matches) { setAgentOpen(value => !value); return; }
-    if (modeTransition.current) return;
-    const change = () => flushSync(() => { setAgentOpen(true); setAgentExpanded(!agentOpen || !agentExpanded); });
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { change(); return; }
-    // Fade only the moving titles first. Fixed controls never join the fade.
-    modeTransition.current = true;
-    flushSync(() => setAgentModeChanging(true));
-    modeTimers.current = [window.setTimeout(() => {
-      change();
-      modeTimers.current.push(window.setTimeout(() => {
-        setAgentModeChanging(false);
-        modeTransition.current = false;
-        modeTimers.current = [];
-      }, 400)); // 380ms shared panel/mascot motion plus one display frame.
-    }, 110)];
+    if (modeTarget.current !== undefined) return;
+    setAgentOpen(true);
+    changeNovaMode(!novaExpanded);
   };
   const openServices = () => {
-    if (appView !== 'thirdParty') setThirdPartyPageContext({ version: 1, page: 'thirdParty' });
-    setAppView('thirdParty'); setAgentExpanded(false);
+    navigationVersion.current++;
+    setWorkspaceJump('top');
+    setTransferFocus(undefined);
+    setSubscriptionFocusId(undefined);
+    if (appView !== 'thirdParty') {
+      setStatus('');
+      setManualService(undefined);
+      setThirdPartyPageContext({ version: 1, page: 'thirdParty' });
+    }
+    setAppView('thirdParty'); showWorkbench();
   };
-  const reviewCardOperation = (operationId: string) => { openSection('cards'); setPendingCardOperationId(operationId); };
+  const openTransfer = (tab: TransferTab, scheduled = false) => {
+    openSection('transfer', false);
+    setTransferTab(tab);
+    setTransferFocus(scheduled?'scheduled':tab==='collection'?'collection':tab==='requests'?'request':'form');
+    if (tab === 'transfer') setHandoffTransferId(undefined);
+    if (scheduled) setTransferMode('scheduled');
+  };
+  const reviewCardOperation = (operationId: string) => openSection('cards', false, () => setPendingCardOperationId(operationId));
 
   if (!user) return <LoginPage mode={loginMode} phone={phone} password={password} name={name}
     busy={isAuthenticating} status={status} onPhone={setPhone} onPassword={setPassword} onName={setName}
     onSubmit={authenticate} onMode={() => { setLoginMode(loginMode === 'login' ? 'register' : 'login'); setStatus(''); }} />;
 
   if (['U007', 'U008'].includes(user.user_id)) return <><BeijingClock /><button className="secondary" onClick={() => setBankingSection(section => section === 'audit' ? 'home' : 'audit')}>{bankingSection === 'audit' ? '返回商户工作台' : '操作记录'}</button><Suspense fallback={<main className="auth"><section className="card"><p>正在加载商户工作台…</p></section></main>}>
-    {bankingSection === 'audit' ? <Audit key={user.user_id} /> : <MerchantDashboard user={user} accounts={accounts} transactions={transactions} revision={bankRevision} onRefresh={load} onLogout={logout} />}
+    {bankingSection === 'audit' ? <Audit key={user.user_id} /> : <MerchantDashboard user={user} accounts={accounts} transactions={transactions} revision={bankRevision} accountsLoading={overviewLoading} accountError={overviewError} onRefresh={load} onLogout={logout} />}
   </Suspense></>;
 
   const confirmationCard = activeTask?.confirmation_card;
   const payerCardTail = confirmationCard?.payer_card_masked?.slice(-4)
     || accounts.find(account => account.account_id === confirmationCard?.from_account)?.transfer_card_number?.slice(-4);
 
-  return <main className={`app prototype-app home-workspace${agentOpen ? ' nova-open' : ''}${agentOpen && agentExpanded ? ' nova-expanded' : ' nova-docked'}${agentModeChanging ? ' nova-mode-changing' : ''}`}>
+  const linkedPaymentTask = activeTask?.task_id === paymentTask?.taskId && paymentRequests.some(
+    request => request.payment_request_id === paymentTask?.requestId
+  ) ? paymentTask : undefined;
+  const reviewHandoff = !!activeTask && activeTask.task_id === handoffTransferId;
+  const transferTask = activeTask && (
+    <div id="transfer-focus-task" tabIndex={-1} className="transfer-task workbench-confirmation">
+      <h2>转账任务</h2><p>{activeTask.message}</p>
+      {confirmationCard && <p>从{payerCardTail ? `尾号 ${payerCardTail} 的银行卡` : '付款银行卡'}向 {confirmationCard.recipient_name}（{confirmationCard.recipient_phone_masked
+        ? `手机号 ${confirmationCard.recipient_phone_masked}`
+        : confirmationCard.recipient_card_masked
+          ? `银行卡尾号 ${confirmationCard.recipient_card_masked.slice(-4)}`
+          : '收款账户'}）转账 <strong>{formatYuan(confirmationCard.amount)}</strong> · 备注：{confirmationCard.note ?? '无'}</p>}
+      {activeTask.confirmation_card && activeTask.allowed_actions.includes('modify') && <>
+        {editingNote === null
+          ? <button className="secondary" onClick={() => { setEditingNote(activeTask.confirmation_card?.note || ''); setEditNoteCleared(activeTask.confirmation_card?.note_source === 'cleared'); }}>修改或清空备注</button>
+          : <div className="row"><input aria-label="转账备注" maxLength={256} disabled={editNoteCleared} value={editingNote} onChange={e => setEditingNote(e.target.value)} /><label><input type="checkbox" checked={editNoteCleared} onChange={e => setEditNoteCleared(e.target.checked)} />清空</label><button disabled={isActing || (!editNoteCleared && !editingNote.trim())} onClick={saveEditedNote}>保存并重新确认</button><button className="secondary" onClick={() => setEditingNote(null)}>返回</button></div>}
+      </>}
+      {activeTask.scheduled_at && <p className="notice">计划执行时间：{beijingTime(activeTask.scheduled_at)}</p>}
+      {!confirmationCard && activeTask.operation.note && <p>备注 {activeTask.operation.note}</p>}
+      <div className="confirm">
+        {activeTask.allowed_actions.includes('cancel') && <button className="secondary" disabled={isActing} onClick={() => actOnTask('cancel')}>取消任务</button>}
+        {activeTask.allowed_actions.includes('confirm') && <button disabled={isActing} onClick={() => actOnTask('confirm')}>{activeTask.scheduled_at ? '确认定时转账' : linkedPaymentTask ? '确认付款' : '确认转账'}</button>}
+        {activeTask.allowed_actions.includes('verify') && <button disabled={isActing} onClick={() => { setMfaCode(''); setMfaFactor({ method: 'totp' }); setMfaOpen(true); }}>身份验证</button>}
+        {activeTask.allowed_actions.includes('reconcile') && <button disabled={isActing} onClick={() => actOnTask('reconcile')}>核对银行结果</button>}
+      </div>
+    </div>
+  );
+
+  const visibleReference = agentModeDirection === 'collapsing' ? collapseReference : referenceContext;
+  return <main className={`app prototype-app home-workspace${agentOpen ? ' nova-open' : ''}${novaExpanded ? ' nova-expanded' : ' nova-docked'}${agentModeDirection ? ' nova-mode-changing' : ''}${workbenchCovered ? ' nova-workbench-covered' : ''}`}>
+    {!workbenchCovered&&<WorkspaceScrollbar/>}
     <div className="bank-shell" ref={bankShellRef}>
       <aside className="bank-sidebar">
         <button className="brand" onClick={() => openSection('home')} aria-label="返回首页"><span className="brand-mark">N</span><span>NOVA<small>AI BANKING</small></span></button>
         <nav aria-label="主要功能">
           {([['home','概览'],['transfer','转账与收款'],['insights','账单洞察'],['cards','卡片'],['subscriptions','订阅'],['wealth','理财']] as [BankingSection,string][]).map(([key,label]) =>
-            <button key={key} data-destination={key} className={appView === 'banking' && bankingSection === key ? 'active' : ''} onClick={() => openSection(key)}><span><NavIcon d={NAV_ICONS[key]} /></span>{label}</button>)}
-          <button data-destination="services" className={appView === 'thirdParty' ? 'active' : ''} onClick={openServices}><span><NavIcon d={NAV_ICONS.services} /></span>生活服务</button>
-          <button data-destination="scheduled" className={appView === 'banking' && bankingSection === 'scheduled' ? 'active' : ''} onClick={() => openSection('scheduled')}><span><NavIcon d={NAV_ICONS.scheduled} /></span>定时任务</button>
+            <button key={key} data-destination={key} aria-label={label} aria-current={appView === 'banking' && bankingSection === key ? 'page' : undefined} className={appView === 'banking' && bankingSection === key ? 'active' : ''} onClick={() => openSection(key)}><span><NavIcon d={NAV_ICONS[key]} /></span>{label}</button>)}
+          <button data-destination="services" aria-label="生活服务" aria-current={appView === 'thirdParty' ? 'page' : undefined} className={appView === 'thirdParty' ? 'active' : ''} onClick={openServices}><span><NavIcon d={NAV_ICONS.services} /></span>生活服务</button>
+          <button data-destination="scheduled" aria-label="定时任务" aria-current={appView === 'banking' && bankingSection === 'scheduled' ? 'page' : undefined} className={appView === 'banking' && bankingSection === 'scheduled' ? 'active' : ''} onClick={() => openSection('scheduled')}><span><NavIcon d={NAV_ICONS.scheduled} /></span>定时任务</button>
         </nav>
         <div className="sidebar-bottom">
           <button className={`sidebar-audit-button ${appView === 'banking' && bankingSection === 'audit' ? 'active' : ''}`} data-destination="audit" onClick={() => openSection('audit')}><span><NavIcon d={NAV_ICONS.audit} /></span>操作记录</button>
-          <div className="sidebar-foot"><span className="security-dot" />模拟银行演示<small>所有资金与交易均为虚构</small></div>
         </div>
       </aside>
       <div className="bank-workspace">
-        <header className="bank-topbar"><div><BeijingClock /><span className="workspace-label">{desktopLayout && agentOpen && agentExpanded ? 'NOVA 银行智能体' : appView === 'thirdParty' ? '生活服务' : ({home:'财务概览',transfer:'转账与收款',insights:'账单洞察',cards:'卡片管理',subscriptions:'订阅管理',scheduled:'定时任务',wealth:'理财规划',audit:'操作记录'} as Record<BankingSection,string>)[bankingSection]}</span>{desktopLayout&&agentOpen&&agentExpanded&&(bankingSection!=='home'||appView==='thirdParty')&&<small className="nova-reference-context">参考工作台：{appView==='thirdParty'?'生活服务':({transfer:'转账与收款',insights:'账单洞察',cards:'卡片管理',subscriptions:'订阅管理',scheduled:'定时任务',wealth:'理财规划'} as Partial<Record<BankingSection,string>>)[bankingSection]}</small>}</div><div className="top-actions"><div className="nova-header-slot" ref={setNovaControls} /><button id="nova-toggle" className="agent-button" aria-expanded={desktopLayout ? agentExpanded && agentOpen : agentOpen} aria-controls="nova-panel" title={desktopLayout ? (agentExpanded && agentOpen ? '切换为侧边对话，查看财务概览' : '展开 NOVA 对话') : (agentOpen ? '收起 NOVA 对话' : '打开 NOVA 对话')} onClick={switchAgentMode}>{desktopLayout ? (agentExpanded && agentOpen ? '收起 NOVA' : '展开 NOVA') : (agentOpen ? '收起 NOVA' : '展开 NOVA')}</button><button className="icon-button auth-enroll-button" disabled={isActing} onClick={openEnroll} aria-label={totpEnabled ? '已绑定验证器' : '绑定验证器'} title={totpEnabled ? '已绑定验证器' : '绑定验证器'}>⌾</button><button className="profile-button" onClick={logout} title="退出登录">{user.name.slice(0,1)}</button></div></header>
+        <header className="bank-topbar"><div><BeijingClock /><h1 className="workspace-label" id="workspace-title" tabIndex={-1}>{desktopLayout && workbenchCovered ? 'NOVA 银行智能体' : appView === 'thirdParty' ? '生活服务' : ({home:'财务概览',transfer:'转账与收款',insights:'账单洞察',cards:'卡片管理',subscriptions:'订阅管理',scheduled:'定时任务',wealth:'理财',audit:'操作记录'} as Record<BankingSection,string>)[bankingSection]}</h1>{desktopLayout && workbenchCovered && visibleReference && <small className="nova-reference-context">参考工作台：{visibleReference}</small>}</div><div className="top-actions"><div className="nova-header-slot" ref={setNovaControls} /><button id="nova-toggle" className="agent-button" aria-expanded={desktopLayout ? novaExpanded : agentOpen} aria-controls="nova-panel" title={desktopLayout ? (novaExpanded ? '切换为侧边对话，查看财务概览' : '展开 NOVA 对话') : (agentOpen ? '收起 NOVA 对话' : '打开 NOVA 对话')} onClick={switchAgentMode}>{(desktopLayout ? novaExpanded : agentOpen) ? '收起 NOVA' : '展开 NOVA'}</button><button className="icon-button auth-enroll-button" disabled={isActing} onClick={openEnroll} aria-label={totpEnabled ? '已绑定验证器' : '绑定验证器'} title={totpEnabled ? '已绑定验证器' : '绑定验证器'}>⌾</button><button className="profile-button" onClick={signOut} title="退出登录" aria-label="退出登录">{user.name.slice(0,1)}</button></div></header>
         <SecurityNotice userId={user.user_id} />
         {status && <p className="notice global-notice">{status}</p>}
-        <div className="workspace-content">
-        {appView==='banking'&&bankingSection==='wealth'&&import.meta.env.DEV&&import.meta.env.VITE_B6_BROWSER_TEST==='true'&&<p className="notice" role="status">B6 隔离验收：固定契约方案＋独立模拟账户。不是模型建议，与日常演示账户无关；测试业务时钟与现实时间分开。</p>}
+        <div className="workspace-content" ref={setWorkbenchInert}>
+        {appView==='banking'&&bankingSection==='wealth'&&import.meta.env.DEV&&import.meta.env.VITE_B6_BROWSER_TEST==='true'&&<p className="notice" role="status">B6 理财验收环境 · 固定方案与独立账户</p>}
         {appView === 'thirdParty' ? <Suspense fallback={<section className="card"><p>正在加载第三方服务…</p></section>}>
-          <ThirdPartyServices requestedTab={manualTab} onContextChange={updateThirdPartyPageContext} revision={bankRevision} onBack={() => openSection('home')} onGoBank={goToBankPayment} />
+          <ThirdPartyServices requestedTab={manualService} onContextChange={updateThirdPartyPageContext} revision={bankRevision} onGoBank={goToBankPayment} />
         </Suspense> : <>
-        {bankingSection === 'home' && <><FinancialOverview userId={user.user_id} revision={bankRevision} accounts={accounts} subscriptions={subscriptions} loading={overviewLoading} error={overviewError} onRetry={() => void load()} assetSummary={assetSummary} onNavigate={openSection} />
-    <section className="card transfer-ledger overview-ledger"><div className="transfer-heading"><h2>最近流水</h2>{transactions.length > 0 && <small>共 {transactions.length} 笔</small>}</div>
+        {bankingSection === 'home' && <><FinancialOverview key={user.user_id} userId={user.user_id} revision={bankRevision} accounts={accounts} subscriptions={subscriptions} loading={overviewLoading} error={overviewError} onRetry={() => void load()} assetSummary={assetSummary} onNavigate={openSection} onTransfer={openTransfer} />
+    <section className="card transfer-ledger overview-ledger" id="overview-ledger" tabIndex={-1}><div className="transfer-heading"><h2>最近流水</h2>{transactions.length > 0 && <small>共 {transactions.length} 笔</small>}</div>
       {transactions.length === 0 ? <p className="hint">暂无流水</p> : <>
         <div className="ledger-table-wrap"><table className="ledger-table"><thead><tr><th>时间</th><th>类型</th><th>对方 · 备注</th><th className="r">金额</th><th>状态</th></tr></thead>
           <tbody>{ledgerRows.map(tx => {
@@ -732,35 +986,23 @@ function App() {
       </>}
     </section>
         </>}
-        {bankingSection === 'scheduled' && <Suspense fallback={<section className="card"><p>正在加载定时任务…</p></section>}><ScheduledTasks accounts={accounts} onFundsChanged={()=>{void load();}} onGoTransfer={()=>openSection('transfer')} onDispatch={task=>{if(!task.dispatch_request_id)return;setNovaPrompts(items=>[...items,{id:task.dispatch_request_id!,text:task.description,context:{version:1,page:'home'},userId:user.user_id}]);setAgentOpen(true);setAgentExpanded(false);}} /></Suspense>}
-        {bankingSection === 'wealth' && <AssetSummaryCard {...assetSummary} onRefresh={assetSummary.refresh} />}
+        {bankingSection === 'scheduled' && <Suspense fallback={<section className="card"><p>正在加载定时任务…</p></section>}><ScheduledTasks accounts={accounts} onFundsChanged={()=>{void load();}} onGoTransfer={()=>openTransfer('transfer', true)} onDispatch={task=>{if(!task.dispatch_request_id)return;setNovaPrompts(items=>[...items,{id:task.dispatch_request_id!,text:task.description,context:{version:1,page:'home'},userId:user.user_id}]);showWorkbench();setAgentOpen(true);}} /></Suspense>}
+        {bankingSection === 'wealth' && (showWealthPreview||workspaceReady!==user.user_id) && <AssetSummaryCard {...assetSummary} onRefresh={assetSummary.refresh} variant="compact" />}
         {bankingSection === 'wealth' && showWealthPreview && PortfolioConsumerPreview && <Suspense fallback={<section className="card">正在加载开发预览…</section>}><PortfolioConsumerPreview onReturn={()=>setShowWealthPreview(false)} accounts={accounts} revision={bankRevision} onActivity={load} userId={user.user_id} /></Suspense>}
-        {bankingSection === 'wealth' && !showWealthPreview && <>{wealthConsumerPreviewEnabled&&<button className="secondary" onClick={()=>setShowWealthPreview(true)}>返回理财开发预览（保留输入）</button>}<div className="page-intro wealth-intro"><div><p className="eyebrow">WEALTH</p><h1>理财规划与购买</h1><p>选择整体规划或目标产品，核对方案后确认并完成验证。</p></div></div><Suspense fallback={<section className="card"><p>正在加载理财模拟…</p></section>}>{workspaceReady===user.user_id?<Wealth key={user.user_id} userId={user.user_id} accounts={accounts} revision={bankRevision} onActivity={load} />:<section className="card">{workspaceError?<><p role="alert">{workspaceError}</p><button onClick={()=>{workspaceBoot.current=null;setWorkspaceRetry(n=>n+1);}}>重新开启操作轮次</button></>:<p role="status">正在开启新的理财操作轮次…</p>}</section>}</Suspense></>}
+        {bankingSection === 'wealth' && !showWealthPreview && <>{wealthConsumerPreviewEnabled&&<button className="secondary" onClick={()=>setShowWealthPreview(true)}>返回理财开发预览（保留输入）</button>}<Suspense fallback={<section className="card"><p>正在加载理财模拟…</p></section>}>{workspaceReady===user.user_id?<Wealth key={user.user_id} assetSummary={assetSummary} userId={user.user_id} accounts={accounts} revision={bankRevision} onActivity={load} />:<section className="card">{workspaceError?<><p role="alert">{workspaceError}</p><button onClick={()=>{workspaceBoot.current=null;setWorkspaceRetry(n=>n+1);}}>重新开启操作轮次</button></>:<p role="status">正在开启新的理财操作轮次…</p>}</section>}</Suspense></>}
         {bankingSection === 'audit' && <Suspense fallback={<section className="card"><p>正在加载操作记录…</p></section>}><Audit key={user.user_id} /></Suspense>}
-        {bankingSection === 'insights' && <><div className="page-intro bills-page-intro"><p className="eyebrow">INSIGHTS</p><h1>查看支出与变化</h1><p>查看消费与周期收支，按自己的标签整理账单。</p></div><Suspense fallback={<section className="card"><p>正在加载账单分析…</p></section>}><BillAnalysis navigation={billNavigation} key={user.user_id} accounts={accounts} revision={bankRevision} onViewCashflows={() => openSection('home')} onContextChange={updateBillPageContext} onManageSubscription={reviewBillSubscription} onAskNova={(text, context) => { setNovaPrompts(items => [...items,{id:crypto.randomUUID(),text,context,userId:user.user_id}]); setAgentOpen(true); setAgentExpanded(false); }} /></Suspense></>}
+        {bankingSection === 'insights' && <><Suspense fallback={<section className="card"><p>正在加载账单分析…</p></section>}><BillAnalysis navigation={billNavigation} key={user.user_id} accounts={accounts} revision={bankRevision} onViewCashflows={() => openSection('home','overview-ledger')} onContextChange={updateBillPageContext} onManageSubscription={reviewBillSubscription} onAskNova={(text, context) => { setNovaPrompts(items => [...items,{id:crypto.randomUUID(),text,context,userId:user.user_id}]); showWorkbench(); setAgentOpen(true); }} /></Suspense></>}
 
-        {bankingSection === 'transfer' && <div className="transfers-page"><div className="page-intro transfers-page-intro"><p className="eyebrow">MOVE MONEY</p><h1>转账与收款</h1><p>先生成确认信息；高风险操作仍需要本人验证。</p></div><section className="transfer-board">
-      <div className="transfer-col">
-      <div className="card transfer-accounts"><h2>我的账户</h2>{accounts.map(a => <div className="account" key={a.account_id}><span>{accountName(a.account_type)} · {a.card_number}</span>{a.transfer_card_number && <small>模拟收款卡号：{a.transfer_card_number}</small>}<strong>{formatYuan(a.balance)}</strong>{a.available_fen != null && <small>可用 {formatYuan((a.available_fen / 100))} · 占款 {formatYuan(((a.held_fen || 0) / 100))}</small>}<small>今日已转 {formatYuan(a.daily_transfer_used)} / {formatYuan(a.daily_transfer_limit)}</small></div>)}</div>
-      <div className="card transfer-request-create"><h2>发起收款</h2><form className="transfer-form" onSubmit={submitPaymentRequest} noValidate>
-        <div className="span-2 transfer-field"><span className="transfer-field-label">向谁收款（可多选）</span>
-          {requestRecipients.length === 0 ? <p className="hint">暂无联系人或历史转账人</p> : <div className="payer-list" role="group" aria-label="付款人">{requestRecipients.map(r => <label className="payer-option" key={r.user_id}><input type="checkbox" checked={requestPayerIds.includes(r.user_id)} onChange={e => setRequestPayerIds(ids => e.target.checked ? [...ids, r.user_id] : ids.filter(id => id !== r.user_id))} /><span><strong>{r.label}{r.label !== r.name ? `（${r.name}）` : ''}</strong><small>{[r.number, !r.saved && '历史转账人'].filter(Boolean).join(' · ')}</small></span></label>)}</div>}
-          <details className="add-contact-details"><summary>＋ 添加联系人</summary><AddContactForm onAdded={load} /></details>
-        </div>
-        <label>收款账户<select value={requestAccountId} onChange={e => setRequestAccountId(e.target.value)}>{accounts.map(a => <option value={a.account_id} key={a.account_id}>{accountName(a.account_type)} {maskCard(a.card_number)}</option>)}</select></label>
-        <label>{splitEqually ? 'AA 总金额（元）' : '每人金额（元）'}<input inputMode="decimal" value={requestAmount} placeholder="0.00" onChange={e => setRequestAmount(e.target.value)} /></label>
-        <label className="span-2"><input type="checkbox" checked={splitEqually} onChange={e => setSplitEqually(e.target.checked)} />AA 均分：按人数平分总金额</label>
-        <label className="span-2">备注（可选）<input maxLength={256} value={requestNote} onChange={e => setRequestNote(e.target.value)} /></label>
-        {requestPayerIds.length > 0 && requestFen > 0 && <p className={`span-2 ${splitEqually && !splitIsExact ? 'error' : 'notice'}`}>{splitEqually && !splitIsExact ? '这个金额无法精确均分到分，请调整金额。' : `向 ${requestPayerIds.length} 人各收 ${formatFen(perPersonFen)}，合计 ${formatFen(requestTotalFen)}。`}</p>}
-        {requestError && <p className="error span-2" role="alert">{requestError}</p>}
-        <button className="span-2 transfer-wide-button" disabled={requestPayerIds.length === 0 || !requestAccountId || (splitEqually && !splitIsExact) || isActing}>{isActing ? '正在发出…' : '发出收款申请'}</button>
-      </form></div>
-      </div>
-      <div className="transfer-col">
-      <div className="transfer-compose-stack"><div className="card transfer-compose"><div className="transfer-heading"><h2>新建转账</h2><div className="transfer-heading-actions transfer-text-actions"><button type="button" className="secondary" aria-expanded={recipientPanel === 'people'} onClick={() => setRecipientPanel(current => current === 'people' ? null : 'people')}>选择收款人</button><button type="button" className="secondary" aria-expanded={recipientPanel === 'settings'} onClick={() => setRecipientPanel(current => current === 'settings' ? null : 'settings')}>管理</button></div></div>
+        {bankingSection === 'transfer' && <div className="transfers-page">
+          <section className="transfer-board">
+            <div className="card transfer-workspace">
+              <WorkspaceTabs id="payments" label="转账与收款" items={transferTabs} value={transferTab} onChange={setTransferTab} />
+              <section className="transfer-panel" role="tabpanel" id="payments-panel-transfer" aria-labelledby="payments-tab-transfer" hidden={transferTab !== 'transfer'}>
+      <div className="transfer-compose-stack"><div className="transfer-compose"><div hidden={reviewHandoff}><div className="transfer-heading"><h2 id="transfer-focus-form" tabIndex={-1}>新建转账</h2></div>
       {recipientPanel && <TransferContacts key={user.user_id} userId={user.user_id} mode={recipientPanel} onChoose={chooseTransferRecipient} onChanged={load} />}
       <form className="transfer-form" onSubmit={submitTransfer} noValidate>
         <label className="span-2">付款账户<select value={fromAccount} onChange={e => setFromAccount(e.target.value)}>{accounts.map(a => <option value={a.account_id} key={a.account_id}>{payerOption(a)}</option>)}</select></label>
+        <div className="span-2 transfer-recipient-actions"><div className="transfer-heading-actions transfer-text-actions"><button type="button" className="secondary" aria-expanded={recipientPanel === 'people'} onClick={() => setRecipientPanel(current => current === 'people' ? null : 'people')}>选择收款人</button><button type="button" className="secondary" aria-expanded={recipientPanel === 'settings'} onClick={() => setRecipientPanel(current => current === 'settings' ? null : 'settings')}>管理</button></div></div>
         <label className="span-2">收款人户名或备注名<input maxLength={64} value={recipientName} onChange={e => { setRecipientName(e.target.value); setRecipientAccountIds({ card: '', phone: '' }); }} placeholder="输入真实户名或已保存的备注名" /></label>
         <div className="span-2 transfer-field">
           <div className="transfer-field-head"><span>收款账户</span><div className="transfer-segmented" role="group" aria-label="收款账户类型">{(['phone', 'card'] as const).map(mode => <button type="button" key={mode} aria-pressed={recipientMode === mode} onClick={() => setRecipientMode(mode)}>{mode === 'phone' ? '手机号' : '银行卡号'}</button>)}</div></div>
@@ -769,49 +1011,57 @@ function App() {
         <label>金额（元）<input inputMode="decimal" value={amount} placeholder="0.00" onChange={e => setAmount(e.target.value)} /></label>
         <label>备注（可选）<input maxLength={256} value={note} onChange={e => setNote(e.target.value)} /></label>
         <div className="span-2 transfer-field">
-          <div className="transfer-field-head"><span>执行时间</span><div className="transfer-segmented" role="group" aria-label="执行时间">{(['instant', 'scheduled'] as const).map(mode => <button type="button" key={mode} aria-pressed={transferMode === mode} onClick={() => setTransferMode(mode)}>{mode === 'instant' ? '立即' : '定时'}</button>)}</div></div>
-          {transferMode === 'scheduled' && <div className="transfer-schedule"><input aria-label="执行时间（北京时间）" min={localDateTimeInput(new Date())} type="datetime-local" value={scheduledAt} onChange={e => setScheduledAt(e.target.value)} /><small>按北京时间执行。</small></div>}
+          <TransferTiming mode={transferMode} onModeChange={setTransferMode}
+            scheduledAt={scheduledAt} onScheduledAtChange={setScheduledAt} scheduleId="transfer-focus-scheduled"
+            scheduleHint="按北京时间执行。确认时会锁定转账金额。" />
         </div>
         {transferError && <p className="error span-2" role="alert">{transferError}</p>}
-        <div className="span-2 transfer-submit"><button disabled={!fromAccount || isActing}>{isActing ? '正在生成…' : '生成确认信息'}</button><small>生成后在下方任务卡上确认，确认前不会扣款。</small></div>
+        <div className="span-2 transfer-submit"><button disabled={!fromAccount || isActing}>{isActing ? '正在生成…' : '核对转账'}</button></div>
       </form>
-    {activeTask && <div className="transfer-task workbench-confirmation">
-      <h2>转账任务</h2><p>{activeTask.message}</p>
-      {confirmationCard && <p>从{payerCardTail ? `尾号 ${payerCardTail} 的银行卡` : '付款银行卡'}向 {confirmationCard.recipient_name}（{confirmationCard.recipient_phone_masked
-        ? `手机号 ${confirmationCard.recipient_phone_masked}`
-        : confirmationCard.recipient_card_masked
-          ? `银行卡尾号 ${confirmationCard.recipient_card_masked.slice(-4)}`
-          : '收款账户'}）转账 <strong>{formatYuan(confirmationCard.amount)}</strong> · 备注：{confirmationCard.note ?? '无'} · 风险级别 {confirmationCard.risk_level}</p>}
-      {activeTask.confirmation_card && activeTask.allowed_actions.includes('modify') && conversation?.task?.task_id !== activeTask.task_id && <>
-        {editingNote === null
-          ? <button className="secondary" onClick={() => { setEditingNote(activeTask.confirmation_card?.note || ''); setEditNoteCleared(activeTask.confirmation_card?.note_source === 'cleared'); }}>修改或清空备注</button>
-          : <div className="row"><input maxLength={256} disabled={editNoteCleared} value={editingNote} onChange={e => setEditingNote(e.target.value)} /><label><input type="checkbox" checked={editNoteCleared} onChange={e => setEditNoteCleared(e.target.checked)} />清空</label><button disabled={isActing || (!editNoteCleared && !editingNote.trim())} onClick={saveEditedNote}>保存并重新确认</button><button className="secondary" onClick={() => setEditingNote(null)}>返回</button></div>}
-      </>}
-      {activeTask.scheduled_at && <p className="notice">计划执行时间：{beijingTime(activeTask.scheduled_at)}</p>}
-      <p className="hint">{activeTask.phase === 'FINISHED' ? '银行处理已结束' : '银行处理中或待本人确认'} · 最终备注：{activeTask.operation.note ?? '无'}</p>
-      <div className="confirm">
-        {activeTask.allowed_actions.includes('cancel') && <button className="secondary" disabled={isActing || isChatting || (conversation?.task?.task_id === activeTask.task_id && conversation.kind === 'clarification')} onClick={() => actOnTask('cancel')}>取消任务</button>}
-        {activeTask.allowed_actions.includes('confirm') && <button disabled={isActing || isChatting || (conversation?.task?.task_id === activeTask.task_id && conversation.kind === 'clarification')} onClick={() => actOnTask('confirm')}>{activeTask.scheduled_at ? '确认定时转账' : '确认并提交'}</button>}
-        {activeTask.allowed_actions.includes('verify') && <button disabled={isActing || isChatting || (conversation?.task?.task_id === activeTask.task_id && conversation.kind === 'clarification')} onClick={() => { setMfaCode(''); setMfaFactor({ method: 'totp' }); setMfaOpen(true); }}>身份验证</button>}
-        {activeTask.allowed_actions.includes('reconcile') && <button disabled={isActing || isChatting || (conversation?.task?.task_id === activeTask.task_id && conversation.kind === 'clarification')} onClick={() => actOnTask('reconcile')}>核对银行结果</button>}
-      </div>
-    </div>}
+      {recipientPanel && <TransferContacts key={user.user_id} userId={user.user_id} mode={recipientPanel} onChoose={chooseTransferRecipient} onChanged={load} />}
+
+        </div>
+        {!linkedPaymentTask && transferTask}
+        {reviewHandoff && <button type="button" className="secondary transfer-new-draft"
+          onClick={() => { setHandoffTransferId(undefined); setTransferFocus('form'); }}>打开转账表单</button>}
       </div></div>
-      <div className="card transfer-request-list" id="payment-requests"><h2>收款申请</h2>{paymentRequests.some(request => ['PENDING', 'ACCEPTED'].includes(request.status) && request.payer_user_id === user.user_id) && <label>付款账户<select value={fromAccount} onChange={e => setFromAccount(e.target.value)}>{accounts.map(a => <option value={a.account_id} key={a.account_id}>{a.card_number}（{formatYuan(a.balance)}）</option>)}</select></label>}{paymentRequests.length === 0 ? <p className="hint">暂无收款申请</p> : <ul className="history">{paymentRequests.map(request => {
+
+              </section>
+              <section className="transfer-panel" role="tabpanel" id="payments-panel-collection" aria-labelledby="payments-tab-collection" hidden={transferTab !== 'collection'}>
+<div className="transfer-request-create"><h2 id="transfer-focus-collection" tabIndex={-1}>发起收款</h2><form className="transfer-form" onSubmit={submitPaymentRequest} noValidate>
+        <div className="span-2 transfer-field"><span className="transfer-field-label">向谁收款（可多选）</span>
+          {requestRecipients.length === 0 ? <p className="hint">暂无联系人或历史转账人</p> : <div className="payer-list" role="group" aria-label="付款人">{requestRecipients.map(r => <label className="payer-option" key={r.user_id}><input type="checkbox" checked={requestPayerIds.includes(r.user_id)} onChange={e => setRequestPayerIds(ids => e.target.checked ? [...ids, r.user_id] : ids.filter(id => id !== r.user_id))} /><span><strong>{r.label}{r.label !== r.name ? `（${r.name}）` : ''}</strong><small>{[r.number, !r.saved && '历史转账人'].filter(Boolean).join(' · ')}</small></span></label>)}</div>}
+        </div>
+        <label>收款账户<select value={requestAccountId} onChange={e => setRequestAccountId(e.target.value)}>{accounts.map(a => <option value={a.account_id} key={a.account_id}>{accountName(a.account_type)} {maskCard(a.card_number)}</option>)}</select></label>
+        <label>{splitEqually ? 'AA 总金额（元）' : '每人金额（元）'}<input inputMode="decimal" value={requestAmount} placeholder="0.00" onChange={e => setRequestAmount(e.target.value)} /></label>
+        <label className="span-2"><input type="checkbox" checked={splitEqually} onChange={e => setSplitEqually(e.target.checked)} />AA 均分：按人数平分总金额</label>
+        <label className="span-2">备注（可选）<input maxLength={256} value={requestNote} onChange={e => setRequestNote(e.target.value)} /></label>
+        {requestPayerIds.length > 0 && requestFen > 0 && <p className={`span-2 ${splitEqually && !splitIsExact ? 'error' : 'notice'}`}>{splitEqually && !splitIsExact ? '这个金额无法精确均分到分，请调整金额。' : `向 ${requestPayerIds.length} 人各收 ${formatFen(perPersonFen)}，合计 ${formatFen(requestTotalFen)}。`}</p>}
+        {requestError && <p className="error span-2" role="alert">{requestError}</p>}
+        <button className="span-2 transfer-wide-button" disabled={requestPayerIds.length === 0 || !requestAccountId || (splitEqually && !splitIsExact) || isActing}>{isActing ? '正在发出…' : '发出收款申请'}</button>
+      </form>
+          <details className="add-contact-details"><summary>＋ 添加联系人</summary><AddContactForm onAdded={load} /></details>
+      </div>
+
+              </section>
+              <section className="transfer-panel" role="tabpanel" id="payments-panel-requests" aria-labelledby="payments-tab-requests" hidden={transferTab !== 'requests'}>
+<div className="transfer-request-list" id="payment-requests" tabIndex={-1}><h2>收款申请</h2>{paymentRequests.some(request => ['PENDING', 'ACCEPTED'].includes(request.status) && request.payer_user_id === user.user_id) && <label>付款账户<select value={fromAccount} onChange={e => setFromAccount(e.target.value)}>{accounts.map(a => <option value={a.account_id} key={a.account_id}>{a.card_number}（{formatYuan(a.balance)}）</option>)}</select></label>}{overviewError && paymentRequests.length === 0 ? <p role="alert">{overviewError}</p> : overviewLoading && paymentRequests.length === 0 ? <p role="status">正在读取收款申请…</p> : paymentRequests.length === 0 ? <p className="hint">暂无收款申请</p> : <ul className="history">{paymentRequests.map(request => {
         const incoming = request.payer_user_id === user.user_id;
         const canPay = incoming && ['PENDING', 'ACCEPTED'].includes(request.status);
-        return <li className={highlightedPaymentRequest === request.payment_request_id ? 'payment-request-highlight' : ''} key={request.payment_request_id}><span>{incoming ? `${request.requester_name} 向你收款` : `向 ${request.payer_name} 收款`} {request.note && `· ${request.note}`}<small>{request.status} · {beijingTime(request.created_at)}</small></span><strong>{formatYuan(request.amount)}</strong>{(canPay || request.status === 'PENDING') && <div className="confirm">{canPay ? <><button disabled={isActing} onClick={() => actOnPaymentRequest(request, 'accept')}>{request.status === 'ACCEPTED' ? '确认付款' : '接受申请'}</button>{request.status === 'PENDING' && <button className="secondary" disabled={isActing} onClick={() => actOnPaymentRequest(request, 'reject')}>拒绝</button>}</> : <button className="secondary" disabled={isActing} onClick={() => actOnPaymentRequest(request, 'cancel')}>取消</button>}</div>}</li>;
-      })}</ul>}<p className="hint">接受申请后先核对转账任务，再确认付款；需要强验证的任务会停留在身份验证阶段。</p></div>
-      <div className="card transfer-dialogue"><h2>即时转账对话</h2><p className="hint">例如：给手机号13800000002转300元，备注房租；改成500元；清空备注。当前模式：{conversation?.mode === 'model' ? '模型理解' : '离线规则（有限表达）'}。</p><button className="secondary" disabled={isChatting || !!retryChat} onClick={newConversation}>新建转账会话</button><div className="chat">{chat.map((item,index)=><p key={index}>{item}</p>)}</div>{conversation?.candidates.map(candidate=><button key={candidate.candidate_id} disabled={isChatting || !!retryChat} onClick={()=>sendChat(candidate.candidate_id)}>{candidate.label}</button>)}<div className="row"><input value={chatInput} disabled={isChatting || !!retryChat} onChange={e=>setChatInput(e.target.value)} onKeyDown={e=>e.key==='Enter'&&!retryChat&&sendChat()} placeholder="给手机号13800000002转300元，备注聚餐"/><button disabled={isChatting || !!retryChat} onClick={()=>sendChat()}>发送</button></div>{retryChat&&!isChatting&&<button onClick={()=>sendChat(undefined,true)}>重试原消息（避免重复建单）</button>}</div>
-      </div>
-    </section>
-</div>}
-    {bankingSection === 'cards' && <><div className="page-intro cards-page-intro"><p className="eyebrow">CARDS</p><h1>管理卡片</h1><p>查看卡片状态与限额；变更需确认，部分操作还需验证码。</p></div><Suspense fallback={<section className="card"><p>正在加载卡片管理…</p></section>}><CardManagement key={user.user_id} accounts={accounts} revision={bankRevision} onActivity={load} selectedCardId={selectedCardId} onSelectCard={setSelectedCardId} pendingOperationId={pendingCardOperationId} onPendingHandled={() => setPendingCardOperationId(undefined)} /></Suspense></>}
-    {bankingSection === 'subscriptions' && <><div className="page-intro subscription-page-intro"><p className="eyebrow">SUBSCRIPTIONS</p><h1>管理订阅</h1><p>取消前展示影响，历史流水不会被删除。</p></div><section className="card subscription-card">
-      <h2>订阅管理</h2><p className="hint">选择一项生效中的订阅后，可向 NOVA 询问“这个订阅什么时候扣费？”</p>
-      {activeSubscriptions.length === 0 ? <p className="hint">暂无生效中的订阅</p> : <ul className="history">{activeSubscriptions.map(subscription => {
+        return <li id={'payment-request-'+request.payment_request_id} className={highlightedPaymentRequest === request.payment_request_id ? 'payment-request-highlight' : ''} key={request.payment_request_id} tabIndex={-1}><span>{incoming ? `${request.requester_name} 向你收款` : `向 ${request.payer_name} 收款`} {request.note && `· ${request.note}`}<small>{paymentRequestStatus[request.status] ?? request.status} · {beijingTime(request.created_at)}</small></span><strong>{formatYuan(request.amount)}</strong>{(linkedPaymentTask?.requestId !== request.payment_request_id || activeTask?.phase === 'FINISHED') && (canPay || request.status === 'PENDING') && <div className="confirm">{canPay ? <><button disabled={isActing} onClick={() => actOnPaymentRequest(request, 'accept')}>{request.status === 'ACCEPTED' ? '继续付款' : '核对付款'}</button>{request.status === 'PENDING' && <button className="secondary" disabled={isActing} onClick={() => actOnPaymentRequest(request, 'reject')}>拒绝</button>}</> : <button className="secondary" disabled={isActing} onClick={() => actOnPaymentRequest(request, 'cancel')}>取消</button>}</div>}{linkedPaymentTask?.requestId === request.payment_request_id && transferTask}</li>;
+      })}</ul>}</div>
+
+              </section>
+            </div>
+      <div className="card transfer-accounts"><h2>我的账户</h2>{overviewError && <p role="alert">{overviewError} <button type="button" className="secondary" onClick={() => void load()}>重试</button></p>}{overviewLoading && !accounts.length && <p role="status">正在读取账户…</p>}{accounts.map(a => <div className="account" key={a.account_id}><span>{accountName(a.account_type)} · {a.card_number}</span>{a.transfer_card_number && <small>模拟收款卡号：{a.transfer_card_number}</small>}<strong>{formatYuan(a.balance)}</strong>{a.available_fen != null && <small>可用 {formatYuan((a.available_fen / 100))} · 占款 {formatYuan(((a.held_fen || 0) / 100))}</small>}<small>今日已转 {formatYuan(a.daily_transfer_used)} / {formatYuan(a.daily_transfer_limit)}</small></div>)}</div>
+          </section>
+        </div>}
+    {bankingSection === 'cards' && <><Suspense fallback={<section className="card"><p>正在加载卡片管理…</p></section>}><CardManagement key={user.user_id} accounts={accounts} revision={bankRevision} onActivity={load} selectedCardId={selectedCardId} onSelectCard={setSelectedCardId} pendingOperationId={pendingCardOperationId} onPendingHandled={() => setPendingCardOperationId(undefined)} /></Suspense></>}
+    {bankingSection === 'subscriptions' && <><section className="card subscription-card">
+
+      {overviewError && !subscriptions.length ? <p role="alert">{overviewError} <button className="secondary" onClick={() => void load()}>重试</button></p> : overviewLoading && !subscriptions.length ? <p role="status">正在读取订阅…</p> : activeSubscriptions.length === 0 ? <p className="hint">暂无生效中的订阅</p> : <ul className="history">{activeSubscriptions.map(subscription => {
         const active = subscription.status === 'ACTIVE';
-        return <li key={subscription.subscription_id} className={selectedSubscriptionId === subscription.subscription_id ? 'nova-selected-row' : undefined}><span><strong>{subscription.merchant_name}</strong><small>{subscription.debit_account_label} · 每月 {formatYuan(subscription.amount)}</small><small>{active ? `计划扣费：${beijingTime(subscription.next_charge_at)}` : `已于 ${subscription.cancelled_at ? beijingTime(subscription.cancelled_at) : '-'} 取消`}</small>{subscription.source_transaction_id && <small>识别依据：已有历史扣费</small>}</span><div className="subscription-action"><button className="secondary" aria-pressed={selectedSubscriptionId === subscription.subscription_id} onClick={() => setSelectedSubscriptionId(selectedSubscriptionId === subscription.subscription_id ? undefined : subscription.subscription_id)}>{selectedSubscriptionId === subscription.subscription_id ? '已选中 · 再点取消选择' : '选择这项订阅问 NOVA'}</button><strong className={active ? 'in' : 'hint'}>{active ? '生效中' : '已取消'}</strong>{active ? <><button disabled={isActing} onClick={() => { setPendingSubscription(null); setPendingChargeSubscription(subscription); setSubscriptionChargeId(newId()); }}>模拟扣费</button><button className="secondary" disabled={isActing} onClick={async () => {
+        return <li key={subscription.subscription_id} id={'subscription-' + subscription.subscription_id} tabIndex={-1} className={selectedSubscriptionId === subscription.subscription_id ? 'nova-selected-row' : undefined}><span><strong>{subscription.merchant_name}</strong><small>{subscription.debit_account_label} · 每月 {formatYuan(subscription.amount)}</small><small>{active ? `计划扣费：${beijingTime(subscription.next_charge_at)}` : `已于 ${subscription.cancelled_at ? beijingTime(subscription.cancelled_at) : '-'} 取消`}</small>{subscription.source_transaction_id && <small>识别依据：已有历史扣费</small>}</span><div className="subscription-action"><button className="secondary" aria-pressed={selectedSubscriptionId === subscription.subscription_id} onClick={() => setSelectedSubscriptionId(selectedSubscriptionId === subscription.subscription_id ? undefined : subscription.subscription_id)}>{selectedSubscriptionId === subscription.subscription_id ? '已选中供 NOVA 查询' : '选择供 NOVA 查询'}</button><strong className={active ? 'in' : 'hint'}>{active ? '生效中' : '已取消'}</strong>{active ? <><button disabled={isActing} onClick={() => { setPendingSubscription(null); setPendingChargeSubscription(subscription); setSubscriptionChargeId(newId()); }}>模拟扣费</button><button className="secondary" disabled={isActing} onClick={async () => {
           setIsActing(true); setPendingSubscription(null); setSubscriptionCancellationToken('');
           setPendingChargeSubscription(null); setSubscriptionChargeId('');
           try {
@@ -821,15 +1071,15 @@ function App() {
           } catch (error) { setStatus(message(error)); }
           finally { setIsActing(false); }
         }}>取消订阅</button></> : <small>不会继续扣费</small>}</div>{(pendingSubscription?.subscription_id === subscription.subscription_id || pendingChargeSubscription?.subscription_id === subscription.subscription_id) && <div className="workbench-inline-panel">
-      {pendingSubscription?.subscription_id === subscription.subscription_id && <div className="subscription-confirm"><p><strong>确认取消 {pendingSubscription.merchant_name}？</strong></p><p>扣费账户：{pendingSubscription.debit_account_label} · 每月 {formatYuan(pendingSubscription.amount)}<br />计划扣费：{beijingTime(pendingSubscription.next_charge_at)}</p><p className="hint">确认后将停止后续模拟自动扣费，历史扣费流水不会删除。</p><div className="confirm"><button className="secondary" disabled={isActing} onClick={() => { setPendingSubscription(null); setSubscriptionCancellationToken(''); }}>返回</button><button disabled={isActing} onClick={confirmSubscriptionCancellation}>{isActing ? '正在取消…' : '确认取消'}</button></div></div>}
-      {pendingChargeSubscription?.subscription_id === subscription.subscription_id && <div className="subscription-confirm"><p><strong>模拟扣除 {pendingChargeSubscription.merchant_name} {formatYuan(pendingChargeSubscription.amount)}？</strong></p><p className="hint">确认后将真实减少演示账户余额、生成订阅流水，并把下次扣费日推进一个月。</p><div className="confirm"><button className="secondary" disabled={isActing} onClick={() => { setPendingChargeSubscription(null); setSubscriptionChargeId(''); }}>返回</button><button disabled={isActing} onClick={confirmSubscriptionCharge}>{isActing ? '正在扣费…' : '确认模拟扣费'}</button></div></div>}
+      {pendingSubscription?.subscription_id === subscription.subscription_id && <div className="subscription-confirm"><p><strong>确认取消 {pendingSubscription.merchant_name}？</strong></p><p>扣费账户：{pendingSubscription.debit_account_label} · 每月 {formatYuan(pendingSubscription.amount)}<br />计划扣费：{beijingTime(pendingSubscription.next_charge_at)}</p><p className="hint">取消后将停止自动扣费。</p><div className="confirm"><button className="secondary" disabled={isActing} onClick={() => { setPendingSubscription(null); setSubscriptionCancellationToken(''); }}>返回</button><button disabled={isActing} onClick={confirmSubscriptionCancellation}>{isActing ? '正在取消…' : '确认取消'}</button></div></div>}
+      {pendingChargeSubscription?.subscription_id === subscription.subscription_id && <div className="subscription-confirm"><p><strong>模拟扣除 {pendingChargeSubscription.merchant_name} {formatYuan(pendingChargeSubscription.amount)}？</strong></p><p className="hint">将从演示账户扣除本期金额，并把下次扣费日顺延一个月。</p><div className="confirm"><button className="secondary" disabled={isActing} onClick={() => { setPendingChargeSubscription(null); setSubscriptionChargeId(''); }}>返回</button><button disabled={isActing} onClick={confirmSubscriptionCharge}>{isActing ? '正在扣费…' : '确认模拟扣费'}</button></div></div>}
 </div>}</li>;
       })}</ul>}
       {cancelledSubscriptions.length > 0 && <div className="cancelled-subscriptions">
         <label className="hint"><input type="checkbox" checked={showCancelledSubscriptions} onChange={event => setShowCancelledSubscriptions(event.target.checked)} aria-controls="cancelled-subscription-list" aria-expanded={showCancelledSubscriptions} /> 显示已取消订阅（{cancelledSubscriptions.length}）</label>
         {showCancelledSubscriptions && <div id="cancelled-subscription-list">
-          <p className="hint">测试专用：恢复订阅用于重复调试取消操作，不接入 NOVA。恢复不会扣款或修改原计划扣费日期，历史流水保留。</p>
-          <ul className="history">{cancelledSubscriptions.map(subscription => <li key={subscription.subscription_id}>
+          <p className="hint">恢复后沿用原计划扣费日。</p>
+          <ul className="history">{cancelledSubscriptions.map(subscription => <li key={subscription.subscription_id} id={'subscription-' + subscription.subscription_id} tabIndex={-1}>
             <span><strong>{subscription.merchant_name}</strong><small>{subscription.debit_account_label} · 每月 {formatYuan(subscription.amount)}</small><small>已于 {subscription.cancelled_at ? beijingTime(subscription.cancelled_at) : '-'} 取消</small>{subscription.source_transaction_id && <small>识别依据：已有历史扣费</small>}</span>
             <div className="subscription-action"><strong className="hint">已取消</strong><small>不会继续扣费</small><button className="secondary" disabled={isActing} onClick={() => restoreSubscriptionForTesting(subscription)}>恢复订阅（测试专用）</button></div>
           </li>)}</ul>
@@ -840,19 +1090,25 @@ function App() {
         </div>
       </div>
     </div>
-    <NovaChat onBillNavigate={target=>{setBillNavigation({id:crypto.randomUUID(),target});openSection('insights');setAgentExpanded(false);if(!window.matchMedia('(min-width: 1101px)').matches)setAgentOpen(false);}} promptRequest={novaPrompts[0]} onPromptHandled={id => setNovaPrompts(items => items.filter(item => item.id !== id))} headerControls={desktopLayout?novaControls:null} pageContext={appView === 'thirdParty' ? thirdPartyPageContext : bankingSection === 'insights' ? billPageContext : bankingSection === 'cards' ? { version: 1, page: 'cards', cards: { selected_card_id: selectedCardId } } : bankingSection === 'subscriptions' ? { version: 1, page: 'subscriptions', subscriptions: { selected_subscription_id: activeSubscriptions.some(s => s.subscription_id === selectedSubscriptionId) ? selectedSubscriptionId : undefined } } : { version: 1, page: bankingSection === 'audit'||bankingSection === 'scheduled' ? 'home' : bankingSection }} key={user.user_id} name={user.name} userId={user.user_id} open={agentOpen} onClose={() => { if (window.matchMedia('(min-width: 1101px)').matches) setAgentExpanded(false); else setAgentOpen(false); }} onNavigate={section => section === 'services' ? openServices() : openSection(section)} onReviewCardOperation={reviewCardOperation} onTransferActivity={() => { void load(); }} />
-    {mfaOpen && <Modal className="transfers-mfa" role="dialog" aria-modal="true" aria-label="身份验证" onClick={() => { if (!isActing) { setMfaOpen(false); setMfaCode(''); } }}>
+    <NovaChat prepareLogoutRef={prepareNovaLogout} onBillNavigate={target=>{openSection('insights', false, () => setBillNavigation({id:crypto.randomUUID(),target}));}} promptRequest={novaPrompts[0]} onPromptHandled={id => setNovaPrompts(items => items.filter(item => item.id !== id))} headerControls={desktopLayout?novaControls:null} pageContext={appView === 'thirdParty' ? thirdPartyPageContext : bankingSection === 'insights' ? billPageContext : bankingSection === 'cards' ? { version: 1, page: 'cards', cards: { selected_card_id: selectedCardId } } : bankingSection === 'subscriptions' ? { version: 1, page: 'subscriptions', subscriptions: { selected_subscription_id: activeSubscriptions.some(s => s.subscription_id === selectedSubscriptionId) ? selectedSubscriptionId : undefined } } : { version: 1, page: bankingSection === 'audit'||bankingSection === 'scheduled' ? 'home' : bankingSection }} key={user.user_id} name={user.name} userId={user.user_id} open={agentOpen} onClose={() => showWorkbench()} onNavigate={section => section === 'services' ? openServices() : openSection(section)} onReviewCardOperation={reviewCardOperation} onTransferActivity={() => { void load(); }} />
+    {mfaOpen && <Modal className="transfers-mfa" role="dialog" aria-modal="true" aria-label="身份验证"
+      onDismiss={() => { setMfaOpen(false); setMfaCode(''); }} dismissDisabled={isActing}
+      onClick={() => { if (!isActing) { setMfaOpen(false); setMfaCode(''); } }}>
       <div className="card" style={{ width: 360, maxWidth: '90vw' }} onClick={e => e.stopPropagation()}>
-        <h2>🔐 身份验证</h2>
+        <h2>验证这笔付款</h2>
+        {activeTask && <p>
+          {confirmationCard?.recipient_name && <>收款人 {confirmationCard.recipient_name} · </>}
+          金额 <strong>{formatYuan(confirmationCard?.amount ?? activeTask.operation.amount)}</strong>
+        </p>}
         {activeTask && <SecondFactor purpose="transfer" referenceId={activeTask.task_id} factor={mfaFactor} onChange={setMfaFactor} disabled={isActing} />}
-        <input inputMode="numeric" maxLength={6} value={mfaCode} placeholder="6 位验证码" onChange={e => setMfaCode(e.target.value.replace(/\D/g, '').slice(0, 6))} onKeyDown={e => e.key === 'Enter' && submitMfa()} />
+        <input aria-label="6 位验证码" inputMode="numeric" maxLength={6} value={mfaCode} placeholder="6 位验证码" onChange={e => setMfaCode(e.target.value.replace(/\D/g, '').slice(0, 6))} onKeyDown={e => e.key === 'Enter' && submitMfa()} />
         <div className="confirm">
           <button className="secondary" disabled={isActing} onClick={() => { setMfaOpen(false); setMfaCode(''); }}>取消</button>
           <button disabled={isActing || !mfaFactor || mfaCode.length !== 6} onClick={submitMfa}>{isActing ? '验证中…' : '提交验证'}</button>
         </div>
       </div>
     </Modal>}
-    {rebindConfirmOpen && <Modal onClick={() => setRebindConfirmOpen(false)}>
+    {rebindConfirmOpen && <Modal onClick={() => setRebindConfirmOpen(false)} onDismiss={() => setRebindConfirmOpen(false)}>
       <div className="card" role="dialog" aria-modal="true" aria-labelledby="rebind-title" style={{ width: 400, maxWidth: '90vw' }} onClick={e => e.stopPropagation()}>
         <h2 id="rebind-title">🔐 重新绑定验证器</h2>
         <p className="hint">你已经绑定过验证器。重新绑定会立即作废当前验证器里的 NOVA 条目，完成新绑定之前，大额转账、调高卡片额度等需要验证器的操作都无法进行。</p>
@@ -862,7 +1118,9 @@ function App() {
         </div>
       </div>
     </Modal>}
-    {enrollOpen && enrollData && <Modal role="dialog" aria-modal="true" aria-label="绑定验证器" onClick={() => { if (!isActing) { setEnrollOpen(false); setEnrollData(null); setEnrollCode(''); } }}>
+    {enrollOpen && enrollData && <Modal role="dialog" aria-modal="true" aria-label="绑定验证器"
+      onDismiss={() => { setEnrollOpen(false); setEnrollData(null); setEnrollCode(''); }} dismissDisabled={isActing}
+      onClick={() => { if (!isActing) { setEnrollOpen(false); setEnrollData(null); setEnrollCode(''); } }}>
       <div className="card" style={{ width: 400, maxWidth: '90vw' }} onClick={e => e.stopPropagation()}>
         <h2>🔐 绑定验证器</h2>
         <p className="hint">用 Google Authenticator 扫描二维码，或手动输入下方密钥，然后回填一次验证码完成绑定。</p>

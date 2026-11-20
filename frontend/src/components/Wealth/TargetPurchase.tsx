@@ -64,5 +64,5 @@ export default function TargetPurchase({selection,assets,accountId,onActivity,on
     {!result&&!amountState.valid&&<p role="status">请先为每只已选产品填写有效的正数申购金额。</p>}
     {!result&&<button disabled={busy||!account||!amountState.valid} onClick={()=>void prepare()}>{busy?'正在核对全部申购…':`统一申购全部已选（${selection.items.length}只）`}</button>}
     {error&&<p role="alert">{error}</p>}
-  </section></AgentStepCard>{result&&<PlanExecution key={result.plan.plan_id} plan={result.plan} initialPreview={result.preview} onActivity={onActivity}/>}</>;
+  </section></AgentStepCard>{result&&<PlanExecution key={result.plan.plan_id} plan={result.plan} initialPreview={result.preview} onActivity={onActivity} onCompleted={()=>stepContext?.complete('trade')}/>}</>;
 }

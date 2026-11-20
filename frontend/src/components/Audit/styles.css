@@ -1,4 +1,5 @@
-.operation-audit { max-width: 1400px; margin: 0 auto; }
+.operation-audit { min-width: 0; max-width: 1400px; margin: 0 auto; }
+.home-workspace .operation-audit { max-width: none; margin: 0; }
 .operation-audit .audit-filters { display: grid; grid-template-columns: repeat(4, minmax(140px, 1fr)); gap: 16px; margin-bottom: 20px; }
 .operation-audit .audit-filters label { display: flex; flex-direction: column; gap: 7px; color: #475569; font-size: 13px; }
 .operation-audit input, .operation-audit select { width: 100%; min-width: 0; box-sizing: border-box; }
@@ -32,3 +33,19 @@
 .operation-audit pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #f8fafc; border-radius: 8px; padding: 14px; max-height: 400px; overflow: auto; }
 @media (max-width: 1000px) { .operation-audit .audit-filters { grid-template-columns: repeat(2, minmax(120px, 1fr)); } }
 @media (max-width: 560px) { .operation-audit .audit-filters { grid-template-columns: 1fr; } .operation-audit .audit-object-input, .operation-audit .audit-buttons { grid-column: span 1; } }
+
+
+.operation-audit .audit-range {margin:0 0 16px}
+.operation-audit .audit-range > summary {font-size:.9rem;font-weight:700;color:#274771}
+.operation-audit .audit-range > form {margin:16px 0 0}
+.operation-audit .audit-applied {margin:0;color:#475569;overflow-wrap:anywhere}
+.operation-audit .audit-refresh-status {margin-inline-start:auto;min-inline-size:7em;text-align:end;color:#536176;font-size:12px}
+.operation-audit .audit-detail-row > td {white-space:normal;background:#f8fafc}
+.operation-audit .audit-detail-row .audit-detail {margin:0;max-width:100%;overflow-wrap:anywhere}
+@media (max-width:640px) {
+  .operation-audit .audit-detail-row .audit-detail {max-width:calc(100vw - 90px)}
+}
+
+@container banking-workspace (max-width:720px) {
+  .operation-audit .audit-filters {grid-template-columns:repeat(2,minmax(0,1fr))}
+}

@@ -65,6 +65,7 @@ export type NovaBillAction = {
   status: 'pending' | 'completed' | 'cancelled' | 'expired';
   title: string; lines: string[]; expires_at: string; notice: string;
   fields?: {label:string;value?:string;before?:string;after?:string}[];
+  target?: BillResultTarget;
   card?: { card_id: string; card_type: 'bill'; version: number; status: string };
 };
 export const getNovaBillActions = (sessionId: string) =>
@@ -173,8 +174,8 @@ export type NovaTaskSession = { session_id: string; session_version: number; tra
 export async function listNovaConversations(): Promise<NovaConversation[]> {
   return apiClient.get<NovaConversation[]>('/bank/nova/conversations').then(response => response.data);
 }
-export async function createNovaConversation(): Promise<NovaConversation> {
-  return apiClient.post<NovaConversation>('/bank/nova/conversations').then(response => response.data);
+export async function createNovaConversation(options?: { timeout: number }): Promise<NovaConversation> {
+  return apiClient.post<NovaConversation>('/bank/nova/conversations', undefined, options).then(response => response.data);
 }
 export async function getNovaConversation(sessionId: string): Promise<NovaConversationDetail> {
   return apiClient.get<NovaConversationDetail>(`/bank/nova/conversations/${sessionId}`).then(response => response.data);
@@ -453,16 +454,21 @@ export type NovaWealthViewProduct={product_id:string;product_version:number;name
 export type NovaWealthSelectionHint={description:string;warning:string;required:string[];missing:string[]};
 export type NovaWealthAllocation={cash_residual_fen:number;buckets:{bucket:string;current_fen:number|null;target_fen:number;target_ratio:string}[];
   positions:{product_id:string;name:string;bucket:string;current_fen:number;target_fen:number;role:string}[]};
-export type NovaWealthView={search_mode?:'name'|'category';name_query?:string;search_category?:string;search_request_id?:string;selection_kind?:'positions'|'products';completed_stages?:string[];risk_answers?:Record<string,number>;cash_field?:'reserve'|'investment'|'total';cash_yuan?:string;amounts_yuan?:Record<string,string>;visible_products:NovaWealthViewProduct[];selected_products:NovaWealthViewProduct[];selection_hint?:NovaWealthSelectionHint|null;redemption_inputs?:Record<string,Record<string,string>>;risk_adult?:boolean;chart_period?:'1m'|'3m'|'1y';allocation?:NovaWealthAllocation|null};
-const pendingWealthViews=new Map<string,Promise<unknown>>();
-export function saveNovaWealthView(card:NovaWealthCard,view:NovaWealthView){
- const previous=pendingWealthViews.get(card.task_id);
- const next=(previous??Promise.resolve()).catch(()=>{}).then(()=>apiClient.post(`/nova/wealth-sessions/${card.nova_session_id}/cards/${card.task_id}/view`,{version:card.version,...view}));
- pendingWealthViews.set(card.task_id,next);void next.catch(()=>{});return next;
+export type NovaWealthView={search_mode?:'name'|'category';name_query?:string;search_category?:string;search_request_id?:string;selection_kind?:'positions'|'products';selection_reviewed?:boolean;completed_stages?:string[];risk_answers?:Record<string,number>;cash_field?:'reserve'|'investment'|'total';cash_yuan?:string;amounts_yuan?:Record<string,string>;visible_products:NovaWealthViewProduct[];selected_products:NovaWealthViewProduct[];selection_hint?:NovaWealthSelectionHint|null;redemption_inputs?:Record<string,Record<string,string>>;risk_adult?:boolean;chart_period?:'1m'|'3m'|'1y';allocation?:NovaWealthAllocation|null};
+const pendingWealthWrites=new Map<string,Promise<unknown>>();
+export function queueNovaWealthWrite<T>(taskId:string,write:()=>Promise<T>):Promise<T>{
+ const previous=pendingWealthWrites.get(taskId);
+ const next=(previous??Promise.resolve()).catch(()=>{}).then(write);
+ pendingWealthWrites.set(taskId,next);
+ const settled=()=>{if(pendingWealthWrites.get(taskId)===next)pendingWealthWrites.delete(taskId);};
+ void next.then(settled,settled);
+ return next;
 }
+export const saveNovaWealthView=(card:NovaWealthCard,view:Partial<NovaWealthView>)=>
+ apiClient.post(`/nova/wealth-sessions/${card.nova_session_id}/cards/${card.task_id}/view`,{version:card.version,...view});
 export async function flushNovaWealthView(taskId?:string){
-  if(taskId)await pendingWealthViews.get(taskId);
-  else await Promise.all(pendingWealthViews.values());
+  if(taskId)await pendingWealthWrites.get(taskId);
+  else await Promise.all(pendingWealthWrites.values());
 }
 
 export const deleteNovaConversation=(session:string)=>apiClient.delete(`/bank/nova/conversations/${session}`);

@@ -15,4 +15,5 @@
 .table-pager select { width: auto; }
 .wealth-data-table .table-link { padding: 0; background: transparent; color: #3157e8; text-align: left; }
 .table-operation-row { border-bottom: 1px solid #e0e5ef; padding: 14px 0; }
+.wealth-page .table-operation-row .inline-radio-group { margin-top: 12px; }
 .table-source-controls { display: flex; flex-wrap: wrap; gap: 10px; margin: 16px 0; }

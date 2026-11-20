@@ -35,6 +35,67 @@ def cmd(code,account,key,direction='purchase',units='0.0000'):
     return InvestmentCommand(operation_id=key,direction=direction,product_id=code,product_version=1,
         disclosure_version=1,account_id=account,amount_fen=100000 if direction=='purchase' else 0,units=units)
 
+
+@pytest.mark.asyncio
+async def test_returns_overview_fills_only_visible_gaps_from_local_market_history(store, monkeypatch):
+    from datetime import date
+
+    from backend.app.models.wealth_research import WealthFundCacheORM
+    from backend.app.schemas.wealth_returns import ReturnsQuery
+    from backend.app.services.bank.wealth_market import HISTORY, key
+    from backend.app.services.bank.wealth_market_coverage import holding_coverage
+    from backend.app.services.bank.wealth_returns import read
+
+    current = BASE
+
+    async def clock(db, account_id=None):
+        return current
+
+    monkeypatch.setattr(bank, 'business_now', clock)
+    query = ReturnsQuery(period='month', overview=True)
+    async with store() as db:
+        _, ctx = await initialized(db)
+        await assess(db)
+        for day in (12, 13, 14, 19):
+            db.add(WealthNavORM(nav_id=f'000015:1:2026-10-{day}', version_id='000015:1',
+                               nav_date=date(2026, 10, day), price='1.20000000',
+                               available_at=datetime(2026, 10, day, 12, tzinfo=timezone.utc)))
+        await db.commit()
+        command = cmd('000015', ctx['account_id'], 'returns-market-gap')
+        preview = await bank.precheck(db, 'U1', command)
+        command = InvestmentCommand.model_validate(preview['command'])
+        result = await bank.accept_many(db, 'U1', [(command, await authorize(db, command))])
+        assert result[0]['status'] == 'SETTLED'
+        current = BASE + timedelta(days=7)
+
+    async with store() as db:
+        before = (await read(db, 'U1', query))['performance']
+        _, missing = await holding_coverage(db, current, date(2026, 10, 19))
+        assert missing == {'000015': {date(2026, 10, 15), date(2026, 10, 16)}}
+    assert before['amount_fen'] is not None and before['notice']
+    assert next(p for p in before['points'] if p['date'] == '2026-10-15')['rate_percent'] is None
+
+    async with store() as db:
+        db.add(WealthFundCacheORM(cache_key=key('000015', HISTORY), code='000015', data_type=HISTORY,
+            data={'observations': [
+                {'date':'2026-10-15', 'nav':'1.30000000', 'available_at':current.isoformat()},
+                {'date':'2026-10-16', 'nav':'1.40000000', 'available_at':(current + timedelta(days=1)).isoformat()},
+                {'date':'2026-10-19', 'nav':'9.99900000', 'available_at':current.isoformat()},
+            ]}, status='READY', fetched_at=current, expires_at=current, lease_until=current))
+        await db.commit()
+
+    async with store() as db:
+        warmed = (await read(db, 'U1', query))['performance']
+        points = {p['date']: p['rate_percent'] for p in warmed['points']}
+        assert points['2026-10-15'] is not None
+        assert points['2026-10-16'] is None
+        assert warmed['amount_fen'] == before['amount_fen']
+        assert '暂时留空' in warmed['notice']
+        assert await db.get(WealthNavORM, '000015:1:2026-10-15') is None
+        _, missing = await holding_coverage(db, current, date(2026, 10, 19))
+        assert missing == {'000015': {date(2026, 10, 16)}}
+
+
 @pytest.mark.asyncio
 async def test_seven_saved_real_products_settle_and_redeem_without_future_nav(store,monkeypatch):
     current=[BASE]

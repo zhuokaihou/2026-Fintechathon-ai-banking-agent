@@ -7,6 +7,7 @@ from ...domain.time import utc_iso
 from ...domain.wealth_paper_policy import PRICING_MODES
 from datetime import datetime
 from . import wealth_service as bank,wealth_research as research
+from .wealth_market import HISTORY, SHARPE, data_for, enabled as market_cache_enabled
 from .transfer_service import BankError
 
 
@@ -39,25 +40,16 @@ async def detail(db,user_id,product_id,period='1y',product_version=None):
         rows=(await db.scalars(select(WealthNavORM).where(WealthNavORM.version_id==f'{product_id}:{version}').order_by(WealthNavORM.nav_date))).all()
         history=[{'date':p.nav_date.isoformat(),'nav':p.price,'available_at':utc_iso(bank.nav_available_at(p))} for p in rows]
     history_source='existing_saved_history';history_error=None
-    if rules.get('execution_policy') and len(history)<2 and product_id.isdigit() and len(product_id)==6:
-        # Detail-only, bounded read of this exact verified code. Never used by
-        # eligibility/Plan/price and never persisted as a new permanent cache.
-        from .wealth_provider import AKShareProvider,normalize_history
-        from datetime import timezone
-        import asyncio
-        try:
-            raw=await asyncio.to_thread(AKShareProvider(timeout=8,retries=1).fetch,'fund_open_fund_info_em',symbol=product_id,indicator='单位净值走势')
-            if raw.get('ok'):
-                observed=datetime.now(timezone.utc)
-                acquired=normalize_history(raw['records'],raw['finished_at'])
-                # A controlled transaction clock does not backdate this new
-                # observation. Cut NAV dates to its business day nonetheless.
-                history=[p for p in acquired if p['date']<=now.astimezone(bank.TZ).date().isoformat()]
-                history_source='exact_code_detail_only_akshare_unit_nav';chart_now=observed
-            else:history_error=raw.get('error_type','HISTORY_UNAVAILABLE')
-        except Exception:history_error='HISTORY_UNAVAILABLE'
-    chart_now=locals().get('chart_now',now)
-    charts={key:chart(history,as_of=chart_now,period=key,calendar_version=calendar,data_version=data_version,simulated=simulated) for key in ('1m','3m','1y')}
+    if rules.get('execution_policy') and product_id.isdigit() and len(product_id)==6:
+        cached=(await data_for(db,[product_id],HISTORY)).get(product_id)
+        if cached:
+            visible=[p for p in cached['observations'] if datetime.fromisoformat(p['available_at'])<=now]
+            if len(visible)>=2:
+                history=visible
+                history_source='cached_eastmoney_unit_nav'
+        if len(history)<2:
+            history_error='HISTORY_NOT_WARMED'
+    charts={key:chart(history,as_of=now,period=key,calendar_version=calendar,data_version=data_version,simulated=simulated) for key in ('1m','3m','1y')}
     for key,value in list(charts.items()):
         if len(value['points'])<2:charts[key]=None
     result=charts[period]
@@ -65,9 +57,14 @@ async def detail(db,user_id,product_id,period='1y',product_version=None):
     latest=max(published,key=lambda p:p['date']) if published else None
     paper=rules.get('execution_policy') if rules.get('pricing_mode') in PRICING_MODES else None
     reference=await bank.latest_nav(db,f'{product_id}:{version}',now) if paper else None
+    real_product = bool(paper or not simulated)
+    saved_sharpe = None
+    if real_product and len(product_id) == 6 and product_id.isdigit() and market_cache_enabled():
+        saved_sharpe = (await data_for(db, [product_id], SHARPE)).get(product_id)
     return {'product_id':product_id,'name':metadata['name'],'product_version':version,
         'identity':metadata.get('identity','真实公开基金资料＋比赛模拟交易') if paper else metadata.get('identity','虚构产品与模拟行情') if simulated else '真实基金数据／模拟资金交易环境',
-        'underlying_source_kind':'real' if paper or not simulated else 'simulated','execution_source_kind':'simulated',
+        'underlying_source_kind':'real' if real_product else 'simulated','execution_source_kind':'simulated',
+        'one_year_sharpe':saved_sharpe,
         'risk_source_kind':'project_policy' if paper else None,'project_policy_version':paper.get('version') if paper else None,
         'public_risk_rating':metadata.get('public_risk_rating') if paper else None,
         'public_nav_date_basis':paper['quote'].get('date_basis') if paper else None,
