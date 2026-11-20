@@ -344,3 +344,20 @@ button:not(:disabled):hover { transform: translateY(-1px); }
 /* 侧栏导航线条图标：颜色继承外层（彩色方块里为白色），尺寸不随按钮字号变化 */
 .bank-sidebar .nav-icon {width:17px;height:17px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;display:block}
 .sidebar-audit-button .nav-icon {width:18px;height:18px}
+
+/* Keep native choice controls aligned with the first line of their labels. */
+label:has(> input[type="checkbox"]) {
+  display:grid;
+  grid-template-columns:16px minmax(0,1fr);
+  align-items:start;
+  column-gap:8px;
+}
+label:has(> input[type="checkbox"]) > input[type="checkbox"] {
+  inline-size:16px;
+  block-size:16px;
+  min-height:0;
+  flex:none;
+  padding:0;
+  margin:0;
+  margin-block-start:max(0px,calc((1lh - 16px) / 2));
+}

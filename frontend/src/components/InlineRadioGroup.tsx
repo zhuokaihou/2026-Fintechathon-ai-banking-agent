@@ -19,7 +19,7 @@ export default function InlineRadioGroup<Value extends string>({ label, options,
   return <fieldset className="inline-radio-group" disabled={disabled}>
     <legend>{label}</legend>
     <div className="inline-radio-options">
-      {options.map(option => <label key={option.value}>
+      {options.map(option => <label className="inline-radio-option" key={option.value}>
         <input type="radio" name={name} value={option.value} checked={value === option.value}
           onChange={() => onChange(option.value)} />
         <span>{option.label}</span>

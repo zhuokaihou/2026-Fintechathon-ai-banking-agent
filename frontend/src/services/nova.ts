@@ -174,8 +174,8 @@ export type NovaTaskSession = { session_id: string; session_version: number; tra
 export async function listNovaConversations(): Promise<NovaConversation[]> {
   return apiClient.get<NovaConversation[]>('/bank/nova/conversations').then(response => response.data);
 }
-export async function createNovaConversation(): Promise<NovaConversation> {
-  return apiClient.post<NovaConversation>('/bank/nova/conversations').then(response => response.data);
+export async function createNovaConversation(options?: { timeout: number }): Promise<NovaConversation> {
+  return apiClient.post<NovaConversation>('/bank/nova/conversations', undefined, options).then(response => response.data);
 }
 export async function getNovaConversation(sessionId: string): Promise<NovaConversationDetail> {
   return apiClient.get<NovaConversationDetail>(`/bank/nova/conversations/${sessionId}`).then(response => response.data);

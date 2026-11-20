@@ -39,6 +39,7 @@ import StructuredPortfolioReview from './StructuredPortfolioReview';
 import './structuredActions.css';
 import {manualDrafts,agentDrafts,draftScope} from '../../services/wealthManualDraft';
 import {useManualDraft} from './useManualDraft';
+import { continuationTarget } from './continuationTarget';
 const wealthTabs = [['planning', '理财规划'], ['target', '目标产品推荐'], ['holdings', '持仓与收益'], ['products', '产品查询与比较']] as const;
 type WealthTab = typeof wealthTabs[number][0];
 const isPurchaseTab = (tab: WealthTab) => tab === 'planning' || tab === 'target';
@@ -51,7 +52,7 @@ interface Converted {preview:w.Preview;resolved_units:string;holding_ratio:strin
 /** 方案生成后银行事实变化导致原方案失效的错误码：须按最新事实重新生成方案，而不是重试同一方案。 */
 const STALE_PLAN_FACTS=['PORTFOLIO_FACTS_STALE','PORTFOLIO_HOLDING_PERMISSION_STALE'];
 
-export default function StructuredActionPanel({userId,revision,onActivity,agentCommand,agentContext,agentTaskId,agentRequestId,agentSelection,onSwitchWorkflow,agentCard,onCardChange,onView,onPrepared,manualHandoff,workspaceActions}:{userId:string;revision:number;onActivity:()=>void;agentCommand?:NovaWealthCommand;agentContext?:string;agentTaskId?:string;agentRequestId?:string;agentSelection?:NovaWealthView['selected_products'];onSwitchWorkflow?:(target:'planning'|'recommend')=>void;agentCard?:NovaWealthCard;onCardChange?:(changes:Record<string,unknown>)=>Promise<void>;onView?:(view:Partial<NovaWealthView>)=>void;onPrepared?:(id:string)=>Promise<void>;manualHandoff?:ManualPrefill;workspaceActions?:ReactNode}){
+export default function StructuredActionPanel({userId,revision,onActivity,agentCommand,agentContext,agentTaskId,agentRequestId,agentSelection,onSwitchWorkflow,agentCard,onCardChange,onView,onPrepared,manualHandoff,workspaceActions,continuedTask}:{userId:string;revision:number;onActivity:()=>void;agentCommand?:NovaWealthCommand;agentContext?:string;agentTaskId?:string;agentRequestId?:string;agentSelection?:NovaWealthView['selected_products'];onSwitchWorkflow?:(target:'planning'|'recommend')=>void;agentCard?:NovaWealthCard;onCardChange?:(changes:Record<string,unknown>)=>Promise<void>;onView?:(view:Partial<NovaWealthView>)=>void;onPrepared?:(id:string)=>Promise<void>;manualHandoff?:ManualPrefill;workspaceActions?:ReactNode;continuedTask?:ReactNode}){
   const [browseTab, setBrowseTab] = useState<'holdings' | 'products' | null>(null);
   const [manualPeriod, setManualPeriod] = useState<NovaWealthCommand['period']>('day');
   const [handoffComparison, setHandoffComparison] = useState<NovaWealthCommand['products']>();
@@ -102,9 +103,10 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentC
   const catalogueRequest=useRef<{scope:string;promise:Promise<w.Product[]>}|null>(null);
   const client=useRef(new WealthActionSession(request=>sendAction(request,agentTaskId)));const latestRequest=useRef(0);
   useEffect(()=>()=>client.current.setContext(null),[]);
-  const [detailView,setDetailView]=useState<{id:string;version:number}|null>(null);const [compareView,setCompareView]=useState(false);
+  const [detailView,setDetailView]=useState<{id:string;version:number;period?:NovaWealthView['chart_period']}|null>(null);const [compareView,setCompareView]=useState(false);
   const [workflow,setWorkflow]=shared('workflow');
   const workspaceTab = browseTab ?? workflow;
+  const continuedTab = continuationTarget(manualHandoff);
   // 套用模型修改时读取卡上当前的候选与检索条件（不作为副作用依赖，避免本人每次勾选都重新套用）。
   const groupsRef=useRef(candidateGroups);groupsRef.current=candidateGroups;
   const baselineRef=useRef(planningBaseline);baselineRef.current=planningBaseline;
@@ -417,6 +419,12 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentC
       setActivityNotice('理财账户范围已变化，请核对账户后重试。');
       return;
     }
+    if (continuedTab) {
+      setBrowseTab(continuedTab === 'holdings' ? 'holdings' : null);
+      if (continuedTab !== 'holdings') setWorkflow(continuedTab);
+      setManualFocus(value => value + 1);
+      return;
+    }
     if (command?.kind === 'positions' || command?.kind === 'redeem' || command?.kind === 'returns' || command?.kind === 'assets') {
       setBrowseTab('holdings');
       if (command.kind === 'returns') setManualPeriod(command.period);
@@ -430,7 +438,8 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentC
       else if (command.products.length) {
         const product = command.products[0];
         setResearchId(product.product_id);
-        setDetailView({ id: product.product_id, version: product.product_version });
+        setDetailView({ id: product.product_id, version: product.product_version,
+          period: (manualHandoff.task.view_context as NovaWealthView | undefined)?.chart_period });
       }
     } else {
       setBrowseTab(null);
@@ -440,7 +449,7 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentC
       }
     }
     if (command?.kind !== 'assessment' && command?.kind !== 'detail' && command?.kind !== 'compare') setManualFocus(value => value + 1);
-  }, [agentCommand, ready, reading, manualHandoff]);
+  }, [agentCommand, ready, reading, manualHandoff, continuedTab]);
 
   useEffect(() => {
     if (!manualFocus) return;
@@ -517,7 +526,7 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentC
     <div role={agentCommand ? undefined : 'tabpanel'} id={agentCommand ? undefined : 'wealth-panel-purchase'}
       aria-labelledby={agentCommand ? undefined : 'wealth-tab-' + workflow} tabIndex={agentCommand ? undefined : -1}
       hidden={!agentCommand && !isPurchaseTab(workspaceTab)}>
-    <fieldset hidden={!!agentCommand&&!['planning','recommend','purchase'].includes(agentCommand.kind)} disabled={busy||!ready}><legend>{agentCommand ? '规划与推荐' : workflow === 'planning' ? '规划设置' : '匹配产品'}</legend>
+    {continuedTab===workflow ? continuedTask : <fieldset hidden={!!agentCommand&&!['planning','recommend','purchase'].includes(agentCommand.kind)} disabled={busy||!ready}><legend>{agentCommand ? '规划与推荐' : workflow === 'planning' ? '规划设置' : '匹配产品'}</legend>
       <AgentStepCard stage="match" onAdvance={()=>{if(executionActive||busy)return;if(workflow==='planning'){if(serverForm)change({});else void run('plan_portfolio',{});}else if(mode==='name'?nameQuery.trim():category)match();}} title={workflow==='planning'?'规划设置':'产品匹配'}>{agentCommand&&onSwitchWorkflow&&workflow==='planning'&&<p className="consumer-note">当前为整体理财规划。<button type="button" className="secondary" disabled={executionActive||busy} onClick={()=>onSwitchWorkflow('recommend')}>改为目标产品推荐</button></p>}
       {workflow==='planning'?<>{!(serverForm&&planningBaseline)&&<button disabled={executionActive} onClick={()=>{if(serverForm)change({});else void run('plan_portfolio',{});}}>生成理财规划</button>}</>:<>
         <div className="wealth-match-fields">
@@ -545,15 +554,15 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentC
             const notice='生成方案后银行资料（如产品净值）有更新，原方案已失效。已按最新数据和相同的已选产品、规划资金重新生成方案，请重新核对上方配置后再点“核对差额与准备预览”；尚未下单或占款。';
             setActivityNotice(notice);throw new Error(notice);
           }if(result?.status!=='ok')throw new Error(result?.message??'差额准备未完成，请重新核对。');setActivityNotice('');return result.data as w.PreparedPortfolio;}}/>}
-    </fieldset>
+    </fieldset>}
     </div>
     <div role={agentCommand ? undefined : 'tabpanel'} id={agentCommand ? undefined : 'wealth-panel-holdings'}
       aria-labelledby={agentCommand ? undefined : 'wealth-tab-holdings'} tabIndex={agentCommand ? undefined : -1}
       hidden={!agentCommand && workspaceTab !== 'holdings'}>
-    <fieldset hidden={!!agentCommand&&!['positions','redeem'].includes(agentCommand.kind)} disabled={busy||!ready}><legend>持仓查询</legend><button onClick={()=>list()}>查询我的持仓</button>{renderResult('positions')}</fieldset>
+    {continuedTab==='holdings' ? continuedTask : <><fieldset hidden={!!agentCommand&&!['positions','redeem'].includes(agentCommand.kind)} disabled={busy||!ready}><legend>持仓查询</legend><button onClick={()=>list()}>查询我的持仓</button>{renderResult('positions')}</fieldset>
     <fieldset aria-label="整体理财收益" hidden={!!agentCommand&&agentCommand.kind!=='returns'} ref={returnsRef} disabled={reading||!ready}>
       {ready&&(!agentCommand||agentCommand.kind==='returns')&&<ReturnsView key={JSON.stringify([userId,ready.assets.asset_summary?.asset_scope_id,agentCommand?'nova':manualPeriod])} source={returnsSource} initialPeriod={agentCommand?.kind === 'returns' ? agentCommand.period : manualPeriod} onPeriodChange={displayForm?period=>change({period}):undefined}/>}
-    </fieldset>
+    </fieldset></>}
     </div>
     {!agentCommand && <div role="tabpanel" id="wealth-panel-products" aria-labelledby="wealth-tab-products"
       tabIndex={-1} hidden={workspaceTab !== 'products'}>
@@ -573,7 +582,7 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentC
       </fieldset>
     </div>}
     {detailView&&<ProductDetail productId={detailView.id} productVersion={detailView.version} loadDetail={loadDetail} onClose={()=>setDetailView(null)}
-      chartPeriod={displayForm?agentCard?.view_context?.chart_period??'1y':undefined} onChartPeriod={displayForm?period=>change({chart_period:period}):undefined}/>}
+      chartPeriod={displayForm?agentCard?.view_context?.chart_period??'1y':detailView.period} onChartPeriod={displayForm?period=>change({chart_period:period}):undefined}/>}
     {compareView&&ready&&<ProductComparison products={agentCommand?.kind==='compare'&&agentCommand.products.length>=2?agentCommand.products:handoffComparison?.length?handoffComparison:candidateSelection.items.length>=2&&candidateSelection.items.length<=4?candidateSelection.items.map(r=>({product_id:r.share.product_id,name:r.candidate.name})):ready.products} loadComparison={loadComparison} onClose={()=>setCompareView(false)}/>}
     {confirm&&<SingleTradePreview preview={confirm.preview} redemption={confirm} onClose={()=>setConfirm(null)} onActivity={onActivity} onCompleted={setActivityNotice}/>}
     {redemptionRows&&<RedemptionDialog serverInputs={redeemForm?agentCard?.view_context?.redemption_inputs??{}:undefined}

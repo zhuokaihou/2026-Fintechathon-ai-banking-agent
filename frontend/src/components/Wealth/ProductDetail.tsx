@@ -62,8 +62,8 @@ export default function ProductDetail({ productId, productVersion, productName, 
   productId: string; productVersion?: number; productName?: string; onClose: () => void; loadDetail?: ProductDetailLoader;
   chartPeriod?: Period; onChartPeriod?: (period: Period) => void;
 }) {
-  const [localPeriod, setLocalPeriod] = useState<Period>('1y');
-  const period = chartPeriod ?? localPeriod;
+  const [localPeriod, setLocalPeriod] = useState<Period>(chartPeriod ?? '1y');
+  const period = onChartPeriod ? chartPeriod ?? localPeriod : localPeriod;
   const setPeriod = onChartPeriod ?? setLocalPeriod;
   const [snapshot, setSnapshot] = useState<{ scope: string; data: ProductDetailData } | null>(null);
   const [error, setError] = useState('');

@@ -173,6 +173,8 @@ function App() {
   const [activeTask, setActiveTask] = useState<bank.TaskSnapshot | null>(null);
   const [appView, setAppView] = useState<'banking' | 'thirdParty'>('banking');
   const [bankingSection, setBankingSection] = useState<BankingSection>(wealthConsumerPreviewEnabled ? 'wealth' : 'home');
+  const prepareNovaLogout = useRef<(() => Promise<void>) | null>(null);
+  const logoutPending = useRef(false);
   const [agentOpen, setAgentOpen] = useState(() => window.matchMedia('(min-width: 1101px)').matches);
   const [agentExpanded, setAgentExpanded] = useState(!wealthConsumerPreviewEnabled);
   const [agentModeDirection, setAgentModeDirection] = useState<'expanding' | 'collapsing' | null>(null);
@@ -755,6 +757,17 @@ function App() {
     setAppView('banking'); setBankingSection('home'); setAgentOpen(window.matchMedia('(min-width: 1101px)').matches); setAgentExpanded(true); setHighlightedPaymentRequest('');
   };
 
+  const signOut = async () => {
+    if (logoutPending.current) return;
+    logoutPending.current = true;
+    try {
+      await prepareNovaLogout.current?.();
+    } finally {
+      if (localStorage.getItem('token')) logout();
+      logoutPending.current = false;
+    }
+  };
+
   useEffect(()=>{
     const expired=()=>{logout();setStatus(authenticationExpiredMessage);};
     window.addEventListener(AUTHENTICATION_EXPIRED_EVENT,expired);
@@ -897,7 +910,7 @@ function App() {
         </div>
       </aside>
       <div className="bank-workspace">
-        <header className="bank-topbar"><div><BeijingClock /><h1 className="workspace-label" id="workspace-title" tabIndex={-1}>{desktopLayout && workbenchCovered ? 'NOVA 银行智能体' : appView === 'thirdParty' ? '生活服务' : ({home:'财务概览',transfer:'转账与收款',insights:'账单洞察',cards:'卡片管理',subscriptions:'订阅管理',scheduled:'定时任务',wealth:'理财',audit:'操作记录'} as Record<BankingSection,string>)[bankingSection]}</h1>{desktopLayout&&workbenchCovered&&(bankingSection!=='home'||appView==='thirdParty')&&<small className="nova-reference-context">参考工作台：{appView==='thirdParty'?'生活服务':({transfer:'转账与收款',insights:'账单洞察',cards:'卡片管理',subscriptions:'订阅管理',scheduled:'定时任务',wealth:'理财规划'} as Partial<Record<BankingSection,string>>)[bankingSection]}</small>}</div><div className="top-actions"><div className="nova-header-slot" ref={setNovaControls} /><button id="nova-toggle" className="agent-button" aria-expanded={desktopLayout ? novaExpanded : agentOpen} aria-controls="nova-panel" title={desktopLayout ? (novaExpanded ? '切换为侧边对话，查看财务概览' : '展开 NOVA 对话') : (agentOpen ? '收起 NOVA 对话' : '打开 NOVA 对话')} onClick={switchAgentMode}>{(desktopLayout ? novaExpanded : agentOpen) ? '收起 NOVA' : '展开 NOVA'}</button><button className="icon-button auth-enroll-button" disabled={isActing} onClick={openEnroll} aria-label={totpEnabled ? '已绑定验证器' : '绑定验证器'} title={totpEnabled ? '已绑定验证器' : '绑定验证器'}>⌾</button><button className="profile-button" onClick={logout} title="退出登录" aria-label="退出登录">{user.name.slice(0,1)}</button></div></header>
+        <header className="bank-topbar"><div><BeijingClock /><h1 className="workspace-label" id="workspace-title" tabIndex={-1}>{desktopLayout && workbenchCovered ? 'NOVA 银行智能体' : appView === 'thirdParty' ? '生活服务' : ({home:'财务概览',transfer:'转账与收款',insights:'账单洞察',cards:'卡片管理',subscriptions:'订阅管理',scheduled:'定时任务',wealth:'理财',audit:'操作记录'} as Record<BankingSection,string>)[bankingSection]}</h1>{desktopLayout&&workbenchCovered&&(bankingSection!=='home'||appView==='thirdParty')&&<small className="nova-reference-context">参考工作台：{appView==='thirdParty'?'生活服务':({transfer:'转账与收款',insights:'账单洞察',cards:'卡片管理',subscriptions:'订阅管理',scheduled:'定时任务',wealth:'理财规划'} as Partial<Record<BankingSection,string>>)[bankingSection]}</small>}</div><div className="top-actions"><div className="nova-header-slot" ref={setNovaControls} /><button id="nova-toggle" className="agent-button" aria-expanded={desktopLayout ? novaExpanded : agentOpen} aria-controls="nova-panel" title={desktopLayout ? (novaExpanded ? '切换为侧边对话，查看财务概览' : '展开 NOVA 对话') : (agentOpen ? '收起 NOVA 对话' : '打开 NOVA 对话')} onClick={switchAgentMode}>{(desktopLayout ? novaExpanded : agentOpen) ? '收起 NOVA' : '展开 NOVA'}</button><button className="icon-button auth-enroll-button" disabled={isActing} onClick={openEnroll} aria-label={totpEnabled ? '已绑定验证器' : '绑定验证器'} title={totpEnabled ? '已绑定验证器' : '绑定验证器'}>⌾</button><button className="profile-button" onClick={signOut} title="退出登录" aria-label="退出登录">{user.name.slice(0,1)}</button></div></header>
         <SecurityNotice userId={user.user_id} />
         {status && <p className="notice global-notice">{status}</p>}
         <div className="workspace-content" ref={setWorkbenchInert}>
@@ -1028,7 +1041,7 @@ function App() {
         </div>
       </div>
     </div>
-    <NovaChat onBillNavigate={target=>{openSection('insights', false);setBillNavigation({id:crypto.randomUUID(),target});setAgentExpanded(false);if(!window.matchMedia('(min-width: 1101px)').matches)setAgentOpen(false);}} promptRequest={novaPrompts[0]} onPromptHandled={id => setNovaPrompts(items => items.filter(item => item.id !== id))} headerControls={desktopLayout?novaControls:null} pageContext={appView === 'thirdParty' ? thirdPartyPageContext : bankingSection === 'insights' ? billPageContext : bankingSection === 'cards' ? { version: 1, page: 'cards', cards: { selected_card_id: selectedCardId } } : bankingSection === 'subscriptions' ? { version: 1, page: 'subscriptions', subscriptions: { selected_subscription_id: activeSubscriptions.some(s => s.subscription_id === selectedSubscriptionId) ? selectedSubscriptionId : undefined } } : { version: 1, page: bankingSection === 'audit'||bankingSection === 'scheduled' ? 'home' : bankingSection }} key={user.user_id} name={user.name} userId={user.user_id} open={agentOpen} onClose={() => { if (window.matchMedia('(min-width: 1101px)').matches) setAgentExpanded(false); else setAgentOpen(false); }} onNavigate={section => section === 'services' ? openServices() : openSection(section)} onReviewCardOperation={reviewCardOperation} onTransferActivity={() => { void load(); }} />
+    <NovaChat prepareLogoutRef={prepareNovaLogout} onBillNavigate={target=>{openSection('insights', false);setBillNavigation({id:crypto.randomUUID(),target});setAgentExpanded(false);if(!window.matchMedia('(min-width: 1101px)').matches)setAgentOpen(false);}} promptRequest={novaPrompts[0]} onPromptHandled={id => setNovaPrompts(items => items.filter(item => item.id !== id))} headerControls={desktopLayout?novaControls:null} pageContext={appView === 'thirdParty' ? thirdPartyPageContext : bankingSection === 'insights' ? billPageContext : bankingSection === 'cards' ? { version: 1, page: 'cards', cards: { selected_card_id: selectedCardId } } : bankingSection === 'subscriptions' ? { version: 1, page: 'subscriptions', subscriptions: { selected_subscription_id: activeSubscriptions.some(s => s.subscription_id === selectedSubscriptionId) ? selectedSubscriptionId : undefined } } : { version: 1, page: bankingSection === 'audit'||bankingSection === 'scheduled' ? 'home' : bankingSection }} key={user.user_id} name={user.name} userId={user.user_id} open={agentOpen} onClose={() => { if (window.matchMedia('(min-width: 1101px)').matches) setAgentExpanded(false); else setAgentOpen(false); }} onNavigate={section => section === 'services' ? openServices() : openSection(section)} onReviewCardOperation={reviewCardOperation} onTransferActivity={() => { void load(); }} />
     {mfaOpen && <Modal className="transfers-mfa" role="dialog" aria-modal="true" aria-label="身份验证"
       onDismiss={() => { setMfaOpen(false); setMfaCode(''); }} dismissDisabled={isActing}
       onClick={() => { if (!isActing) { setMfaOpen(false); setMfaCode(''); } }}>

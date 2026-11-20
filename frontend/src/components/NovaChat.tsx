@@ -9,7 +9,7 @@ import {appendVoiceText} from '../utils/voiceInput';
 import {getNovaExecutionQueue,advanceNovaExecutionQueue,stopNovaExecutionQueue,type NovaExecutionQueue} from '../services/nova';
 import {createPortal} from 'react-dom';
 import {getNovaWealthCards,deleteNovaConversation,type NovaWealthCard as WealthCard} from '../services/nova';
-import { FormEvent, useEffect, useLayoutEffect, useRef, useState, lazy, Suspense } from 'react';
+import { FormEvent, type MutableRefObject, useEffect, useLayoutEffect, useRef, useState, lazy, Suspense } from 'react';
 import NovaMarkdown from './NovaMarkdown';
 import NovaTransferCard from './NovaTransferCard';
 import NovaCollectionCard from './NovaCollectionCard';
@@ -188,12 +188,13 @@ function promptsFor(context: NovaPageContext): Prompt[] {
   return prompts;
 }
 
-export default function NovaChat({ headerControls, name, userId, open, onClose, onNavigate, pageContext, onTransferActivity, promptRequest, onPromptHandled, onBillNavigate }: {
+export default function NovaChat({ headerControls, name, userId, open, onClose, onNavigate, pageContext, onTransferActivity, promptRequest, onPromptHandled, onBillNavigate, prepareLogoutRef }: {
   headerControls?:HTMLElement|null; name: string; userId: string; open: boolean; onClose: () => void; pageContext: NovaPageContext;
   onNavigate: (section: 'transfer' | 'insights' | 'wealth' | 'cards' | 'subscriptions' | 'services') => void;
   onReviewCardOperation?: (operationId: string) => void;
   onTransferActivity?: () => void;
   promptRequest?: NovaPromptRequest | null;
+  prepareLogoutRef: MutableRefObject<(() => Promise<void>) | null>;
   onPromptHandled?: (id: string) => void;
   onBillNavigate:(target:BillResultTarget)=>void;
 }) {
@@ -308,6 +309,8 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
   const composerArea = useRef<HTMLDivElement>(null);
   const taskAnchors = useRef<Record<string, HTMLDivElement | null>>({});
   const [pinnedTaskIds, setPinnedTaskIds] = useState<string[]>([]);
+  const signingOut = useRef(false);
+  const nextConversationKey = 'nova-next-conversation:' + userId;
   useEffect(() => () => { request.current?.abort(); }, []);
   useEffect(() => {
     let cancelled = false;
@@ -316,19 +319,21 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
     listNovaConversations().then(async items => {
       if (cancelled) return;
       setConversations(items);
-      if (!items.length) return;
-      const [conversation, session] = await Promise.all([
-        getNovaConversation(items[0].session_id), getNovaTaskSession(items[0].session_id),
-      ]);
+      const preparedId = localStorage.getItem(nextConversationKey);
+      const sessionId = preparedId === null ? items[0]?.session_id : items.find(item => item.session_id === preparedId)?.session_id;
+      if (!sessionId) return;
+      const [conversation, session] = await Promise.all([getNovaConversation(sessionId), getNovaTaskSession(sessionId)]);
       if (!cancelled) {
-        setActiveConversationId(items[0].session_id);
+        setActiveConversationId(sessionId);
         setMessages(conversation.messages);
         setTaskSession(session);
       }
+    }).then(() => {
+      if (!cancelled && !signingOut.current) localStorage.removeItem(nextConversationKey);
     }).catch(() => { if (!cancelled) setError('读取历史对话失败，请稍后重试。'); })
       .finally(() => { if (!cancelled) setLoadingConversation(false); });
     return () => { cancelled = true; };
-  }, [userId]);
+  }, [nextConversationKey]);
   const visibleTasks = taskSession?.transfer_tasks.filter(task => task.status !== 'CANCELLED') || [];
   const taskGroups = new Map<number, NovaTransferTask[]>();
   for (const task of visibleTasks) {
@@ -575,10 +580,28 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
   function submit(event: FormEvent) { event.preventDefault(); void send(input); }
   // 吉祥物跟随界面：还没有消息、显示“今天想办理什么？”时在正中间，有消息后移到右侧。
   const isNewConversation = messages.length === 0;
-  const hasConversationContent = !isNewConversation || !!error || !!executionQueue ||
+  const hasSavedContent = !isNewConversation || !!executionQueue ||
     billActions.length > 0 || billResults.length > 0 || wealthCards.length > 0 ||
     [taskGroups, collectionGroups, paymentRequestGroups, scheduledGroups, shopGroups,
       calendarGroups, subscriptionGroups, cardOperationGroups].some(group => group.size > 0);
+  useLayoutEffect(() => {
+    prepareLogoutRef.current = async () => {
+      signingOut.current = true;
+      request.current?.abort();
+      const emptyConversation = hasSavedContent ? '' : activeConversationId ?? localStorage.getItem(nextConversationKey) ?? '';
+      localStorage.setItem(nextConversationKey, emptyConversation);
+      if (!hasSavedContent) return;
+      setLoadingConversation(true);
+      try {
+        const created = await createNovaConversation({ timeout: 2500 });
+        localStorage.setItem(nextConversationKey, created.session_id);
+      } catch {
+        // The empty selection still opens a blank chat if the service was unreachable at sign-out.
+      }
+    };
+    return () => { prepareLogoutRef.current = null; };
+  }, [activeConversationId, hasSavedContent, nextConversationKey, prepareLogoutRef]);
+  const hasConversationContent = hasSavedContent || !!error;
   const showExamples = !hasConversationContent && !loadingConversation && !busy;
   useLayoutEffect(() => {
     const area = composerArea.current;

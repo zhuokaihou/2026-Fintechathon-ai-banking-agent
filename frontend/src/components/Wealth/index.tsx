@@ -1,6 +1,8 @@
 import {focusWorkspaceTarget} from '../../utils/workspaceFocus';
 import { useManualPrefill, type ManualPrefill } from '../../services/manualPrefill';
 import RecoveredPlan from './RecoveredPlan';
+import ContinuedTask from './ContinuedTask';
+import { continuationTarget } from './continuationTarget';
 import ExplanationPopover from '../ExplanationPopover';
 import AssetSummaryCard from '../AssetSummary';
 import type {useAssetSummary} from '../AssetSummary/useAssetSummary';
@@ -137,6 +139,10 @@ export default function Wealth({assetSummary,revision,onActivity,userId,agentCom
         <li>模拟申购和赎回成交后即时入账，成交后不可撤回。</li>
       </ul>
     </ExplanationPopover>;
+ const continuation = continuationTarget(manualHandoff);
+ const continuedTask = continuation && manualHandoff?.sessionId && contexts && <ContinuedTask
+   key={manualHandoff.key} sessionId={manualHandoff.sessionId} taskId={String(manualHandoff.task.task_id)}
+   userId={userId} contextId={contexts.selected} onActivity={changed} onClose={()=>setManualHandoff(undefined)} />;
  return <section className="wealth-page">
   {!agentCommand && (assetSummary ? <AssetSummaryCard {...assetSummary} onRefresh={assetSummary.refresh} variant="compact" actions={riskEntry}/> : riskEntry)}
   {notice&&!(manualRiskOpen&&!agentCommand)&&<p role="alert">{wealthFeedback(notice)}</p>}
@@ -170,6 +176,6 @@ export default function Wealth({assetSummary,revision,onActivity,userId,agentCom
    <RecoveredPlan key={recoveredPlan} id={recoveredPlan} onPrepared={async id => { setRecoveredPlan(id); }} onActivity={changed} />
    <button type="button" className="secondary" onClick={() => { setRecoveredPlan(undefined); setManualHandoff(undefined); }}>返回理财工作台</button>
   </section>}
-  {!recoveredPlan&&contexts&&(!agentCommand||assessmentReady)&&<StructuredActionPanel workspaceActions={!agentCommand?riskRules:undefined} manualHandoff={manualHandoff} agentCommand={agentCommand} agentContext={agentContext} agentTaskId={agentTaskId} agentRequestId={agentRequestId} agentSelection={agentSelection} onSwitchWorkflow={onSwitchWorkflow} agentCard={agentCard} onCardChange={onCardChange} onView={onView} onPrepared={onPrepared} key={`${userId}:${contexts.selected}`} userId={userId} revision={revision+localRevision} onActivity={changed}/>}
+  {!recoveredPlan&&contexts&&(!agentCommand||assessmentReady)&&<StructuredActionPanel continuedTask={continuedTask} workspaceActions={!agentCommand?riskRules:undefined} manualHandoff={manualHandoff} agentCommand={agentCommand} agentContext={agentContext} agentTaskId={agentTaskId} agentRequestId={agentRequestId} agentSelection={agentSelection} onSwitchWorkflow={onSwitchWorkflow} agentCard={agentCard} onCardChange={onCardChange} onView={onView} onPrepared={onPrepared} key={`${userId}:${contexts.selected}`} userId={userId} revision={revision+localRevision} onActivity={changed}/>}
  </section>;
 }

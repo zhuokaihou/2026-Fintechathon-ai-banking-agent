@@ -10,6 +10,11 @@ try{
   const page=await browser.newPage({viewport:{width,height:width===390?844:1000},reducedMotion});
   const errors=[];page.on('pageerror',e=>errors.push(String(e)));
   let reject=true;
+  const sessionId='past-chat';
+  const checkLogout=width===1440;
+  let creates=0;
+  const past={session_id:sessionId,title:'既有会话'};
+  const blank={session_id:'blank-chat',title:'新对话'};
   await page.route('**/api/**',async route=>{
    const path=new URL(route.request().url()).pathname;
    const json=data=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data)});
@@ -17,6 +22,19 @@ try{
     await new Promise(resolve=>setTimeout(resolve,180));
     return reject?route.fulfill({status:401,contentType:'application/json',body:JSON.stringify({detail:'隔离验证：密码错误'})}):json({access_token:'isolated',user:{user_id:'UI-ISOLATED',name:'隔离用户',phone:'13800000001'}});
    }
+   if(checkLogout && path.endsWith('/bank/nova/conversations')) {
+    if(route.request().method()==='POST') {
+     assert.equal((await route.request().allHeaders()).authorization,'Bearer isolated');
+     creates+=1;
+     return json(blank);
+    }
+    // Keep the older chat first to verify that sign-out prepared the next selection.
+    return json(creates ? [past,blank] : [past]);
+   }
+   if(checkLogout && path.endsWith('/bank/nova/conversations/'+sessionId)) return json({...past,messages:[{role:'user',content:'这是一条既有消息'}]});
+   if(checkLogout && path.endsWith('/bank/nova/conversations/'+blank.session_id)) return json({...blank,messages:[]});
+   if(path.includes('/nova/task-sessions/')) return json({session_id:path.split('/').at(-1),session_version:1,transfer_tasks:[],collection_cards:[]});
+   if(path.includes('/nova/execution-queues/')) return json(null);
    if(path.endsWith('/security/status'))return json({locks:[],trade_locked:false,message:''});
    if(path.endsWith('/system/time'))return json({server_time_utc:new Date().toISOString(),business_timezone:'Asia/Shanghai'});
    if(path.endsWith('/voice/status'))return json({ready:false,message:'隔离',max_seconds:30,max_bytes:1000});
@@ -27,7 +45,7 @@ try{
   await page.goto(process.env.WORKSPACE_TEST_URL || 'http://127.0.0.1:3000/');
   await page.locator('.nova-global-orb[data-ready="true"]').waitFor();
   assert.equal(await page.locator('link[rel="icon"]').getAttribute('href'),'/nova.svg');
-  assert.equal((await page.request.get('http://127.0.0.1:3000/nova.svg')).status(),200);
+  assert.equal((await page.request.get(new URL('/nova.svg',page.url()).href)).status(),200);
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await page.getByLabel('手机号',{exact:true}).fill('13800000001');await page.getByLabel('密码',{exact:true}).fill('password123');
   await page.evaluate(()=>window.loginCanvas=document.querySelector('.nova-global-orb canvas'));
@@ -87,6 +105,30 @@ try{
    assert.ok(new Set(result.move.map(f=>f.transform)).size>5);
   }
   await page.screenshot({path:`${output}/home-${width}.png`});
+  if(checkLogout) {
+   await page.getByText('这是一条既有消息',{exact:true}).waitFor();
+   assert.equal(creates,0);
+   const logout=page.getByRole('button',{name:'退出登录'});
+   await logout.click();
+   await page.locator('.login-form').waitFor();
+   assert.equal(creates,1);
+   async function loginAgain() {
+    await page.getByLabel('手机号',{exact:true}).fill('13800000001');
+    await page.getByLabel('密码',{exact:true}).fill('password123');
+    await page.getByRole('button',{name:'登录 NOVA',exact:false}).click();
+    await page.waitForFunction(()=>document.querySelector('.home-workspace')&&!document.documentElement.dataset.novaAuth);
+    await page.getByText('今天想办理什么？',{exact:true}).waitFor();
+    assert.equal(creates,1);
+   }
+   await loginAgain();
+   await logout.click();
+   await page.locator('.login-form').waitFor();
+   assert.equal(creates,1);
+   await loginAgain();
+   await page.getByRole('button',{name:/新建\/历史对话/}).click();
+   await page.getByRole('button',{name:'既有会话',exact:true}).click();
+   await page.getByText('这是一条既有消息',{exact:true}).waitFor();
+  }
   assert.deepEqual(errors,[]);
   console.log(JSON.stringify({width,reducedMotion,exitDuration:duration(result.exit),moveDuration:duration(result.move),revealDuration:duration(result.reveal),sameCanvas:result.sameCanvas}));
   await page.close();

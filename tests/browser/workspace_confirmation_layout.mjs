@@ -678,10 +678,10 @@ try{
     returnsGate=new Promise(resolve=>{releaseReturns=resolve;});
     const returnsSection=page.getByRole('region',{name:'整体理财表现'});
     const returnsHeight=(await rect(returnsSection)).height;
-    const statistics=returnsSection.getByRole('group',{name:'收益统计'});
-    assert.equal(await statistics.getByRole('radio').count(),4);
-    assert.ok(await statistics.getByRole('radio',{name:'昨日收益'}).isChecked());
-    await statistics.getByRole('radio',{name:'累计收益'}).check();
+    const statistics=returnsSection.getByRole('tablist',{name:'收益统计'});
+    assert.equal(await statistics.getByRole('tab').count(),4);
+    assert.ok(await statistics.getByRole('tab',{name:'昨日收益'}).getAttribute('aria-selected')==='true');
+    await statistics.getByRole('tab',{name:'累计收益'}).click();
     await returnsSection.getByText('正在更新收益…').waitFor();
     assert.ok(await returnsSection.getByText('区间收益',{exact:true}).isVisible());
     assert.equal((await rect(returnsSection)).height,returnsHeight);
@@ -861,6 +861,12 @@ try{
     await inlineMethods.first().waitFor();
     assert.deepEqual(await inlineMethods.evaluateAll(radios=>radios.map(radio=>radio.value)),redemptionInputs.map(([mode])=>mode));
     assert.equal(await inlineQuantity.inputValue(),'5.0001');
+    const radioTextGap=await inlineMethods.first().evaluate(radio=>{
+      const box=radio.getBoundingClientRect();
+      const text=radio.parentElement.querySelector('span').getBoundingClientRect();
+      return {centerDelta:Math.abs(box.top+box.height/2-text.top-text.height/2),gap:text.left-box.right};
+    });
+    assert.ok(radioTextGap.centerDelta<=2 && radioTextGap.gap>=5,JSON.stringify(radioTextGap));
     await inlineRedemption.getByRole('radio',{name:'按持仓比例（%）',exact:true}).check();
     assert.equal(await inlineQuantity.inputValue(),'');
     await inlineQuantity.fill(redemptionInputs[2][1]);
@@ -923,19 +929,35 @@ try{
       {key:'wealth:'+activeWealthCard.task_id,label:'理财任务',request_id:activeWealthCard.request_id},
       {key:'transfer:'+novaTransfer.chat_task_id,label:'转账',request_id:novaTransfer.origin_request_id},
     ]}));
+    activeWealthCard=novaRedemption;
+    const wealthOnlySession={session_id:novaSession.session_id,session_version:1,transfer_tasks:[],collection_cards:[]};
+    const wealthOnlyRoute=route=>route.fulfill({json:wealthOnlySession});
+    await page.route('**/nova/task-sessions/redemption-chat',wealthOnlyRoute);
+    await page.reload();
+    await inlineQuantity.waitFor();
+    const beforeHandoff=writes.length;
+    await page.getByRole('button',{name:'人工接管',exact:true}).click();
+    const continued=page.getByRole('region',{name:'继续原理财任务'});
+    const continuedQuantity=continued.getByRole('textbox',{name:position.position_key+'赎回输入'});
+    await continuedQuantity.waitFor();
+    assert.equal(await continuedQuantity.inputValue(),'5.0001');
+    assert.equal(await page.getByRole('tab',{name:'持仓与收益'}).getAttribute('aria-selected'),'true');
+    assert.deepEqual(released.at(-1)?.key,'wealth:'+novaRedemption.task_id);
+    assert.equal(writes.slice(beforeHandoff).filter(path=>path.includes('/wealth/redemptions/')).length,0);
+    await page.unroute('**/nova/task-sessions/redemption-chat',wealthOnlyRoute);
     activeWealthCard={...novaRedemption,command:{...novaRedemption.command,kind:'returns',period:'year',products:[]}};
     await page.reload();
     const returnsCard=page.locator(`[data-nova-task="wealth:${activeWealthCard.task_id}"]`);
     await returnsCard.getByRole('button',{name:'展开',exact:true}).click();
-    const novaStatistics=page.locator('.nova-wealth-card').getByRole('group',{name:'收益统计'});
-    const yearOption=novaStatistics.getByRole('radio',{name:'近一年收益'});
+    const novaStatistics=page.locator('.nova-wealth-card').getByRole('tablist',{name:'收益统计'});
+    const yearOption=novaStatistics.getByRole('tab',{name:'近一年收益'});
     await yearOption.waitFor();
-    assert.ok(await yearOption.isChecked());
+    assert.ok(await yearOption.getAttribute('aria-selected')==='true');
     const query=page.waitForRequest(request=>new URL(request.url()).pathname.endsWith('/wealth/returns')
       &&new URL(request.url()).searchParams.get('period')==='cumulative');
     await yearOption.press('ArrowRight');
     await query;
-    assert.ok(await novaStatistics.getByRole('radio',{name:'累计收益'}).isChecked());
+    assert.ok(await novaStatistics.getByRole('tab',{name:'累计收益'}).getAttribute('aria-selected')==='true');
 
     const novaPanel=page.locator('#nova-panel');
     for(const expanded of [false,true]){

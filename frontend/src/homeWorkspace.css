@@ -1085,7 +1085,7 @@ html[data-nova-auth="leaving"] #root > :not(.nova-global-orb) {animation-directi
   border-end-end-radius:0;
 }
 .transfers-page .workspace-tabs {--workspace-tab-accent:#087785}
-.home-workspace .workspace-tabs > button[role="tab"] {
+:is(.home-workspace .workspace-tabs,.returns-period-tabs) > button[role="tab"] {
   position:relative;
   flex:0 1 auto;
   min-height:48px;
@@ -1098,7 +1098,7 @@ html[data-nova-auth="leaving"] #root > :not(.nova-global-orb) {animation-directi
   font-weight:600;
   box-shadow:none;
 }
-.home-workspace .workspace-tabs > button[aria-selected="true"] {
+:is(.home-workspace .workspace-tabs,.returns-period-tabs) > button[aria-selected="true"] {
   color:var(--workspace-tab-accent);
   font-weight:750;
 }
@@ -1110,8 +1110,8 @@ html[data-nova-auth="leaving"] #root > :not(.nova-global-orb) {animation-directi
   background:currentColor;
   content:"";
 }
-.home-workspace .workspace-tabs > button:hover {background:#edf2f7}
-.home-workspace .workspace-tabs > button:focus-visible {outline:2px solid currentColor;outline-offset:-4px}
+:is(.home-workspace .workspace-tabs,.returns-period-tabs) > button:hover {background:#edf2f7}
+:is(.home-workspace .workspace-tabs,.returns-period-tabs) > button:focus-visible {outline:2px solid currentColor;outline-offset:-4px}
 
 
 /* The content column can be narrow even on a desktop with NOVA open. */

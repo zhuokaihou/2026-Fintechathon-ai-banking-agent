@@ -18,9 +18,9 @@ fieldset.inline-radio-group > legend,
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  column-gap: 18px;
+  gap: 6px 24px;
 }
-.inline-radio-options > label {
+.inline-radio-options > label.inline-radio-option {
   display: inline-flex;
   align-items: center;
   gap: 7px;

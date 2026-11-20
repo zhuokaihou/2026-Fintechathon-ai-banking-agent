@@ -1,3 +1,11 @@
+.wealth-returns .returns-period-tabs {
+  --workspace-tab-accent:#6528a3;
+  justify-content:center;
+  gap:0 clamp(10px,2vw,28px);
+  padding-inline:8px;
+}
+.wealth-returns .returns-period-tabs > button {white-space:nowrap}
+
 .wealth-returns { min-width:0; margin:20px 0; }
 .returns-heading { display:flex; justify-content:space-between; gap:16px; align-items:flex-start; }
 .returns-heading h2 { margin:0 0 8px; }
