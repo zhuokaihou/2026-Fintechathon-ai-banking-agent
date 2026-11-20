@@ -161,7 +161,7 @@ async def test_redemption_form_selects_and_fills_several_holdings_in_one_change(
         await wealth_form.sync(db, 'U1', 'NW-redeem')
         # 模型一次勾选两只并都按持仓比例 100% 赎回。
         result = await user_change(agent(db), 'wealth_redemption', 'NW-redeem', None, {'holdings': [
-            {'position_key': 'P1', 'input_mode': 'holding_ratio', 'value': '100'},
+            {'position_key': 'P1', 'input_mode': 'holding_ratio', 'value': '100', 'redemption_mode': 'quick'},
             {'position_key': 'P2', 'input_mode': 'holding_ratio', 'value': '100', 'redemption_mode': 'standard'}]})
         card_view = result['card']
         assert [c['position_key'] for c in card_view['options']['candidates']] == ['P1', 'P2']
@@ -175,6 +175,12 @@ async def test_redemption_form_selects_and_fills_several_holdings_in_one_change(
                                    {'holdings': [{'position_key': 'P1', 'input_mode': 'units', 'value': '500'}]})
         assert 'holdings' in result['card']['fields']['completed_stages'] and not result['card']['pending_backtrack']
         assert {i['position_key']: i['value'] for i in result['card']['fields']['holding_inputs']} == {'P1': '500', 'P2': '100'}
+        result = await user_change(user(db), 'wealth_redemption', 'NW-redeem', result['card']['version'],
+                                   {'holdings': [{'position_key': 'P1', 'input_mode': 'market_value', 'value': None}]})
+        stored = next(item for item in result['wealth_cards'] if item['task_id'] == 'NW-redeem')
+        inputs = stored['view_context']['redemption_inputs']
+        assert (inputs['P1']['mode'], inputs['P1']['value'], inputs['P1']['redemption']) == ('market_value', '', 'quick')
+        assert inputs['P2']['value'] == '100'
         # 取消勾选：勾选步骤要重新完成，这只持仓的输入随之清除。
         result = await user_change(user(db), 'wealth_redemption', 'NW-redeem', result['card']['version'],
                                    {'holdings': [{'position_key': 'P2'}], 'selection': 'remove'})

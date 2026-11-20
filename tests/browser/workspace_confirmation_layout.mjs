@@ -177,6 +177,7 @@ try{
      assert.deepEqual(input,{
        schema_version:'wealth-redemption-request-v1',context_id:'ctx',position_key:position.position_key,
        input_mode:expected[0],...expected[2],
+       ...(r.headers()['x-nova-wealth-task']?{redemption_mode:'quick'}:{}),
      });
      return json({plan:{plan_id:'layout-redemption',version:1,status:'AWAITING_CONFIRMATION',items:[]},preview:null});
    }
@@ -801,7 +802,7 @@ try{
       context_id:'ctx',closed:false,command:{kind:'redeem',products:[{product_id:fund.product_id,product_version:fund.version}],
         amounts_yuan:[],redemption_input:'units',redemption_value:'5.0001',period:'month'},
       form:{positions_page:{table_data:{object_type:'positions',scope_key:'fixture',rows:[position,secondPosition]},snapshot_id:'layout-holdings'}},
-      view_context:{completed_stages:['holdings'],selected_products:[{position_key:position.position_key}],redemption_inputs:{[position.position_key]:{mode:'units',value:'5.0001',redemption:'standard'}}},
+      view_context:{completed_stages:['holdings'],selected_products:[{position_key:position.position_key}],redemption_inputs:{[position.position_key]:{mode:'units',value:'5.0001',redemption:'quick'}}},
     };
     let activeWealthCard=novaRedemption;
     const novaTransfer={
@@ -834,7 +835,8 @@ try{
       {key:`transfer:${novaTransfer.chat_task_id}`,label:'转账',request_id:novaTransfer.origin_request_id},
     ]}));
     await page.route('**/nova/task-sessions/redemption-chat/cards/*/*/changes',async route=>{
-      const changes=route.request().postDataJSON().changes;
+      const {changes,card_version}=route.request().postDataJSON();
+      assert.equal(card_version,activeWealthCard.version);
       if(changes.period) activeWealthCard={...activeWealthCard,version:activeWealthCard.version+1,
         command:{...activeWealthCard.command,period:changes.period}};
       if(changes.holdings?.length){
@@ -842,7 +844,7 @@ try{
         const key=input.position_key;
         const view=activeWealthCard.view_context;
         activeWealthCard={...activeWealthCard,version:activeWealthCard.version+1,view_context:{...view,
-          redemption_inputs:{...view.redemption_inputs,[key]:{mode:input.input_mode,value:input.value??'',redemption:'standard'}}}};
+          redemption_inputs:{...view.redemption_inputs,[key]:{mode:input.input_mode,value:input.value??'',redemption:input.redemption_mode}}}};
       }
       return route.fulfill({json:{wealth_cards:[activeWealthCard]}});
     });

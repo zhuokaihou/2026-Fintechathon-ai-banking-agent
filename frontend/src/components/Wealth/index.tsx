@@ -104,7 +104,11 @@ export default function Wealth({assetSummary,revision,onActivity,userId,agentCom
      </label>)}
    </div>
    <label className="wealth-risk-consent">
-     <input type="checkbox" checked={adult} disabled={busy} onChange={event=>setAdult(event.target.checked)}/>
+     <input type="checkbox" checked={adult} disabled={busy} onChange={event=>{
+       const checked=event.target.checked;
+       setAdult(checked);
+       onView?.({risk_adult:checked});
+     }}/>
      <span>我已成年并具有完全民事行为能力，以上由本人作答。</span>
    </label>
    <div><button disabled={busy||!adult||questionnaire.questions.length===0||!questionnaire.questions.every(q=>answers[q.id]!=null)}>提交本人答案</button></div>

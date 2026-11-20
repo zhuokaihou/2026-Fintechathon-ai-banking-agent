@@ -21,7 +21,9 @@ export default function NovaWealthCard({card,userId,disabled,onUpdated,onActivit
  // A newly prepared plan stays in the live shared component. Only a remount restores it.
  const [recovered]=useState(card.execution_plan_id);
  const restoredInstruction=useRef(card.instruction?.id);
- const current=useRef(card);current.current=card;
+ const current=useRef(card);
+ if(current.current.task_id!==card.task_id||current.current.version<=card.version)current.current=card;
+ const pendingChanges=useRef<Promise<void>>(Promise.resolve());
  const root=useRef<HTMLElement|null>(null);
  const viewDraft=useRef(card.view_context??{visible_products:[],selected_products:[]});
  const saveDraft=useCallback((patch:Record<string,unknown>)=>{viewDraft.current={...viewDraft.current,...patch};if(Array.isArray(patch.completed_stages)){completedRef.current=patch.completed_stages as string[];setCompleted(completedRef.current);}void saveNovaWealthView(current.current,viewDraft.current).catch(()=>{});},[]);
@@ -70,6 +72,7 @@ export default function NovaWealthCard({card,userId,disabled,onUpdated,onActivit
  const backtrack=(stage:string)=>{void updateNovaWealthCard(current.current,{backtrack_stage:stage}).then(onUpdated).catch(e=>setError(wealthRequestFailure(e)));};
  const decideBacktrack=(accepted:boolean)=>{if(!card.pending_backtrack)return;void updateNovaWealthCard(current.current,{backtrack_token:card.pending_backtrack.token,accept_backtrack:accepted}).then(onUpdated).catch(e=>setError(wealthRequestFailure(e)));};
  const persist=async(id:string)=>{
+  await pendingChanges.current;
   const cards=await updateNovaWealthCard(current.current,{execution_plan_id:id});
   const next=cards.find(c=>c.task_id===card.task_id);if(next)current.current=next;
   onUpdated(cards);
@@ -85,16 +88,21 @@ export default function NovaWealthCard({card,userId,disabled,onUpdated,onActivit
  // 推荐申购卡与规划卡的表单由服务端持有：卡上每个控件的改动都走统一修改接口，与 NOVA 的写入是同一张卡。
  const cardType=({planning:'wealth_planning',recommend:'wealth_purchase',purchase:'wealth_purchase',positions:'wealth_redemption',
    redeem:'wealth_redemption',returns:'wealth_returns',detail:'wealth_view'} as Record<string,string>)[card.command.kind]??null;
- const changeCard=useCallback(async(changes:Record<string,unknown>)=>{
-  if(!cardType)return;
-  setError('');
-  try{
-   await flushNovaWealthView(current.current.task_id);
-   const result=await changeNovaTaskCard(current.current.nova_session_id,cardType,current.current.task_id,current.current.version,changes as never,crypto.randomUUID(),90000);
-   const cards=(result as unknown as {wealth_cards?:Card[]}).wealth_cards;
-   const next=cards?.find(c=>c.task_id===current.current.task_id);if(next)current.current=next;
-   if(cards)onUpdated(cards);
-  }catch(e){setError(wealthRequestFailure(e));}
+ const changeCard=useCallback((changes:Record<string,unknown>)=>{
+  // Apply consecutive edits to the latest acknowledged version of the same card.
+  const write=pendingChanges.current.then(async()=>{
+   if(!cardType)return;
+   setError('');
+   try{
+    await flushNovaWealthView(current.current.task_id);
+    const result=await changeNovaTaskCard(current.current.nova_session_id,cardType,current.current.task_id,current.current.version,changes as never,crypto.randomUUID(),90000);
+    const cards=(result as unknown as {wealth_cards?:Card[]}).wealth_cards;
+    const next=cards?.find(c=>c.task_id===current.current.task_id);if(next)current.current=next;
+    if(cards)onUpdated(cards);
+   }catch(e){setError(wealthRequestFailure(e));}
+  });
+  pendingChanges.current=write;
+  return write;
  },[cardType,onUpdated]);
  const activity=()=>{setRevision(n=>n+1);onActivity();void getNovaWealthCards(current.current.nova_session_id).then(onUpdated).catch(()=>{});};
  const restoredCashField=card.view_context?.cash_field;

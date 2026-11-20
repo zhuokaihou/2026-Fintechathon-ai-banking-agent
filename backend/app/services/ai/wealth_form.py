@@ -675,6 +675,8 @@ def _redemption_edits(data: dict, changes, actor: str) -> list[str]:
         values = {name: getattr(item, field) for name, field in (('mode', 'input_mode'), ('value', 'value'),
                                                                    ('redemption', 'redemption_mode'))
                   if getattr(item, field) is not None}
+        if actor == 'user' and 'value' in item.model_fields_set and item.value is None:
+            values['value'] = ''
         if values:
             row = rows[key]
             inputs[key] = {**{'mode': 'units', 'value': '', 'redemption': 'standard'}, **inputs.get(key, {}),
