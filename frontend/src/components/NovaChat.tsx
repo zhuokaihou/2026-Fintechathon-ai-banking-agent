@@ -224,6 +224,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const speech=useNovaSpeech(`${userId}:${open}`);
   const [voiceReplyError,setVoiceReplyError]=useState<{id:string;message:string}|null>(null);
+  const voiceLookupSeq=useRef(0);
   const [voiceMode,setVoiceMode]=useState(false);
   const [voicePhase,setVoicePhase]=useState<NovaVoicePhase>('idle');
   const [voiceCancelSignal,setVoiceCancelSignal]=useState(0);
@@ -576,6 +577,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
     }
   }
   async function toggleSpokenReply(entry: Entry, index: number) {
+    const lookup=++voiceLookupSeq.current;
     const id=entry.request_id??`message-${index}`;
     if(speech.active===id){speech.stop();return;}
     setVoiceReplyError(null);
@@ -584,11 +586,11 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
       const session=activeConversationId;
       const spoken=entry.details?.voice_reply || (session&&entry.request_id
         ? await getNovaVoiceReply(session,entry.request_id) : null);
-      if(session!==activeConversationId)return;
+      if(lookup!==voiceLookupSeq.current||session!==queueSession.current||!openRef.current)return;
       if(!spoken){setVoiceReplyError({id,message:'暂时无法生成这条回复的语音稿，请稍后重试。'});return;}
       await speech.play(id,spoken);
     } catch {
-      setVoiceReplyError({id,message:'语音稿生成失败，请稍后重试。'});
+      if(lookup===voiceLookupSeq.current)setVoiceReplyError({id,message:'语音稿生成失败，请稍后重试。'});
     }
   }
 

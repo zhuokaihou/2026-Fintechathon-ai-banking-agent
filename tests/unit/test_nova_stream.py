@@ -144,3 +144,35 @@ async def test_stream_endpoint_reports_errors_as_events(monkeypatch, error, code
     assert events[0] == {'type': 'delta', 'text': '半截'}
     assert events[-1]['type'] == 'error' and events[-1]['code'] == code and expected in events[-1]['message']
     assert 'boom' not in response.text
+
+
+@pytest.mark.asyncio
+async def test_voice_reply_is_separate_and_stored_reply_is_owner_scoped(monkeypatch):
+    from backend.app.routers import nova as nova_router
+
+    monkeypatch.setenv('LLM_MODE', 'offline')
+    calls = []
+
+    async def spoken(question, result, request_id=None):
+        calls.append((question, result['reply'], request_id))
+        return '现在是下午三点。'
+
+    monkeypatch.setattr(nova_router.voice_reply, 'compose', spoken)
+    async with app_client() as client:
+        client.headers['Authorization'] = 'Bearer ' + create_access_token({'sub': 'U001'})
+        response = await client.post('/api/v1/nova/chat/stream', json={
+            'message': '现在几点？', 'voice_output': True, 'request_id': 'voice-test-001',
+        })
+        done = parse_events(response.text)[-1]
+        assert done['voice_reply'] == '现在是下午三点。'
+        assert done['reply'] != done['voice_reply']
+        session = done['session_id']
+        replay = await client.post(f'/api/v1/nova/conversations/{session}/replies/voice-test-001/voice')
+        assert replay.status_code == 200 and replay.json()['voice_reply'] == done['voice_reply']
+        missing = await client.post(f'/api/v1/nova/conversations/{session}/replies/other-id/voice')
+        assert missing.status_code == 404
+        assert len(calls) == 2
+
+        client.headers['Authorization'] = 'Bearer ' + create_access_token({'sub': 'U002'})
+        forbidden = await client.post(f'/api/v1/nova/conversations/{session}/replies/voice-test-001/voice')
+        assert forbidden.status_code == 404
