@@ -120,7 +120,7 @@ export function MFAVerify({ message, onSubmit, onCancel }: MFAVerifyProps) {
 
   const sendBtnStyle: CSSProperties = {
     padding: '10px 16px',
-    borderRadius: 8,
+    borderRadius: 'var(--action-radius)',
     border: '1px solid #ff4d4f',
     backgroundColor: countdown > 0 ? '#f5f5f5' : '#fff',
     color: countdown > 0 ? '#999' : '#ff4d4f',
@@ -138,7 +138,7 @@ export function MFAVerify({ message, onSubmit, onCancel }: MFAVerifyProps) {
   const cancelBtnStyle: CSSProperties = {
     flex: 1,
     padding: '10px 0',
-    borderRadius: 8,
+    borderRadius: 'var(--action-radius)',
     border: '1px solid #d9d9d9',
     backgroundColor: '#fff',
     color: '#666',
@@ -150,7 +150,7 @@ export function MFAVerify({ message, onSubmit, onCancel }: MFAVerifyProps) {
   const submitBtnStyle: CSSProperties = {
     flex: 1,
     padding: '10px 0',
-    borderRadius: 8,
+    borderRadius: 'var(--action-radius)',
     border: 'none',
     backgroundColor: code.length === 6 ? '#ff4d4f' : '#ffccc7',
     color: '#fff',
@@ -160,7 +160,7 @@ export function MFAVerify({ message, onSubmit, onCancel }: MFAVerifyProps) {
   };
 
   return (
-    <Modal role="dialog" aria-modal="true">
+    <Modal role="dialog" aria-modal="true" aria-label="安全验证" onDismiss={onCancel}>
       <div style={dialogStyle}>
         <div style={titleStyle}>
           <span>🔐</span>

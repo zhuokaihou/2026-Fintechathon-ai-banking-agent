@@ -45,3 +45,7 @@
 
 .subscription-card > .history > li {flex-wrap:wrap}
 .subscription-card > .history > li > .workbench-inline-panel {flex:0 0 100%;width:100%;min-width:0}
+
+
+.home-workspace .subscription-card > .history {margin-top:0}
+.subscription-card .history > li > span > small {font-variant-numeric:tabular-nums}

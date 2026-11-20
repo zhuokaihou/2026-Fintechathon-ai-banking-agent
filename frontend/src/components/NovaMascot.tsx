@@ -5,6 +5,8 @@ export type NovaMascotState = 'waiting' | 'typing' | 'thinking';
 
 /** 画布固定为这个尺寸，只用 transform 平移和缩放；移动中不改变画布大小，引擎不会重建画布。 */
 const BASE = 480;
+// The selected nebula renderer draws a 61-unit body on the 410-unit scale.
+export const NOVA_ORB_BODY_RATIO = 61 / 410;
 // Orbit renderer: purple body radius 58, drawing scale BASE / 410.
 const PURPLE_RADIUS_RATIO = 58 / 410;
 /** 换位置时的移动时长 */
@@ -87,7 +89,7 @@ export default function NovaMascot() {
       // A fixed layer keeps the canvas visible while the panel changes width.
       layer.style.transform = `translate3d(${box.x}px, ${box.y}px, 0) scale(${box.size / BASE})`;
       layer.dataset.ready = 'true';
-      if(moving&&!tween){document.documentElement.dataset.novaAuth='revealing';window.dispatchEvent(new Event('nova-auth-arrived'));}
+      if (moving && !tween) window.dispatchEvent(new Event('nova-auth-arrived'));
     };
     raf = requestAnimationFrame(step);
     return () => cancelAnimationFrame(raf);

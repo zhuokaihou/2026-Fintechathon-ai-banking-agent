@@ -1,3 +1,4 @@
+import {focusWorkspaceTarget} from '../../utils/workspaceFocus';
 import Modal from '../Modal';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as calendar from '../../services/calendar';
@@ -44,7 +45,8 @@ export default function Calendar({ revision, onContextChange }: { revision: numb
   const timeZone = 'Asia/Shanghai';
   const [selected, setSelected] = useState(today);
   const [month, setMonth] = useState(() => dayDate(`${today.slice(0, 7)}-01`));
-  const [events, setEvents] = useState<calendar.CalendarEvent[]>([]);
+  const [handoffEventId, setHandoffEventId] = useState<string>();
+  const [eventSnapshot, setEventSnapshot] = useState<{range:string;items:calendar.CalendarEvent[]}|null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
@@ -62,13 +64,6 @@ export default function Calendar({ revision, onContextChange }: { revision: numb
   const fileRef = useRef<HTMLInputElement>(null);
   const [selectedEventKey, setSelectedEventKey] = useState<string | null>(null);
   useEffect(() => { setSelectedEventKey(null); }, [selected]);
-  useEffect(() => {
-    const item = !loading && !loadError ? events.find(event => eventKey(event) === selectedEventKey && onDay(event, dayDate(selected))) : undefined;
-    onContextChange?.({ version: 1, page: 'thirdParty', calendar: {
-      visible_month: dateKey(month).slice(0, 7), selected_date: selected, timezone: timeZone,
-      ...(item ? { selected_event: { event_id: item.event_id, starts_at: item.starts_at } } : {}),
-    } });
-  }, [month, selected, selectedEventKey, events, loading, loadError, timeZone, onContextChange]);
 
   const days = useMemo(() => {
     const first = new Date(month.getFullYear(), month.getMonth(), 1);
@@ -78,17 +73,28 @@ export default function Calendar({ revision, onContextChange }: { revision: numb
   const start = new Date(`${dateKey(days[0])}T00:00:00+08:00`).toISOString();
   const end = new Date(`${dateKey(new Date(days[41].getFullYear(), days[41].getMonth(), days[41].getDate() + 1))}T00:00:00+08:00`).toISOString();
 
+  const range=JSON.stringify([start,end,timeZone]);
+  const currentSnapshot=eventSnapshot?.range===range?eventSnapshot:null;
+  const events=useMemo(()=>currentSnapshot?.items??[],[currentSnapshot]);
+  useEffect(() => {
+    const item = !loadError ? events.find(event => eventKey(event) === selectedEventKey && onDay(event, dayDate(selected))) : undefined;
+    onContextChange?.({ version: 1, page: 'thirdParty', calendar: {
+      visible_month: dateKey(month).slice(0, 7), selected_date: selected, timezone: timeZone,
+      ...(item ? { selected_event: { event_id: item.event_id, starts_at: item.starts_at } } : {}),
+    } });
+  }, [month, selected, selectedEventKey, events, loadError, timeZone, onContextChange]);
+
   useEffect(() => {
     let active = true;
     setLoading(true);
     setLoadError('');
     calendar.listEvents(start, end, timeZone).then(items => {
-      if (active) setEvents(items);
+      if (active) setEventSnapshot({range,items});
     }).catch(error => {
-      if (active) { setEvents([]); setLoadError(errorMessage(error)); }
+      if (active) setLoadError(errorMessage(error));
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [start, end, timeZone, revision, refresh]);
+  }, [start, end, timeZone, range, revision, refresh]);
 
   useEffect(() => {
     const close = (event: KeyboardEvent) => {
@@ -117,10 +123,13 @@ export default function Calendar({ revision, onContextChange }: { revision: numb
   useManualPrefill(['calendar'], ({ draft, task }) => {
     const text = (value: unknown) => typeof value === 'string' ? value : '';
     const created = task.event as calendar.CalendarEvent | null | undefined;
-    const target = (task.targets as { starts_at_local: string }[] | undefined)?.[0];
+    const target = (task.targets as { starts_at_local: string; event_id: string }[] | undefined)?.[0];
     if (created || task.kind === 'mutation') {
       const day = created ? eventDate(created) : target?.starts_at_local.slice(0, 10);
-      if (day) selectDay(day);
+      if (day) {
+        selectDay(day);
+        setHandoffEventId(created?.event_id ?? target?.event_id);
+      }
       return;
     }
     const day = text(draft.day) || selected, endDay = text(draft.endDay) || day;
@@ -129,6 +138,17 @@ export default function Calendar({ revision, onContextChange }: { revision: numb
     setKind(end ? 'range' : 'point'); setStarts(`${day}T${start}`); setEnds(end ? `${endDay}T${end}` : `${day}T10:00`);
     selectDay(day); setFormError(''); setOpen(true);
   });
+  useEffect(() => {
+    if (!handoffEventId || loading || loadError || !currentSnapshot) return;
+    const event = events.find(item => item.event_id === handoffEventId && onDay(item, dayDate(selected)));
+    if (event) {
+      const key = eventKey(event);
+      setSelectedEventKey(key);
+      const row = document.getElementById('calendar-event-' + key);
+      if(focusWorkspaceTarget(row))setHandoffEventId(undefined);
+    }
+  }, [handoffEventId, events, loading, loadError, selected, currentSnapshot]);
+
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
     if (busy) return;
@@ -174,7 +194,7 @@ export default function Calendar({ revision, onContextChange }: { revision: numb
 
   return <section className="calendar-module">
     <div className="calendar-hero card">
-      <div><p className="eyebrow">我的日历</p><h2>为重要的事，留一点时间</h2><p>记录一个时间点，或安排一段时光。也可以导入已有日历。</p></div>
+      <div><h2>我的日历</h2></div>
       <div className="calendar-actions">
         <button className="secondary" disabled={busy} onClick={() => fileRef.current?.click()}>{busy && !open && !deleting ? '正在导入…' : '导入 .ics'}</button>
         <button disabled={busy} onClick={add}>＋ 添加事件</button>
@@ -195,7 +215,7 @@ export default function Calendar({ revision, onContextChange }: { revision: numb
         <div className="calendar-days">
           {days.map(day => {
             const key = dateKey(day);
-            const items = loading ? [] : events.filter(event => onDay(event, day));
+            const items = events.filter(event => onDay(event, day));
             return <button key={key} aria-label={`${key}，${items.length} 个事件`} aria-pressed={selected === key} className={`calendar-day ${day.getMonth() !== month.getMonth() ? 'outside' : ''} ${selected === key ? 'selected' : ''} ${key === today ? 'today' : ''}`} onClick={() => selectDay(key)}>
               <span className="calendar-day-number">{day.getDate()}</span>
               {items.slice(0, 2).map(item => <span className={`calendar-chip ${item.source}`} key={eventKey(item)}>{item.all_day ? '全天' : timeText(item.starts_at)} {item.title}</span>)}
@@ -207,22 +227,25 @@ export default function Calendar({ revision, onContextChange }: { revision: numb
         <p className="hint calendar-footnote">显示时区：{timeZone} · 导入的全天事件按原日期显示</p>
       </section>
       <aside className="card calendar-agenda">
-        <div className="calendar-agenda-heading"><p className="eyebrow">当日安排</p><h2>{dayDate(selected).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })}</h2></div>
+        <div className="calendar-agenda-heading"><h2>{dayDate(selected).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })}</h2>
+          <span className="calendar-refresh-status" role="status">{currentSnapshot&&loading?'正在更新…':currentSnapshot&&loadError?'上次日程':''}</span>
+        </div>
         <label>选择日期<input aria-label="选择日历日期" type="date" value={selected} onChange={event => { if (event.target.value) selectDay(event.target.value); }} /></label>
-        {loading ? <p className="hint" role="status">正在加载日程…</p> : loadError ? <p className="hint">日程未能加载，请重试。</p> : selectedEvents.length === 0 ? <div className="calendar-empty"><strong>今天还有空白</strong><p>给计划、约会或纪念日留一个位置。</p><button className="secondary" disabled={busy} onClick={add}>添加当天事件</button></div> :
-          <ul className="calendar-event-list">{selectedEvents.map(item => <li key={eventKey(item)}>
+        {!currentSnapshot&&loading ? <p className="hint" role="status">正在加载日程…</p> : !currentSnapshot&&loadError ? <p className="hint">日程未能加载，请重试。</p> : selectedEvents.length === 0 ? <div className="calendar-empty"><strong>当天没有日程</strong><button className="secondary" disabled={busy} onClick={add}>添加当天事件</button></div> :
+          <ul className="calendar-event-list">{selectedEvents.map(item => <li key={eventKey(item)} id={'calendar-event-' + eventKey(item)} tabIndex={-1}>
             <div className="calendar-event-meta"><span>{describeTime(item)}</span><small>{item.source === 'ics' ? '导入' : '手动'}{item.recurring ? ' · 重复' : ''}</small></div>
             <h3>{item.title}</h3>
             {eventDate(item) !== selected && <small>开始于 {eventDate(item)}</small>}
             {item.location && <p className="calendar-location">地点：{item.location}</p>}
             {item.description && <p className="calendar-description">{item.description}</p>}
             <button className="secondary" type="button" aria-pressed={selectedEventKey === eventKey(item)} onClick={() => setSelectedEventKey(current => current === eventKey(item) ? null : eventKey(item))}>{selectedEventKey === eventKey(item) ? '已选中 · 可问 NOVA' : '选择这个活动'}</button>
-            <button className="calendar-delete" disabled={busy} onClick={() => setDeleting(item)}>删除{item.recurring ? '整个重复日程' : '事件'}</button>
+            <button className="calendar-delete" disabled={busy||loading||!!loadError} onClick={() => setDeleting(item)}>删除{item.recurring ? '整个重复日程' : '事件'}</button>
           </li>)}</ul>}
       </aside>
     </div>
-    {open && <Modal scope="third-party" className="calendar-modal" role="dialog" aria-modal="true" aria-labelledby="calendar-form-title">
-      <section className="card"><div className="calendar-toolbar"><h2 id="calendar-form-title">添加事件</h2><button className="secondary" disabled={busy} onClick={() => setOpen(false)} aria-label="关闭添加事件">×</button></div>
+    {open && <Modal scope="third-party" className="calendar-modal" role="dialog" aria-modal="true" aria-labelledby="calendar-form-title"
+      onDismiss={() => setOpen(false)} dismissDisabled={busy} dismissLabel="关闭添加事件">
+      <section className="card"><div className="calendar-toolbar"><h2 id="calendar-form-title">添加事件</h2></div>
         <form onSubmit={save}>
           <label>事件名称<input autoFocus required maxLength={200} value={title} placeholder="例如：生日、取蛋糕、朋友聚餐" onChange={e => setTitle(e.target.value)} /></label>
           <fieldset className="calendar-kind"><legend>时间安排</legend><label><input type="radio" name="event-kind" checked={kind === 'point'} onChange={() => setKind('point')} />时间点</label><label><input type="radio" name="event-kind" checked={kind === 'range'} onChange={() => setKind('range')} />时间段</label></fieldset>
@@ -236,6 +259,7 @@ export default function Calendar({ revision, onContextChange }: { revision: numb
         </form>
       </section>
     </Modal>}
-    {deleting && <Modal scope="third-party" className="calendar-modal" role="dialog" aria-modal="true" aria-labelledby="calendar-delete-title"><section className="card"><h2 id="calendar-delete-title">删除{deleting.recurring ? '整个重复日程' : '事件'}？</h2><p>{deleting.title}</p>{deleting.recurring && <p className="hint">此操作会删除该日程的所有日期安排。</p>}<div className="calendar-actions"><button className="secondary" disabled={busy} onClick={() => setDeleting(null)}>取消</button><button disabled={busy} onClick={remove}>{busy ? '正在删除…' : '确认删除'}</button></div></section></Modal>}
+    {deleting && <Modal scope="third-party" className="calendar-modal" role="dialog" aria-modal="true" aria-labelledby="calendar-delete-title"
+      onDismiss={() => setDeleting(null)} dismissDisabled={busy}><section className="card"><h2 id="calendar-delete-title">删除{deleting.recurring ? '整个重复日程' : '事件'}？</h2><p>{deleting.title}</p>{deleting.recurring && <p className="hint">此操作会删除该日程的所有日期安排。</p>}<div className="calendar-actions"><button className="secondary" disabled={busy} onClick={() => setDeleting(null)}>取消</button><button disabled={busy} onClick={remove}>{busy ? '正在删除…' : '确认删除'}</button></div></section></Modal>}
   </section>;
 }

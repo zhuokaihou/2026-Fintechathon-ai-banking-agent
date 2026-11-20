@@ -219,11 +219,11 @@ async def analyze(db: AsyncSession, user_id: str, query: BillQuery, *, now=None,
         key = cursor.strftime("%Y-%m-%d" if query.period == "month" else "%Y-%m")
         points.append(dict(date=key, consumption_fen=trend[key]))
         cursor = cursor + timedelta(days=1) if query.period == "month" else shifted(cursor, months=1)
-    notices = ["仅统计已完成交易；消费含购买和订阅，转账单列。",
-               "理财申购和赎回不计入本报告的金额、笔数、异常及明细；实际记录保留在资金流水。",
-               "退款按到账期计入；有付款链证据的退款归到原消费类别并展示净额，未关联退款单列，不改写原账期。",
-               "全部账户汇总排除可确认的本人账户互转；单账户保留转入转出。",
-               "所有金额为人民币；历史无时区时间按 UTC 解释，北京时间划分账期。"]
+    notices = ["仅统计已完成交易。购买和订阅计入消费，转账单列。",
+               "理财申购和赎回不计入账单统计，可在资金流水中查看。",
+               "退款计入到账账期。关联到原付款的退款归入原消费类别，其他退款单列。",
+               "查询全部账户时排除已识别的本人账户互转。查询单个账户时显示转入和转出。",
+               "金额以人民币显示，账期以北京时间划分。"]
     if typical is None:
         notices.append(f"上期消费样本不足 {rules.min_samples} 笔，未启用个人历史偏离判断；仍检查固定大额和疑似重复扣费。")
     if current["unknown_count"]:
@@ -240,8 +240,8 @@ async def analyze(db: AsyncSession, user_id: str, query: BillQuery, *, now=None,
     increased = sorted((c for c in categories if c["change_fen"] > 0), key=lambda c: c["change_fen"], reverse=True)
     if increased:
         top = increased[0]
-        report.append(f"增加最多的类别是{top['label']}，比上期多 {money(top['change_fen'])}；这说明支出构成变化，不代表已知购买原因。")
-    report.append(f"发现 {pending_count} 条待核对提示，具体依据见下方明细。" if pending_count else "本期没有尚待核对的异常提示；已核对记录可在明细展开，这不代表所有交易均无异常。")
+        report.append(f"{top['label']}支出增加最多，比上期多 {money(top['change_fen'])}。")
+    report.append(f"本期有 {pending_count} 条异常待核对，可在异常核对中查看依据。" if pending_count else "本期暂无异常待核对。")
     from .bill_explanation import explain_changes
     explanation = await explain_changes(db, predicates, b, user_id=user_id)
     if explanation['total_change_fen'] != change:

@@ -6,8 +6,8 @@ const {chromium}=await import(pathToFileURL(process.env.PORTFOLIO_PLAYWRIGHT_MOD
 const browser=await chromium.launch({executablePath:process.env.PORTFOLIO_BROWSER_EXE,headless:true});
 const output='.deps/login-orb-check';await mkdir(output,{recursive:true});
 try{
- for(const width of [1440,390]){
-  const page=await browser.newPage({viewport:{width,height:width===390?844:1000}});
+ for(const [width,reducedMotion] of [[1440,'no-preference'],[1280,'no-preference'],[1280,'reduce']]){
+  const page=await browser.newPage({viewport:{width,height:width===390?844:1000},reducedMotion});
   const errors=[];page.on('pageerror',e=>errors.push(String(e)));
   let reject=true;
   await page.route('**/api/**',async route=>{
@@ -24,7 +24,7 @@ try{
    if(path.endsWith('/totp/status'))return json({enabled:false});
    return json(route.request().method()==='GET'?[]:{});
   });
-  await page.goto('http://127.0.0.1:3000/');
+  await page.goto(process.env.WORKSPACE_TEST_URL || 'http://127.0.0.1:3000/');
   await page.locator('.nova-global-orb[data-ready="true"]').waitFor();
   assert.equal(await page.locator('link[rel="icon"]').getAttribute('href'),'/nova.svg');
   assert.equal((await page.request.get('http://127.0.0.1:3000/nova.svg')).status(),200);
@@ -33,26 +33,62 @@ try{
   await page.evaluate(()=>window.loginCanvas=document.querySelector('.nova-global-orb canvas'));
   await page.screenshot({path:`${output}/login-${width}.png`});
   await page.getByRole('button',{name:'登录 NOVA',exact:false}).click();
+  await page.getByRole('button',{name:'正在登录…',exact:false}).waitFor();
   await page.getByRole('alert').filter({hasText:'密码错误'}).waitFor();
   assert.equal(await page.locator('.login-header').isVisible(),true);
   reject=false;
-  await page.evaluate(()=>{window.orbFrames=[];const sample=t=>{const orb=document.querySelector('.nova-global-orb'),home=document.querySelector('.home-workspace');window.orbFrames.push({t,phase:document.documentElement.dataset.novaAuth,transform:orb.style.transform,visibility:home?getComputedStyle(home).visibility:null,opacity:home?Number(getComputedStyle(home).opacity):null,inert:home?.inert,pointer:home?getComputedStyle(home).pointerEvents:null});if(!window.orbDone)requestAnimationFrame(sample);};requestAnimationFrame(sample);});
+  await page.evaluate(()=>{
+   window.orbFrames=[];
+   const sample=t=>{
+    const orb=document.querySelector('.nova-global-orb'),home=document.querySelector('.home-workspace');
+    const login=document.querySelector('.login-page'),form=login?.querySelector('.login-form');
+    const phase=document.documentElement.dataset.novaAuth;
+    const panel=phase==='leaving'?login:home, style=panel&&getComputedStyle(panel);
+    const progress=Number(style?.getPropertyValue('--nova-auth-progress'));
+    const mask=style?.maskImage;
+    const surface=panel?.getBoundingClientRect(), ball=orb.getBoundingClientRect();
+    const originError=surface&&Math.hypot(
+      surface.left+parseFloat(style.getPropertyValue('--nova-auth-x'))-ball.left-ball.width/2,
+      surface.top+parseFloat(style.getPropertyValue('--nova-auth-y'))-ball.top-ball.height/2);
+    window.orbFrames.push({t,phase,transform:orb.style.transform,visibility:style?.visibility,
+      progress,mask,originError,inert:document.getElementById('root').inert,pointer:style?.pointerEvents,
+      pending:form?.getAttribute('aria-busy')==='true'&&!phase,
+      formVisible:form&&getComputedStyle(form).visibility==='visible'});
+    if(!window.orbDone)requestAnimationFrame(sample);
+   };
+   requestAnimationFrame(sample);
+  });
   await page.getByRole('button',{name:'登录 NOVA',exact:false}).click();
-  await page.waitForFunction(()=>document.documentElement.dataset.novaAuth==='moving');
-  await page.screenshot({path:`${output}/moving-${width}.png`});
   await page.waitForFunction(()=>document.querySelector('.home-workspace')&& !document.documentElement.dataset.novaAuth);
-  const result=await page.evaluate(()=>{window.orbDone=true;const frames=window.orbFrames.filter(f=>f.phase==='moving'),reveal=window.orbFrames.filter(f=>f.phase==='revealing');return {sameCanvas:window.loginCanvas===document.querySelector('.nova-global-orb canvas'),frames,reveal,revealDuration:reveal.at(-1)?.t-reveal[0]?.t,interactive:!document.querySelector('.home-workspace').inert,duration:frames.at(-1)?.t-frames[0]?.t};});
+  const result=await page.evaluate(()=>{
+   window.orbDone=true;
+   const frames=phase=>window.orbFrames.filter(f=>f.phase===phase);
+   return {sameCanvas:window.loginCanvas===document.querySelector('.nova-global-orb canvas'),
+    pending:window.orbFrames.filter(f=>f.pending),exit:frames('leaving'),move:frames('moving'),reveal:frames('revealing'),
+    interactive:!document.getElementById('root').inert};
+  });
   assert.equal(result.sameCanvas,true);
-  assert.ok(result.frames.length>5);assert.ok(result.frames.every(f=>f.visibility==='hidden'));
-  assert.ok(result.duration>=450&&result.duration<=650,JSON.stringify(result));
-  assert.ok(new Set(result.frames.map(f=>f.transform)).size>5);
-  assert.ok(result.revealDuration>=450&&result.revealDuration<=650,JSON.stringify(result));
-  assert.ok(result.reveal.every(f=>f.inert&&f.pointer==='none'));
-  assert.ok(result.reveal.some(f=>f.opacity>0&&f.opacity<1));
+  assert.ok(result.pending.length&&result.pending.every(f=>f.formVisible));
   assert.equal(result.interactive,true);
+  const duration=frames=>frames.at(-1)?.t-frames[0]?.t;
+  if(reducedMotion==='reduce'){
+   assert.equal(result.exit.length+result.move.length+result.reveal.length,0);
+  }else{
+   for(const fade of [result.exit,result.reveal]){
+    assert.ok(duration(fade)>=310&&duration(fade)<=450,JSON.stringify(result));
+    assert.ok(fade.every(f=>f.inert&&f.pointer==='none'));
+    assert.ok(fade.every(f=>f.mask.startsWith('radial-gradient')&&f.originError<8));
+    assert.ok(fade.some(f=>f.progress>0&&f.progress<1));
+   }
+   assert.ok(result.exit[0].progress>result.exit.at(-1).progress);
+   assert.ok(result.reveal[0].progress<result.reveal.at(-1).progress);
+   assert.ok(duration(result.move)>=450&&duration(result.move)<=650,JSON.stringify(result));
+   assert.ok(result.move.every(f=>f.visibility==='hidden'&&f.inert));
+   assert.ok(new Set(result.move.map(f=>f.transform)).size>5);
+  }
   await page.screenshot({path:`${output}/home-${width}.png`});
   assert.deepEqual(errors,[]);
-  console.log(JSON.stringify({width,frames:result.frames.length,duration:result.duration,revealDuration:result.revealDuration,sameCanvas:result.sameCanvas}));
+  console.log(JSON.stringify({width,reducedMotion,exitDuration:duration(result.exit),moveDuration:duration(result.move),revealDuration:duration(result.reveal),sameCanvas:result.sameCanvas}));
   await page.close();
  }
 }finally{await browser.close();}

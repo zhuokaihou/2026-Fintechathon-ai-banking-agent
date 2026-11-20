@@ -19,13 +19,13 @@ try{
  await page.getByRole('button',{name:'登录',exact:true}).click();await page.getByRole('navigation',{name:'主要功能'}).getByRole('button',{name:/理财$/}).waitFor();assert.ok(token);mark('normal public login',200);
  const home=await request('GET','/api/v1/wealth/asset-summary');assert.equal(home.http,200);assert.equal(home.body.total_assets_fen,2_000_000);mark('shared total before request',home.body);
  await page.getByRole('navigation',{name:'主要功能'}).getByRole('button',{name:/理财$/}).click();await pause();
- await page.locator('summary').filter({hasText:/^本人风险评估$/}).click();
- await page.getByText('填写／重新评估（本人回答，单日最多2次）',{exact:true}).click();
+ await page.getByRole('button',{name:'本人风险评估',exact:true}).click();
+ const reassess=page.getByRole('dialog',{name:'本人风险评估'}).getByRole('button',{name:'重新评估',exact:true});if(await reassess.isVisible())await reassess.click();
  const questionnaire=await request('GET','/api/v1/wealth/questionnaire');assert.equal(questionnaire.http,200);
  for(const q of questionnaire.body.questions)await page.getByRole('combobox',{name:q.title,exact:true}).selectOption('2');
- await page.getByRole('checkbox',{name:'我是成年、完全民事行为能力的模拟客户，以上由本人回答'}).check();
- await page.getByRole('button',{name:'提交本人答案',exact:true}).click();await page.getByRole('button',{name:'本人确认上述评估结果并继续原需求',exact:true}).waitFor();
- await page.getByRole('button',{name:'本人确认上述评估结果并继续原需求',exact:true}).click();await pause();
+ await page.getByRole('checkbox',{name:'我已成年并具有完全民事行为能力，以上由本人作答。'}).check();
+ await page.getByRole('button',{name:'提交本人答案',exact:true}).click();await page.getByRole('button',{name:'确认评估结果',exact:true}).waitFor();
+ await page.getByRole('button',{name:'确认评估结果',exact:true}).click();await page.getByRole('button',{name:'关闭风险评估',exact:true}).click();await pause();
  const assessment=await request('GET','/api/v1/wealth/assessments/current');assert.equal(assessment.body.capacity_level,4);assert.equal(assessment.body.confirmed,true);mark('actual nine-question UI and personal confirmation',{capacity:4,confirmed:true});
  const snapshot=await request('GET','/api/v1/wealth/portfolio/snapshot');assert.equal(snapshot.http,200);assert.equal(snapshot.body.snapshot_id,home.body.snapshot_id);assert.equal(snapshot.body.asset_scope_id,home.body.asset_scope_id);assert.equal(snapshot.body.context_epoch,null);mark('A snapshot same B scope/snapshot',snapshot.body);
  const context=snapshot.body.context_id;

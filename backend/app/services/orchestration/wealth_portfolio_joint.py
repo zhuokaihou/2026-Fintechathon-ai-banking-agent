@@ -33,8 +33,8 @@ DAILY='d6b0ce1ea6491c4ff39d3f760a7e3eab75a64d92d72515450e57aee4f6185e1c'
 class BrowsingBankReads:
     """Fresh bank permissions/balances, existing published NAV; no market wait.
 
-    Only candidate browsing uses this adapter. Trading and execution retain
-    the original precheck and quote refresh path.
+    Candidate browsing and details use this adapter. The bank independently
+    validates the authoritative quote for precheck and execution.
     """
     def __init__(self, bank): self.bank = bank
     def __getattr__(self, name): return getattr(self.bank, name)
@@ -126,6 +126,8 @@ class JointFacts(BankPortfolioFacts):
             for card in group.items:
                 card.evidence['current_quotes']={s.product_id:{k:prices[s.product_id].get(k) for k in ('nav','nav_date','price_source','available_at')} for s in card.share_classes}
             if not group.items:group.status='unavailable';group.reason_codes=['CURRENT_DISPLAY_QUALIFICATION_UNAVAILABLE']
+        from ..bank.wealth_market import add_sharpe_to_groups
+        await add_sharpe_to_groups(self.transport.db,[group])
         return group
     async def complete_current_round(self,user_id,facts):
         """Recheck dynamic facts without rereading frozen material in this round.
@@ -358,7 +360,10 @@ class JointPortfolio:
         return (await invoke(service.get_for_execution(user_id,portfolio_id,record.plan.context_id))).model_dump(mode='json')
     async def plan(self,*,db,user_id,context_id,bank,params):
         _,service=self.bind(db,user_id,bank)
-        return (await invoke(service.create(user_id,PortfolioCreate(context_id=context_id,**{k:v for k,v in params.items() if v is not None})))).model_dump(mode='json')
+        plan=await invoke(service.create(user_id,PortfolioCreate(context_id=context_id,**{k:v for k,v in params.items() if v is not None})))
+        from ..bank.wealth_market import add_sharpe_to_groups
+        await add_sharpe_to_groups(db,plan.candidate_groups)
+        return plan.model_dump(mode='json')
     async def resume_planning(self,db,user_id,previous,bank):
         facts=await bank.assets(user_id)
         if facts['context_id']!=previous['context_id']:raise WealthPolicyError('理财账户已切换','ACCOUNT_CONTEXT_MISMATCH',409)
@@ -379,7 +384,6 @@ class JointPortfolio:
             if len(matching)!=1:raise CandidateError('PORTFOLIO_CANDIDATE_BINDING_STALE')
             state=matching[0];p['candidate_binding']={'session_id':state.session_id,'expected_version':state.version,'filter':state.filter.model_dump()}
         group=await invoke(service.recommend(user_id,PortfolioRecommendation(context_id=context_id,**p)))
-        codes=sorted({s.product_id for card in group.items for s in card.share_classes})
         return group.model_dump(mode='json')
     async def revise(self,*,db,user_id,context_id,bank,params):
         _,service=self.bind(db,user_id,bank);selection=PortfolioSelection.model_validate(params['selection'])

@@ -55,6 +55,6 @@ async def explain_changes(db, predicates, bounds, *, user_id):
                 frequency_effect_fen=sum(d['frequency_effect_fen'] for d in drivers),
                 unit_amount_effect_fen=sum(d['unit_amount_effect_fen'] for d in drivers),
                 entry_exit_effect_fen=sum(d['entry_exit_effect_fen'] for d in drivers), drivers=drivers,
-                notices=['按已保存商户标识及消费类别比较；缺少标识的历史记录按原始名称，不自动猜测归并。',
-                         '次数指交易笔数，平均单笔金额不是商品单价；分解描述统计变化，不推断购买动机。',
-                         '每组展示本期及上期各最多5笔依据，组内金额和次数包含全部匹配流水。'])
+                notices=['按商户和消费类别比较。未识别的商户沿用交易原名。',
+                         '平均单笔金额按消费金额除以交易笔数计算。',
+                         '本期和上期各展示最多 5 笔流水，合计包含全部符合条件的交易。'])

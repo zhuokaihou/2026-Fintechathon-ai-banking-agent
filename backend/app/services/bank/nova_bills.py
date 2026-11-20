@@ -37,6 +37,23 @@ def unpack(row):
     return json.loads(conversations._decrypt(row.payload_ciphertext))
 
 
+def workspace_target(change):
+    kind = change.get('action')
+    if kind in {'tags', 'classification'}:
+        return {'section': 'transactions', 'tx_id': change.get('tx_id')}
+    if kind == 'budget':
+        return {'section': 'budgets', 'budget_month': change.get('month')}
+    if kind == 'anomaly_review':
+        return {'section': 'checks', 'subsection': 'anomalies', 'query': change.get('query')}
+    if kind == 'save_forecast':
+        return {'section': 'forecast', 'subsection': 'cashflow', 'account_id': (change.get('scenario') or {}).get('account_id')}
+    if kind in {'recurring_plan', 'recurring_enabled', 'refresh_foundations'}:
+        return {'section': 'forecast', 'subsection': 'recurring'}
+    if kind == 'remove_category_rule':
+        return {'section': 'organize', 'subsection': 'rules'}
+    return {'section': 'organize', 'subsection': 'merchants'}
+
+
 def public(row):
     payload = unpack(row)
     status = row.status
@@ -44,6 +61,7 @@ def public(row):
         status = 'expired'
     return dict(action_id=row.action_id, request_id=row.request_id, session_id=row.session_id,
                 status=status, title=payload['title'], lines=payload['lines'], fields=payload.get('fields', []),
+                target=workspace_target(payload.get('arguments', {}).get('change', {})),
                 expires_at=foundation.utc(row.expires_at).isoformat(),
                 notice='仅修改本人的账单整理和预测设置，不转账、不退款、不取消订阅或执行扣费。')
 

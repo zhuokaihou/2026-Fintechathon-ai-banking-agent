@@ -29,9 +29,14 @@ export default function ScheduledTasks({accounts,onGoTransfer,onDispatch,onFunds
   const [items,setItems]=useState<bank.ScheduledTask[]>([]),[description,setDescription]=useState('');
   const [scheduledAt,setScheduledAt]=useState(()=>localDateTimeInput(new Date(Date.now()+2*60_000))),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false);
   const [error,setError]=useState(''),[notice,setNotice]=useState('');
+  const [refreshing,setRefreshing]=useState(false);
   const unfinished=items.filter(task=>!task.completed);
   const completed=items.filter(task=>task.completed);
   const refresh=()=>bank.scheduledTasks().then(setItems).catch(e=>setError(errorMessage(e))).finally(()=>setLoading(false));
+  const refreshFromHeader=async()=>{
+    setRefreshing(true);setError('');
+    try{await refresh();}finally{setRefreshing(false);}
+  };
   useEffect(()=>{void refresh();const timer=window.setInterval(()=>void refresh(),10000);return()=>window.clearInterval(timer);},[]);
   const create=async(event:FormEvent)=>{
     event.preventDefault();if(busy)return;setBusy(true);setError('');setNotice('');
@@ -46,7 +51,7 @@ export default function ScheduledTasks({accounts,onGoTransfer,onDispatch,onFunds
   const start=async(task:bank.ScheduledTask)=>{
     if(busy)return;setBusy(true);setError('');setNotice('');
     try{const started=await bank.startScheduledTask(task.task_id);await refresh();onDispatch(started);
-      setNotice('已打开 NOVA 并开始发送任务描述；后续进度请在对话中查看。');}
+      setNotice('任务已启动，请在 NOVA 查看进度。');}
     catch(e){setError(errorMessage(e));}finally{setBusy(false);}
   };
   const end=async(task:bank.ScheduledTask,finished:boolean)=>{
@@ -56,31 +61,8 @@ export default function ScheduledTasks({accounts,onGoTransfer,onDispatch,onFunds
       await refresh();onFundsChanged?.();}
     catch(e){setError(errorMessage(e));}finally{setBusy(false);}
   };
-  return <div className="scheduled-tasks-page">
-    <div className="page-intro"><p className="eyebrow">SCHEDULED TASKS</p><h1>定时任务</h1>
-      <p>查看定时转账和自定义任务。自定义任务到时间后由你启动，NOVA 才会根据描述办理。</p></div>
-    <section className="card scheduled-tasks-create"><h2>新增自定义定时任务</h2>
-      <form onSubmit={e=>void create(e)}><label>任务描述<textarea value={description} onChange={e=>setDescription(e.target.value)}
-        maxLength={2000} required placeholder="例如：查询本月支出并帮我制定预算" /></label>
-        <label>执行时间（设备本地时区：{localZoneLabel()}）<input type="datetime-local" required value={scheduledAt}
-          min={localDateTimeInput(new Date(Date.now()+60_000))}
-          onChange={e=>setScheduledAt(e.target.value)} /><small>当前本地时间：{localTimeLabel(new Date().toISOString())}</small></label>
-        <fieldset className="scheduled-tasks-lock"><legend>锁定活期资金（可选）</legend>
-          <label>锁定金额（元）<input type="number" min="0.01" step="0.01" value={lockAmount} placeholder="不锁定可留空"
-            onChange={e=>setLockAmount(e.target.value)} /></label>
-          <label>从账户<select value={lockAccountId} onChange={e=>setLockAccount(e.target.value)} disabled={!lockable.length}>
-            {lockable.map(a=><option key={a.account_id} value={a.account_id}>{a.card_number}{typeof a.available_fen==='number'?` · 可用 ${yuan(a.available_fen)}`:''}</option>)}</select></label>
-          <small>保存时立即锁定；可自由支配余额不足则保存失败。锁定的钱在任务结束前不能被其他付款使用，开始后只有本任务在 NOVA 对话中的付款可以使用，任务完成或取消后剩余部分退回活期。</small></fieldset>
-        <button disabled={busy||!description.trim()||!scheduledAt}>保存任务</button></form>
-      <p className="hint">定时转账请在“转账与收款”表单中创建并确认；确认时会锁定转账金额，可自由支配余额不足则设定失败。</p>
-      <button type="button" className="secondary" onClick={onGoTransfer}>前往转账与收款</button></section>
-    <section className="card scheduled-tasks-list"><div className="scheduled-tasks-list-head"><h2>定时任务列表</h2>
-      <button type="button" className="secondary" onClick={()=>void refresh()} disabled={loading}>刷新</button></div>
-      {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
-      {loading?<p>正在读取定时任务…</p>:items.length===0?<p>还没有定时任务。</p>:<>
-      {([['未完成',unfinished],['已完成',completed]] as const).map(([title,tasks])=><div className="scheduled-tasks-group" key={title}>
-        <h3>{title}（{tasks.length}）</h3>
-        {tasks.length===0?<p className="hint">暂无{title}的任务。</p>:<ul>{tasks.map(task=><li key={`${task.task_type}:${task.task_id}`}>
+  const taskRows = (tasks: bank.ScheduledTask[], title: string) =>
+    tasks.length===0?<p className="hint">暂无{title}的任务。</p>:<ul>{tasks.map(task=><li key={`${task.task_type}:${task.task_id}`}>
         <div><strong>{task.task_type==='transfer'?'定时转账':'自定义任务'}</strong><span>{task.task_type==='transfer'&&task.status==='READY'?'准备转账':labels[task.status]??task.status}</span></div>
         <p>{task.description}</p><small>发生时间：{localTimeLabel(task.scheduled_at)}（{localZoneLabel()}）</small>
         {task.lock&&<small className="scheduled-tasks-lock-state">{lockText(task.lock,accounts)}</small>}
@@ -89,7 +71,32 @@ export default function ScheduledTasks({accounts,onGoTransfer,onDispatch,onFunds
           {task.can_finish&&<button type="button" disabled={busy} onClick={()=>void end(task,true)}>完成任务</button>}
           {task.can_cancel&&<button type="button" className="secondary" disabled={busy} onClick={()=>void end(task,false)}>{task.lock?'取消任务并退回资金':'取消任务'}</button>}
         </div>
-      </li>)}</ul>}</div>)}</>}
+      </li>)}</ul>;
+  return <div className="scheduled-tasks-page">
+    <section className="card scheduled-tasks-list"><div className="scheduled-tasks-list-head"><h2>定时任务列表</h2>
+            <div className="scheduled-tasks-actions">
+        <button type="button" className="secondary" onClick={onGoTransfer}>定时转账</button>
+        <button type="button" className="secondary scheduled-tasks-refresh" aria-live="polite" onClick={()=>void refreshFromHeader()} disabled={loading||refreshing}>{refreshing?'正在刷新…':'刷新'}</button>
+      </div></div>
+      {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
+      {loading?<p>正在读取定时任务…</p>:items.length===0?<p>还没有定时任务。</p>:<>
+      <section className="scheduled-tasks-group"><h3>未完成（{unfinished.length}）</h3>{taskRows(unfinished, '未完成')}</section>
+      <details className="scheduled-tasks-group"><summary>已完成（{completed.length}）</summary>{taskRows(completed, '已完成')}</details>
+      </>}
     </section>
+    <details className="card scheduled-tasks-create"><summary>新增自定义任务</summary>
+      <form onSubmit={e=>void create(e)}><label>任务描述<textarea value={description} onChange={e=>setDescription(e.target.value)}
+        maxLength={2000} required placeholder="例如：查询本月支出并帮我制定预算" /></label>
+        <label>执行时间（设备本地时区 {localZoneLabel()}）<input type="datetime-local" required value={scheduledAt}
+          min={localDateTimeInput(new Date(Date.now()+60_000))}
+          onChange={e=>setScheduledAt(e.target.value)} /><small>当前本地时间：{localTimeLabel(new Date().toISOString())}</small></label>
+        <fieldset className="scheduled-tasks-lock"><legend>锁定活期资金（可选）</legend>
+          <label>锁定金额（元）<input type="number" min="0.01" step="0.01" value={lockAmount} placeholder="不锁定可留空"
+            onChange={e=>setLockAmount(e.target.value)} /></label>
+          <label>从账户<select value={lockAccountId} onChange={e=>setLockAccount(e.target.value)} disabled={!lockable.length}>
+            {lockable.map(a=><option key={a.account_id} value={a.account_id}>{a.card_number}{typeof a.available_fen==='number'?` · 可用 ${yuan(a.available_fen)}`:''}</option>)}</select></label>
+          <small>保存后即锁定，可用余额须足够。只有本任务可使用这笔资金；完成或取消时，剩余部分退回活期。</small></fieldset>
+        <button disabled={busy||!description.trim()||!scheduledAt}>保存任务</button></form>
+</details>
   </div>;
 }

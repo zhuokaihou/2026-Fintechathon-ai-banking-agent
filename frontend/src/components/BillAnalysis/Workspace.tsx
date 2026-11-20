@@ -1,4 +1,5 @@
-import { useState, type ReactNode, type KeyboardEvent } from 'react';
+import { useState, type ReactNode } from 'react';
+import WorkspaceTabs from '../WorkspaceTabs';
 import type { NovaPageContext } from '../../services/nova';
 
 export const sections = [
@@ -16,21 +17,8 @@ export const submenus = {
 export function BillTabs({ items, value, onChange, label, prefix }: {
   items: readonly (readonly [string, string])[]; value: string; onChange: (value: string) => void; label: string; prefix: string;
 }) {
-  const keyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    let next: number;
-    if (event.key === 'ArrowRight') next = (index+1)%items.length;
-    else if (event.key === 'ArrowLeft') next = (index+items.length-1)%items.length;
-    else if (event.key === 'Home') next = 0;
-    else if (event.key === 'End') next = items.length-1;
-    else return;
-    event.preventDefault(); onChange(items[next][0]);
-    document.getElementById(`${prefix}-tab-${items[next][0]}`)?.focus();
-  };
-  return <div role="tablist" aria-label={label} className={prefix==='bill'?'bill-tabs':'bill-subtabs'}>
-    {items.map(([key,title], index) => <button type="button" role="tab" key={key} id={`${prefix}-tab-${key}`}
-      aria-selected={value===key} aria-controls={`${prefix}-panel-${key}`} tabIndex={value===key?0:-1}
-      onKeyDown={event=>keyDown(event,index)} onClick={()=>onChange(key)}>{title}</button>)}
-  </div>;
+  return <WorkspaceTabs items={items} value={value} onChange={onChange}
+    label={label} id={prefix} className={prefix === 'bill' ? 'bill-tabs' : 'bill-subtabs'} />;
 }
 
 /** Mount on first use, then keep drafts and chart instances across navigation. */
@@ -47,10 +35,10 @@ export function BillDisclosure({ id, title, description, open, onToggle, onFocus
 }) {
   const [visited,setVisited] = useState(open);
   if(open&&!visited)setVisited(true);
-  return <details id={`bill-feature-${id}`} className="bill-feature" data-bill-feature={id} open={open}
+  return <details tabIndex={-1} id={`bill-feature-${id}`} className="bill-feature" data-bill-feature={id} open={open}
     onToggle={event=>{if(event.currentTarget.open!==open)onToggle(event.currentTarget.open);}}
     onFocusCapture={onFocus}>
-    <summary><span><strong>{title}</strong><small>{description}</small></span><span className="bill-expand" aria-hidden="true">⌄</span></summary>
+    <summary><span><strong>{title}</strong>{description && open && <small>{description}</small>}</span><span className="bill-expand" aria-hidden="true">⌄</span></summary>
     <div className="bill-feature-content">{(open||visited)&&children}</div>
   </details>;
 }

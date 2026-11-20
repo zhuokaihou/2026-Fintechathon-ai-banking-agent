@@ -1,3 +1,4 @@
+import ExplanationPopover from '../ExplanationPopover';
 import { useEffect, useState } from 'react';
 import type {Account} from '../../services/bank';
 import {Classification} from './Decisions';
@@ -6,7 +7,6 @@ import * as bills from '../../services/bills';
 import { accountLabel, counterpartyLabel } from '../../utils/customerLabels';
 const money = (fen: number) => (fen / 100).toLocaleString('zh-CN', { style: 'currency', currency: 'CNY' });
 const errorText = (error: unknown) => (error as { response?: { data?: { detail?: { message?: string } } } })?.response?.data?.detail?.message || '操作失败，请刷新后重试。';
-
 export default function Foundations({ revision, onChanged, onSelect }: { revision: number; onChanged: () => void; onSelect: (id: string | null) => void }) {
   const [data, setData] = useState<bills.FoundationCatalog | null>(null);
   const [error, setError] = useState('');
@@ -33,7 +33,6 @@ export default function Foundations({ revision, onChanged, onSelect }: { revisio
   };
   const options = data?.merchants.map(m => <option key={m.merchant_id} value={m.merchant_id}>{m.name}{m.bank_verified ? '（银行已核实）' : ''}</option>);
   return <section className="bill-merchant-management" aria-label="商户管理操作">
-    <p className="hint">关联和标签不改变流水金额。周期预测的启用设置不会停止真实扣费。</p>
     {error && <p className="error" role="alert">{error}</p>}
     <button type="button" className="secondary" disabled={busy} onClick={() => void act(bills.refreshFoundations)}>{busy ? '正在更新…' : '刷新历史关联与周期识别'}</button>
     {data && <><p className="hint">已建立 {data.metadata_total} / {data.transactions_total} 笔流水的辅助记录 · {data.merchants.length} 个商户 · {data.tags.length} 个标签</p>
@@ -56,17 +55,17 @@ export function RecurringManagement({accounts,revision,onChanged,onManage,onSele
   const [error,setError]=useState(''),[busy,setBusy]=useState(false),[reload,setReload]=useState(0),[selected,setSelected]=useState('');
   useEffect(()=>{let live=true;bills.recurring().then(data=>{if(live){setCycles(data.items);setNotices(data.notices);setError('');}}).catch(e=>{if(live)setError(errorText(e));});return()=>{live=false;};},[revision,reload]);
   const act=async(operation:()=>Promise<unknown>)=>{setBusy(true);setError('');try{await operation();setReload(n=>n+1);onChanged();}catch(e){setError(errorText(e));}finally{setBusy(false);}};
-  return <section aria-label="周期收支管理"><p className="hint">手动计划与历史识别记录分别标注；纳入预测的设置不会执行收支。</p>
+  return <section aria-label="周期收支管理">
     <button type="button" className="secondary" disabled={busy} onClick={()=>void act(bills.refreshFoundations)}>刷新周期识别</button>
     {error&&<p className="error" role="alert">{error} <button onClick={()=>setReload(n=>n+1)}>重新加载</button></p>}
     <h3>已保存的周期收支</h3>
     <RecurringEditor accounts={accounts} items={cycles} onSelect={onSelect} onChanged={()=>{setReload(n=>n+1);onChanged();}}/>
     {!cycles.length && <p className="bill-empty">尚无周期记录。点击刷新识别，至少3次连续周期的稳定流水可形成候选。</p>}
     <div className="bill-cycle-list">{cycles.map(item => <article key={item.stream_id} className={selected===item.stream_id?"is-selected":""}><button type="button" className="secondary" aria-pressed={selected===item.stream_id} onClick={()=>{setSelected(item.stream_id);onSelect(item.stream_id);}}>选择供 NOVA 查询</button><div><strong>{item.merchant} · {item.kind === 'income' ? '周期收入' : '周期支出'}</strong><p>{money(item.amount_fen)} / {frequencies[item.frequency]||item.frequency} · {item.frequency==='WEEKLY'&&item.anchor_at?new Intl.DateTimeFormat('zh-CN',{weekday:'long',timeZone:'Asia/Shanghai'}).format(new Date(item.anchor_at)):item.month_end ? '固定月末' : `约定日期${item.anchor_day}日`} · {item.source==='manual'?'本人设置':`${item.sample_count} 笔依据`}</p><small>{accountLabel(item.account_id, accounts)} · {item.status === 'ACTIVE' ? '有效' : item.status === 'CANCELLED' ? '已取消' : '已失效'} · {item.source === 'subscription' ? '银行订阅计划' : item.source==='manual'?'本人手动计划':'历史模式估计'}</small></div>
-      {item.source === 'subscription' ? <button className="secondary" disabled={!onManage || !item.subscription_id} onClick={() => item.subscription_id && onManage?.(item.subscription_id)}>管理订阅</button> : <label><input type="checkbox" aria-label={`${item.merchant} 纳入预测`} disabled={busy || item.status !== 'ACTIVE'} checked={item.enabled && item.status === 'ACTIVE'} onChange={e => void act(() => bills.setRecurring(item, e.target.checked))} />纳入预测</label>}
+      {item.source === 'subscription' ? <button className="secondary" disabled={!onManage || !item.subscription_id} onClick={() => item.subscription_id && onManage?.(item.subscription_id)}>管理订阅</button> : <label className="bill-check-option"><input type="checkbox" aria-label={`${item.merchant} 纳入预测`} disabled={busy || item.status !== 'ACTIVE'} checked={item.enabled && item.status === 'ACTIVE'} onChange={e => void act(() => bills.setRecurring(item, e.target.checked))} />纳入预测</label>}
       <details><summary>查看周期依据</summary><p>依据最近 {item.evidence_tx_ids.length} 笔历史流水识别。</p></details>
     </article>)}</div>
-    <details className="bill-notices"><summary>周期识别说明</summary>{notices.map(n=><p key={n}>{n}</p>)}</details>
+    {notices.length > 0 && <ExplanationPopover label="周期识别说明" wide><ul>{notices.map(n=><li key={n}>{n}</li>)}</ul></ExplanationPopover>}
   </section>;
 }
 

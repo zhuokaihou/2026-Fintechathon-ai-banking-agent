@@ -45,7 +45,7 @@ def positions(facts):
 
 @audited("wealth")
 async def dispatch(db,user_id,bank,request,handlers=None,portfolio_source=None):
-    if request.action == 'recommend_products':
+    if request.action in {'recommend_products', 'show_product_detail'} and hasattr(bank, 'call'):
         from .wealth_portfolio_joint import BrowsingBankReads
         bank = BrowsingBankReads(bank)
     # External bank scope is always checked before replay or object lookup.

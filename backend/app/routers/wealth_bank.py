@@ -182,16 +182,18 @@ async def fund_search(request: FundSearch, db: AsyncSession=Depends(get_db)) -> 
 @router.post('/funds/detail')
 async def fund_detail(request: FundDetail, background: BackgroundTasks, db: AsyncSession=Depends(get_db)) -> dict:
     from ..services.bank import wealth_fund_data as funds
+    from ..services.bank.wealth_market import enabled
     from sqlalchemy.ext.asyncio import async_sessionmaker
     try:
         identity = await db.get(funds.Directory, request.code)
         if identity is None: raise ValueError('FUND_NOT_IN_DIRECTORY')
-        if request.fetch_missing and os.getenv('WEALTH_FUND_ON_DEMAND_ENABLED') == 'true':
+        on_demand = not enabled() and os.getenv('WEALTH_FUND_ON_DEMAND_ENABLED') == 'true'
+        if request.fetch_missing and on_demand:
             for kind in ['history', 'status', 'fees']:
                 if await funds.claim(db, request.code, kind):
                     background.add_task(funds.refresh, async_sessionmaker(db.bind, expire_on_commit=False), request.code, kind)
         result = await funds.detail(db, request.code)
-        result['on_demand_enabled'] = os.getenv('WEALTH_FUND_ON_DEMAND_ENABLED') == 'true'
+        result['on_demand_enabled'] = on_demand
         return result
     except ValueError as error:
         raise HTTPException(404, detail={'code': str(error), 'message': '基金不在当前项目产品目录中，请从当前产品列表重新选择'}) from error

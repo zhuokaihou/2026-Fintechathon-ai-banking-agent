@@ -8,22 +8,39 @@
 .wealth-page > h1 { margin: 0; font-size: 22px; line-height: 1.35; }
 .wealth-page > p { margin: 0; max-width: 900px; color: #667085; font-size: 13px; line-height: 1.75; }
 .wealth-page > .consumer-note { padding: 12px 14px; border-left: 3px solid #287544; border-radius: 8px; background: #f3f8f4; color: #475467; }
-.wealth-page > details { padding: 18px 20px; border: 1px solid #e7e9f0; border-radius: 16px; background: #fff; box-shadow: 0 5px 22px #20284006; }
-.wealth-page > details > summary { color: #171b30; font-size: 17px; font-weight: 650; cursor: pointer; }
-.wealth-page > details p { color: #667085; font-size: 13px; line-height: 1.7; }
-.wealth-page > details > details { margin-top: 16px; padding: 16px; border: 1px solid #edf0f4; border-radius: 12px; background: #fafbfc; }
-.wealth-page > details label { margin: 12px 0; color: #536176; font-size: 13px; }
-.wealth-page > details select { min-height: 40px; border: 1px solid #ccd5e1; border-radius: 8px; }
+.wealth-risk-entry {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.wealth-risk-entry span { color: #536176; font-size: 13px; }
+.asset-summary-actions .wealth-risk-entry {flex-direction:column;align-items:flex-end;gap:6px;text-align:end}
+.wealth-recovery-tools {display:flex;justify-content:flex-end}
+.wealth-risk-dialog { width: min(680px, 100%); padding: 22px 24px; }
+.wealth-risk-dialog-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.wealth-risk-dialog-heading h2 { margin: 0 0 6px; }
+.wealth-risk-dialog-heading p { margin: 0; color: #536176; font-size: 13px; }
+.wealth-risk-form > p { margin: 0; }
+.wealth-risk-questions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }
+.wealth-risk-questions select { min-height: 40px; }
+.wealth-risk-inline .wealth-risk-questions { grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); }
+.wealth-risk-inline summary { cursor: pointer; }
+.wealth-risk-consent { display: flex; align-items: flex-start; gap: 8px; line-height: 1.5; }
+.wealth-risk-consent input[type="checkbox"] { flex: none; width: 16px; height: 16px; margin: 2px 0 0; accent-color: #7135bb; }
+.wealth-risk-result p { margin: 0 0 10px; color: #536176; font-size: 13px; }
 .wealth-page .structured-actions { display: grid; gap: 16px; min-width: 0; }
 .wealth-page .structured-actions > h2 { margin: 0; font-size: 20px; line-height: 1.4; }
 .wealth-page .structured-actions > h2 + p { margin: -8px 0 0; color: #536176; font-size: 13px; line-height: 1.7; }
 .wealth-page .structured-actions > .consumer-note { margin: -4px 0 0; color: #667085; font-size: 12px; line-height: 1.7; }
-.wealth-page .structured-actions fieldset { min-width: 0; margin: 0; padding: 22px 24px; border: 1px solid #e7e9f0; border-radius: 16px; background: #fff; box-shadow: 0 5px 22px #20284006; }
-.wealth-page .structured-actions fieldset > legend { padding: 0 8px; color: #171b30; font-size: 18px; font-weight: 650; }
+.wealth-page .structured-actions fieldset:not(.inline-radio-group) { min-width: 0; margin: 0; padding: 22px 24px; border: 1px solid #e7e9f0; border-radius: 16px; background: #fff; box-shadow: 0 5px 22px #20284006; }
+.wealth-page .structured-actions fieldset:not(.inline-radio-group) > legend { padding: 0 8px; color: #171b30; font-size: 18px; font-weight: 650; }
 .wealth-page .structured-actions fieldset > p { color: #667085; font-size: 13px; line-height: 1.7; }
-.wealth-page .structured-actions fieldset > label { color: #536176; font-size: 13px; }
-.wealth-page .structured-actions fieldset > label select,
-.wealth-page .structured-actions fieldset > label input:not([type=checkbox]) { min-height: 40px; border: 1px solid #ccd5e1; border-radius: 8px; }
+.wealth-page .structured-actions :is(fieldset, .wealth-match-fields) > label { color: #536176; font-size: 13px; }
+.wealth-page .structured-actions :is(fieldset, .wealth-match-fields) > label :is(select, input:not([type=checkbox])) { min-height: 40px; border: 1px solid #ccd5e1; border-radius: 8px; }
+.wealth-match-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 12px 16px; margin: 10px 0; }
+.structured-actions .wealth-match-fields > label { min-width: 0; margin: 0; }
+.wealth-match-fields :is(select, input) { width: 100%; min-width: 0; }
 .wealth-page .structured-actions button { min-height: 36px; margin: 4px 8px 4px 0; padding: 8px 13px; border-radius: 999px; font-size: 12px; }
 .wealth-page .wealth-step-card { margin: 12px 0; padding: 18px; border: 1px solid #edf0f4; border-radius: 12px; background: #fafbfc; }
 .wealth-page .wealth-step-card > header strong { font-size: 16px; }
@@ -55,16 +72,16 @@
 .asset-summary-page .asset-summary-metrics { gap: 18px; margin: 20px 0; }
 .asset-summary-page .asset-summary-metrics > div { padding: 12px 0; border-top: 1px solid #edf0f4; }
 @media (max-width: 700px) {
-  .wealth-page .structured-actions fieldset { padding: 18px; }
+  .wealth-page .structured-actions fieldset:not(.inline-radio-group) { padding: 18px; }
   .asset-summary-page { padding: 18px; }
   .asset-summary-page .asset-summary-metrics { gap: 10px; }
 }
 
 /* Wealth uses the same purple as the active 理财 destination: #7135bb. */
 .wealth-page > .consumer-note { border-left-color: #7135bb; background: #f7f1fb; }
-.wealth-page button:not(.secondary) { background: #7135bb; border-color: #7135bb; color: #fff; }
-.wealth-page button:not(.secondary):hover { background: #5f289f; border-color: #5f289f; }
-.wealth-page button:not(.secondary):focus-visible,
+.wealth-page button:not(.secondary, .explanation-trigger, .explanation-close, [role="tab"]) { background: #7135bb; border-color: #7135bb; color: #fff; }
+.wealth-page button:not(.secondary, .explanation-trigger, .explanation-close, [role="tab"]):hover { background: #5f289f; border-color: #5f289f; }
+.wealth-page button:not([role="tab"]):focus-visible,
 .wealth-page input:focus-visible, .wealth-page select:focus-visible,
 .wealth-page summary:focus-visible { outline: 2px solid #7135bb; outline-offset: 2px; }
 .wealth-page button.secondary { border-color: #d8c6e8; background: #fbf8fd; color: #643198; }
@@ -83,8 +100,4 @@
 .wealth-page .returns-summary > div { background: #f7f1fb; border-color: #e2d5ed; }
 .wealth-page .wealth-data-table th { background: #f7f1fb; color: #643198; }
 .wealth-page .asset-summary-page .asset-summary-metrics > div { border-top-color: #e2d5ed; }
-.wealth-page > details:first-of-type { border-color: #d8c6e8; border-left: 4px solid #7135bb; background: #f7f1fb; }
-.wealth-page > details:first-of-type > summary { color: #643198; font-size: 18px; font-weight: 700; }
-
-.wealth-intro .eyebrow { color: #7135bb; }
 

@@ -45,14 +45,13 @@ async def project_cashflow(db, user_id, request: CashflowScenario, *, now=None):
     opening = sum(a.balance_fen for a in accounts)
     held = sum([await held_cash(db, a.account_id) for a in accounts])
     available = opening - held
-    notices = ['预测从当前可用储蓄现金开始，已扣除理财占款；信用额度和测试上下文账户不纳入。',
-               '计划收支按当前记录推演，不代表一定执行；估计收入和消费不是银行事实。',
-               '减少消费、排除订阅都是本次计算假设，不会取消订阅、修改预算或执行资金操作。',
-               '低／高余额线只表示最近完整月份支出高低情景，不是统计置信区间。',
+    notices = ['预测从当前可用储蓄现金开始，已扣除理财占款。信用额度不计入预测。',
+               '预测结合已记录计划和历史收支；情景调整只用于本次预测。',
+               '高低余额线按近期完整月份的支出水平估算。',
                '消费基线使用最近3个完整日历月的已记录流水，无流水日期按0折算；未接入的外部账单不包含。',
                '不预测投资收益、未知付款、退款或未来新增业务；预测覆盖从当前时刻起的完整天数，首尾日期按实际时长折算消费。']
     if not ids:
-        notices.append('没有可纳入的有效储蓄现金账户；以下仅为空范围计算。')
+        notices.append('当前没有可纳入预测的储蓄账户。')
     events = []
     for item in request.one_off_events:
         if item.at.tzinfo is None or not now<=item.at<end or item.amount_fen==0 or not item.label.strip():
@@ -189,7 +188,7 @@ async def project_cashflow(db, user_id, request: CashflowScenario, *, now=None):
                                    evidence_tx_ids=[t.tx_id for t in sample[-3:]], excluded_in_scenario=False))
                 salary_count += 1
     if not salary_count:
-        notices.append('未找到符合3个月稳定记录条件的未来工资收入，未补造收入。')
+        notices.append('本次预测没有预计工资收入。')
     months = [shifted(month_start, months=-k) for k in (3, 2, 1)]
     monthly = defaultdict(lambda: defaultdict(int))
     samples = defaultdict(list)
@@ -224,7 +223,7 @@ async def project_cashflow(db, user_id, request: CashflowScenario, *, now=None):
     high_rates={cat:rate*factor for cat,rate in high_rates.items()}
     for baseline in baselines:baseline['daily_fen']=rounded(rates[baseline['category']])
     if not rates:
-        notices.append('消费历史不足，基准余额仅包含已识别计划与收入估计；不代表未来消费为零。')
+        notices.append('消费历史不足，基准预测仅计入已识别计划与收入估计。')
     events.sort(key=lambda e: (e['at'], e['source'], e['reference_id'] or ''))
     timeline = []
     planned_balance = baseline_balance = scenario_balance = low_balance = high_balance = available

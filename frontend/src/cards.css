@@ -81,3 +81,7 @@
 @container card-management (min-width:900px) {
  .card-management .card-list > li > .subscription-action {flex-basis:calc(46% - 24px)}
 }
+
+
+.card-management .card-management-head {justify-content:flex-end;margin-bottom:8px}
+.card-management .workbench-inline-panel:focus-visible {outline:2px solid #2459cd;outline-offset:3px}

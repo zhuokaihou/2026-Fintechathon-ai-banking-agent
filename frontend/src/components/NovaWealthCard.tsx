@@ -4,37 +4,14 @@ import {WealthStepContext} from './Wealth/AgentStepCard';
 import {useEffect,useRef,useState,useCallback} from 'react';
 import type {NovaWealthCard as Card} from '../services/nova';
 import {updateNovaWealthCard,saveNovaWealthView} from '../services/nova';
-import * as w from '../services/wealth';
 import Wealth from './Wealth';
-import PlanExecution from './Wealth/PlanExecution';
+import RecoveredPlan from './Wealth/RecoveredPlan';
 import {wealthRequestFailure} from '../utils/wealthFeedback';
 import './Wealth/novaWealth.css';
 import {stepOrder,activeStep,stepLabels,effectiveStepKind,reconcileCompletedSteps} from './Wealth/stepFlow';
 import {restoreWealthInputs} from './Wealth/restoreInputs';
 
 const titles:Record<Card['command']['kind'],string>={assets:'理财资产',positions:'我的持仓',returns:'理财收益',detail:'产品详情',compare:'产品比较',assessment:'本人风险评估',recommend:'目标产品推荐',planning:'理财规划',purchase:'申购',redeem:'赎回',resume:'恢复理财任务',abandon:'放弃草稿',clarify:'补充理财需求'};
-
-/** Resumes bank references, never replays a chat message as a trade. */
-function RecoveredPlan({id,onPrepared,onActivity}:{id:string;onPrepared:(id:string)=>Promise<void>;onActivity:()=>void}){
- const finishTask=useTaskCompletion();
- const [plan,setPlan]=useState<w.Plan|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
- useEffect(()=>{let live=true;void w.get<w.Plan>(`/plans/${id}/progress`).then(p=>{if(live)setPlan(p);}).catch(e=>{if(live)setError(wealthRequestFailure(e));});return()=>{live=false;};},[id]);
- const continued=useRef(false);
- const continuePurchase=async()=>{
-  if(!plan||busy||continued.current)return;continued.current=true;setBusy(true);setError('');
-  try{
-   const result=await w.post<{plan:w.PortfolioPlan;prepared:w.PreparedPortfolio}>(`/plans/${plan.plan_id}/continue-purchase`,{version:plan.version});
-   if(result.prepared.execution_plan&&result.prepared.execution_plan_id){await onPrepared(result.prepared.execution_plan_id);setPlan(result.prepared.execution_plan);}
-   else setError('实际到账已核实，当前不需要继续申购。');
-  }catch(e){setError(`${wealthRequestFailure(e)} 已到账资金保留为现金。`);continued.current=false;}
-  finally{setBusy(false);onActivity();}
- };
- const needsPurchase=plan?.stage==='SELL'&&!!(plan as w.Plan&{portfolio_plan?:w.PortfolioPlan}).portfolio_plan?.planning;
- return <section><p>已恢复原银行方案；以原操作号核对结果，不重新下单。</p>{error&&<p role="alert">{error}</p>}
-  {plan&&<PlanExecution key={`${plan.plan_id}:${plan.version}`} plan={plan} onActivity={onActivity} onCompleted={()=>{if(needsPurchase)void continuePurchase();else finishTask?.();}}/>}
-  {needsPurchase&&plan?.items.length&&plan.items.every(i=>i.status==='SETTLED')?<button disabled={busy} onClick={()=>void continuePurchase()}>{busy?'正在核实实际到账…':'核实到账后继续申购（独立确认及第二次MFA）'}</button>:null}
- </section>;
-}
 
 export default function NovaWealthCard({card,userId,disabled,onUpdated,onActivity,focusedStage,onFocus}:{focusedStage?:string;onFocus:(stage:string,label:string)=>void;card:Card;userId:string;disabled:boolean;onUpdated:(cards:Card[])=>void;onActivity:()=>void}){
  const {confirm}=useNovaPresentation();
@@ -111,8 +88,9 @@ export default function NovaWealthCard({card,userId,disabled,onUpdated,onActivit
   <details className="nova-wealth-more"><summary>更多操作</summary>{!card.closed&&<button className="secondary" disabled={disabled} onClick={()=>void updateNovaWealthCard(current.current,{paused:!card.paused}).then(onUpdated).catch(e=>setError(wealthRequestFailure(e)))}>{card.paused?'恢复并重新核对':'暂停后续步骤'}</button>}</details>
   {error&&<p role="alert">{error}</p>}{card.closed?<p>草稿已放弃；已有成交记录保持。</p>:card.paused?<p>后续步骤已暂停。已成交和已到账资金保留；恢复后重新核对，不复用旧确认或验证码。</p>:<div hidden={disabled||!expanded}>
    {card.parent_task_id&&<p>这是原任务的可选查看步骤，原选择和输入已保留。<button className="secondary" onClick={()=>document.getElementById(`nova-wealth-${card.parent_task_id}`)?.scrollIntoView({behavior:'smooth',block:'start'})}>返回原任务</button></p>}
-   <fieldset disabled={!!card.pending_backtrack}>{card.command.kind==='clarify'?<p>{card.command.question}</p>:recovered?<RecoveredPlan id={recovered} onPrepared={persist} onActivity={activity}/>:<Wealth accounts={[]} revision={revision} onActivity={activity} userId={userId} agentCommand={command} agentContext={card.context_id} agentTaskId={card.task_id} agentRequestId={card.request_id} agentSelection={card.view_context?.selected_products} agentWorkflow={workflowOverride??undefined} agentReassess={card.reassess_open} agentRiskAnswers={card.view_context?.risk_answers} onView={saveDraft} onPrepared={persist}/>}</fieldset>
+   <fieldset disabled={!!card.pending_backtrack}>{card.command.kind==='clarify'?<p>{card.command.question}</p>:recovered?<RecoveredPlan id={recovered} onPrepared={persist} onActivity={activity} onCompleted={finishTask ?? undefined}/>:<Wealth accounts={[]} revision={revision} onActivity={activity} userId={userId} agentCommand={command} agentContext={card.context_id} agentTaskId={card.task_id} agentRequestId={card.request_id} agentSelection={card.view_context?.selected_products} agentWorkflow={workflowOverride??undefined} agentReassess={card.reassess_open} agentRiskAnswers={card.view_context?.risk_answers} onView={saveDraft} onPrepared={persist}/>}</fieldset>
   </div>}
-  {card.pending_backtrack&&<Modal className="nova-confirm-overlay" scope="wealth wealth-page"><section role="dialog" aria-modal="true" aria-label="确认回退步骤" className="wealth-step-card" data-wealth-backtrack-confirm><h4>回到“{card.pending_backtrack.label}”？</h4><p>将重新处理：{card.pending_backtrack.invalidated.map(s=>stepLabels[s]??s).join(' → ')}。</p><p>受影响的后续输入、建议和旧交易确认将重置，需要重新填写和核对。其他无依赖的选择保留；已成交或已到账阶段不能回退。</p><button disabled={disabled} onClick={()=>decideBacktrack(false)}>取消，保留当前步骤</button><button disabled={disabled} onClick={()=>decideBacktrack(true)}>确认回退并重置</button></section></Modal>}
+  {card.pending_backtrack&&<Modal className="nova-confirm-overlay" scope="wealth wealth-page"
+    onDismiss={()=>decideBacktrack(false)} dismissDisabled={disabled}><section role="dialog" aria-modal="true" aria-label="确认回退步骤" className="wealth-step-card" data-wealth-backtrack-confirm><h4>回到“{card.pending_backtrack.label}”？</h4><p>将重新处理：{card.pending_backtrack.invalidated.map(s=>stepLabels[s]??s).join(' → ')}。</p><p>受影响的后续输入、建议和旧交易确认将重置，需要重新填写和核对。其他无依赖的选择保留；已成交或已到账阶段不能回退。</p><button disabled={disabled} onClick={()=>decideBacktrack(false)}>取消，保留当前步骤</button><button disabled={disabled} onClick={()=>decideBacktrack(true)}>确认回退并重置</button></section></Modal>}
  </section></WealthStepContext.Provider>;
 }

@@ -32,7 +32,8 @@ apiClient.interceptors.request.use(
 /** 响应拦截器：统一错误处理 */
 apiClient.interceptors.response.use(
   (response: AxiosResponse) => {
-    if(changesAssetFacts(response.config.method??'get',response.config.url??''))invalidateAssetSummary();
+    const url=response.config.url??'';
+    if(changesAssetFacts(response.config.method??'get',url))invalidateAssetSummary(url.split('?')[0]==='/wealth/contexts/select');
     return response;
   },
   (error: unknown) => {

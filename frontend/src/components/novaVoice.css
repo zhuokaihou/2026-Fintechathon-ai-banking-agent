@@ -1,4 +1,17 @@
-.agent-compose .nova-voice-accessory{position:relative;display:flex;align-items:center;flex:0 0 auto}
-.agent-compose .nova-voice-accessory .nova-voice-button{display:flex;align-items:center;justify-content:center;width:auto;min-width:38px;height:38px;padding:8px;border-radius:12px;background:#eef2ff;color:#3559d8;font-size:12px;box-shadow:none}
+.agent-compose .nova-voice-accessory{display:flex;align-items:center;flex:0 0 auto}
+.agent-compose .nova-voice-accessory .nova-voice-button{display:flex;align-items:center;justify-content:center;width:auto;min-width:38px;height:38px;padding:8px;border-radius:var(--action-radius);background:#eef2ff;color:#3559d8;font-size:12px;box-shadow:none}
+.agent-compose .nova-voice-accessory .nova-voice-button:not(:disabled):hover{background:#e1e9ff;color:#2648ba}
 .agent-compose .nova-voice-accessory .nova-voice-button.is-recording{background:#fff0ef;color:#b52e31;outline:2px solid #f2b9b7}
-.nova-voice-notice{position:absolute;bottom:calc(100% + 12px);left:0;width:min(340px,65vw);padding:9px 12px;background:#f5f7ff;color:#344265;border:1px solid #dce3f4;border-radius:10px;font-size:12px;line-height:1.5;z-index:5;pointer-events:none}
+.agent-compose .nova-voice-accessory .nova-voice-button.is-recording:not(:disabled):hover{background:#ffe1df;color:#9b2428}
+.nova-voice-notice {
+  grid-column:1 / -1;
+  grid-row:2;
+  min-width:0;
+  padding:6px 10px;
+  background:#f5f7ff;
+  color:#344265;
+  border-radius:8px;
+  font-size:12px;
+  line-height:1.5;
+  overflow-wrap:anywhere;
+}

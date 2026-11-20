@@ -4,8 +4,11 @@
 .picker-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 12px; }
 .picker-card { padding: 16px; border: 1px solid #e0e5ef; border-radius: 12px; min-width: 0; overflow-wrap: anywhere; }
 .picker-card.selected { border-color: #5572ef; background: #f8faff; }
-.picker-check, .picker-compare-options label { display: flex; gap: 8px; align-items: start; cursor: pointer; }
-.picker-check input, .picker-compare-options input { width: auto; margin: 3px 0 0; }
+.picker-card-heading { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.picker-card .picker-card-heading > button.secondary { flex: none; min-height: 28px; margin: 0; padding: 4px 9px; white-space: nowrap; font-size: 12px; }
+.product-picker .picker-check, .picker-compare-options label { display: flex; gap: 8px; align-items: start; cursor: pointer; }
+.product-picker .picker-check { margin: 0; }
+.picker-check input, .picker-compare-options input { flex: none; width: auto; margin: 3px 0 0; }
 .picker-check strong { font-size: 14px; }
 .picker-share { margin-top: 12px; display: grid; gap: 4px; }
 .picker-share > span { color: #3157e8; font-size: 13px; }
@@ -15,8 +18,6 @@
 .picker-fees, .picker-class-note { font-size: 12px; line-height: 1.65; }
 .picker-class-note { color: #667085; }
 .picker-class-note summary { cursor: pointer; }
-.picker-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.picker-actions button { font-size: 12px; padding: 8px 10px; }
 .picker-selection { border: 1px solid #d7dff7; padding: 18px; border-radius: 12px; margin-top: 24px; background: #f8faff; }
 .picker-selection ul { padding: 0; list-style: none; }
 .picker-selection li { display: flex; justify-content: space-between; gap: 12px; align-items: center; padding: 10px 0; border-top: 1px solid #e0e5ef; }

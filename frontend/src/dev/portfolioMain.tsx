@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import DesktopGate from '../components/DesktopGate';
 import PortfolioAllocation from '../components/Wealth/PortfolioAllocation';
 import { portfolioAdapter, portfolioExplanation, type PortfolioAdapter } from '../services/wealthPortfolio';
 import type { CandidateReference, CandidateSession, PortfolioCandidate, PortfolioCandidateGroup, PortfolioFilter, PortfolioPlan, PortfolioSelection, PortfolioShare, PortfolioSnapshot } from '../types/wealthPortfolio';
@@ -148,4 +149,4 @@ function Dev() {
     </section>
   </main>;
 }
-createRoot(document.getElementById('root')!).render(<React.StrictMode><Dev /></React.StrictMode>);
+createRoot(document.getElementById('root')!).render(<React.StrictMode><DesktopGate><Dev /></DesktopGate></React.StrictMode>);

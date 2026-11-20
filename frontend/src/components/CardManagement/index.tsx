@@ -1,3 +1,4 @@
+import {focusWorkspaceTarget} from '../../utils/workspaceFocus';
 import { useEffect, useRef, useState } from 'react';
 import * as bank from '../../services/bank';
 import { beijingTime } from '../../utils/time';
@@ -30,6 +31,8 @@ export default function CardManagement({ accounts, revision, onActivity, selecte
   pendingOperationId?: string; onPendingHandled?: () => void;
 }) {
   const [cards, setCards] = useState<bank.BankCard[]>([]);
+  const [cardsReady, setCardsReady] = useState(false);
+  const [handoffTarget, setHandoffTarget] = useState(0);
   const [showClosed, setShowClosed] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [accountId, setAccountId] = useState('');
@@ -59,12 +62,17 @@ export default function CardManagement({ accounts, revision, onActivity, selecte
     return err instanceof Error ? err.message : '请求失败，请稍后重试';
   };
   const reload = async () => {
-    try { const items = await bank.listCards(); setCards(items); if (selectedCardId && !items.some(card => card.card_id === selectedCardId)) onSelectCard(undefined); return items; } catch (err) { setError(errorText(err)); return null; }
+    try { const items = await bank.listCards(); setCards(items); setCardsReady(true); if (selectedCardId && !items.some(card => card.card_id === selectedCardId)) onSelectCard(undefined); return items; } catch (err) { setError(errorText(err)); return null; }
   };
   const loadHistory = async (card: bank.BankCard) => {
     try { setHistory(await bank.listCardTransactions(card.card_id)); } catch (err) { setError(errorText(err)); }
   };
   useEffect(() => { reload(); }, [revision]);
+
+  useEffect(() => {
+    if (!handoffTarget || !panel.current) return;
+    focusWorkspaceTarget(panel.current);
+  }, [handoffTarget]);
 
   // NOVA 只生成预览；在此处由本人核对、确认并完成验证。
   useEffect(() => {
@@ -74,11 +82,16 @@ export default function CardManagement({ accounts, revision, onActivity, selecte
       try {
         const [latest, items] = await Promise.all([bank.getCardOperation(pendingOperationId), reload()]);
         if (cancelled) return;
-        setDraft({ action: latest.action, card: items?.find(card => card.card_id === latest.card_id) });
+        const card = items?.find(item => item.card_id === latest.card_id);
+        if (card) {
+          if (closed(card)) setShowClosed(true);
+          onSelectCard(card.card_id);
+        }
+        setDraft({ action: latest.action, card });
         setPurchaseCard(null); setCode(''); setFactor({ method: 'totp' }); setError('');
         if (latest.allowed_actions.length === 0) { setOperation(null); setDraft(null); setStatus(latest.message); }
-        else { setOperation(latest); setStatus('NOVA 已生成以下变更，尚未执行；请核对后由你本人确认。'); }
-        setTimeout(() => panel.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 0);
+        else { setOperation(latest); setStatus(''); }
+        setHandoffTarget(target => target + 1);
       } catch (err) { if (!cancelled) setError(errorText(err)); }
       finally { if (!cancelled) onPendingHandled?.(); }
     })();
@@ -91,6 +104,7 @@ export default function CardManagement({ accounts, revision, onActivity, selecte
     setSingleLimit(card ? (card.single_txn_limit_fen / 100).toFixed(2) : '');
     setDailyLimit(card ? (card.daily_txn_limit_fen / 100).toFixed(2) : '');
     setCreditLimit(card?.credit_limit_fen != null ? (card.credit_limit_fen / 100).toFixed(2) : '');
+    setHandoffTarget(target=>target+1);
     if (card) setChannels({ online_enabled: card.online_enabled, atm_enabled: card.atm_enabled, overseas_enabled: card.overseas_enabled, contactless_enabled: card.contactless_enabled });
   };
   const close = () => { setDraft(null); setOperation(null); setCode(''); };
@@ -98,12 +112,20 @@ export default function CardManagement({ accounts, revision, onActivity, selecte
   useManualPrefill(['card'], ({ draft: values, task }) => {
     const text = (value: unknown) => typeof value === 'string' ? value : '';
     const pendingOperation = task.operation as bank.CardOperation | null | undefined;
-    const card = cards.find(item => item.card_id === (text(values.cardId) || task.card_id));
+    const card = cards.find(item => item.card_id === (pendingOperation?.card_id || text(values.cardId) || task.card_id));
     const action = initialCardAction(card, task.action as bank.CardAction);
-    if (card) onSelectCard(card.card_id);
+    const targetId = pendingOperation?.card_id || text(values.cardId) || task.card_id;
+    if (targetId && !card) {
+      setError('找不到这张卡。请刷新卡片后重试。');
+      return;
+    }
+    if (card) {
+      if (closed(card)) setShowClosed(true);
+      onSelectCard(card.card_id);
+    }
     if (pendingOperation?.allowed_actions.length) {
       setDraft({ action: pendingOperation.action, card }); setOperation(pendingOperation); setPurchaseCard(null);
-      setCode(''); setFactor({ method: 'totp' }); setError(''); setStatus('已转人工办理：请核对以下变更后由你本人确认。');
+      setCode(''); setFactor({ method: 'totp' }); setError(''); setStatus('');
     } else {
       open(action, card);
       if (eligibleAccounts.some(a => a.account_id === values.accountId)) setAccountId(values.accountId as string);
@@ -111,10 +133,9 @@ export default function CardManagement({ accounts, revision, onActivity, selecte
       if (text(values.dailyLimit)) setDailyLimit(text(values.dailyLimit));
       if (text(values.creditLimit)) setCreditLimit(text(values.creditLimit));
       if (values.channels && typeof values.channels === 'object') setChannels(current => ({ ...current, ...values.channels as Channels }));
-      setStatus('已转人工办理：已带入 NOVA 中填写的内容，请核对后生成确认信息。');
     }
-    setTimeout(() => panel.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 0);
-  }, cards.length > 0);
+    setHandoffTarget(target => target + 1);
+  }, cardsReady);
   const openPurchase = (card: bank.BankCard) => {
     close(); setStatus(''); setError(''); setPurchaseCard(card); setPurchase({ amount: '', merchant: '', channel: 'pos' });
   };
@@ -174,7 +195,7 @@ export default function CardManagement({ accounts, revision, onActivity, selecte
   const actionCardId = draft?.card?.card_id ?? purchaseCard?.card_id;
   const inlineActionCardId = visibleCards.some(card => card.card_id === actionCardId) ? actionCardId : undefined;
   const inlineHistoryCardId = visibleCards.some(card => card.card_id === historyCard?.card_id) ? historyCard?.card_id : undefined;
-  const actionPanel = (<div ref={panel} className="workbench-inline-panel">
+  const actionPanel = (<div ref={panel} tabIndex={-1} className="workbench-inline-panel">
     {draft && !operation && <div className="subscription-confirm">
       <p><strong>{ACTION_LABELS[draft.action]}{draft.card && ` · ${draft.card.card_number}`}</strong></p>
       {draft.action === 'card_apply_virtual' && <label>关联借记账户<select value={accountId} onChange={e => setAccountId(e.target.value)}>{eligibleAccounts.map(a => <option key={a.account_id} value={a.account_id}>{a.card_number}</option>)}</select></label>}
@@ -189,7 +210,6 @@ export default function CardManagement({ accounts, revision, onActivity, selecte
         {CHANNELS.map(([key, label]) => <label key={key}><input type="checkbox" checked={channels[key]} onChange={e => setChannels({ ...channels, [key]: e.target.checked })} /> {label}</label>)}
         <p className="hint">只关闭渠道需本人确认；打开任一渠道还需验证码。</p></>}
       {ACTION_HINTS[draft.action] && <p className="hint">{ACTION_HINTS[draft.action]}</p>}
-      <p className="hint">提交后由银行校验并返回变更明细，尚不会执行。</p>
       <div className="confirm"><button className="secondary" disabled={busy} onClick={close}>返回</button>
         <button disabled={busy || (draft.action === 'card_apply_virtual' && !accountId)} onClick={submitPreview}>{busy ? '正在校验…' : '生成确认信息'}</button></div>
     </div>}
@@ -198,7 +218,7 @@ export default function CardManagement({ accounts, revision, onActivity, selecte
       <p><strong>{ACTION_LABELS[operation.action]}{draft?.card && ` · ${draft.card.card_number}`}</strong> <span className={`card-level card-level-${operation.permission_level}`}>{operation.permission_level === 'red' ? '🔴 需确认 + 验证器/短信' : '🟡 需本人确认'}</span></p>
       <p>{operation.message}</p>
       <ul className="history">{operation.changes.map(change => <li key={change.field}><span>{change.label}</span><span>{changeValue(change, change.before)} → <strong>{changeValue(change, change.after)}</strong></span></li>)}</ul>
-      <small>以上数值均由银行返回；确认有效期至（北京时间）{beijingTime(operation.expires_at)}</small>
+      <small>确认有效期至（北京时间）{beijingTime(operation.expires_at)}</small>
       {operation.allowed_actions.includes('verify') && <SecondFactor purpose="card" referenceId={operation.operation_id} factor={factor} onChange={setFactor} disabled={busy} />}
       {operation.allowed_actions.includes('verify') && <div className="row"><input inputMode="numeric" maxLength={6} value={code} placeholder="6 位验证码" onChange={e => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} onKeyDown={e => e.key === 'Enter' && code.length === 6 && factor && run(() => bank.verifyCardOperation(operation, code, factor))} /></div>}
       <div className="confirm">
@@ -227,14 +247,13 @@ export default function CardManagement({ accounts, revision, onActivity, selecte
     </div>}</div>;
 
   return <section className="card card-management">
-    <div className="card-management-head"><h2>卡片管理</h2>
+    <div className="card-management-head">
       <button className="secondary" disabled={busy || eligibleAccounts.length === 0} onClick={() => open('card_apply_virtual')}>申请虚拟卡</button></div>
-    <p className="hint">选择一张卡片后，可向 NOVA 询问“这张卡的限额是多少？”，或让 NOVA 生成锁卡、调整限额等变更，并在对话中的卡片任务卡里由你本人确认。</p>
     {closedCount > 0 && <label className="hint"><input type="checkbox" checked={showClosed} onChange={e => setShowClosed(e.target.checked)} /> 显示已挂失/已注销卡片（{closedCount}）</label>}
-    {status && <p className="notice">{status}</p>}
+    {status && <p className="notice" role="status">{status}</p>}
     {!inlineActionCardId && actionPanel}
     {!inlineHistoryCardId && historyPanel}
-    {visibleCards.length === 0 ? <p className="hint">暂无卡片</p> : <ul className="history card-list">{visibleCards.map(card => {
+    {!cardsReady ? (!error && <p role="status">正在读取卡片…</p>) : visibleCards.length === 0 ? <p className="hint">暂无卡片</p> : <ul className="history card-list">{visibleCards.map(card => {
       const active = card.status === 'ACTIVE';
       return <li key={card.card_id} className={selectedCardId === card.card_id ? 'nova-selected-row' : undefined}>
         <span><strong>{cardKind(card)} · {card.card_number}</strong>
@@ -261,6 +280,9 @@ export default function CardManagement({ accounts, revision, onActivity, selecte
 
 
 
-    {error && <p className="error">{error}</p>}
+    {error && <div className="card-management-error">
+      <p className="error" role="alert">{error}</p>
+      {!cardsReady && <button type="button" className="secondary" onClick={() => { setError(''); void reload(); }}>重新读取卡片</button>}
+    </div>}
   </section>;
 }

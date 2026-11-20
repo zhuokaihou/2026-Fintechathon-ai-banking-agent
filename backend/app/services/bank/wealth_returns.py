@@ -1,7 +1,7 @@
 """Read-only actual settlement replay. Money is integer fen; shares are 1/10000.
 
-Effective timestamps come from bank settlement evidence, never scheduled dates or
-the remaining shares today. Missing evidence is returned as unknown, not repaired.
+Effective timestamps come from bank settlement evidence. Performance views can use
+verified public NAVs for valuation dates without a recorded bank price.
 """
 from calendar import monthrange
 from datetime import date, datetime, time, timedelta
@@ -337,8 +337,31 @@ async def read(db, user_id, query):
     version_ids = {o.version_id for o in orders} | {l.version_id for l in lots}
     versions = list(await db.scalars(select(WealthProductVersionORM).where(WealthProductVersionORM.version_id.in_(version_ids))))
     navs = list(await db.scalars(select(WealthNavORM).where(WealthNavORM.version_id.in_(version_ids))))
-    replay=Replay(orders, lots, settlements, versions, navs, moment(facts['business_at']))
+    now = moment(facts['business_at'])
+    if query.overview:
+        navs.extend(await cached_valuation_navs(db, versions, navs, now))
+    replay = Replay(orders, lots, settlements, versions, navs, now)
     if query.overview:
         from .wealth_performance import overview
-        return overview(replay,query,scope['asset_scope_id'])
+        return overview(replay, query, scope['asset_scope_id'])
     return build(replay, query, scope['asset_scope_id'])
+
+
+async def cached_valuation_navs(db, versions, navs, now):
+    from .wealth_market import HISTORY, data_for
+    from .wealth_market_coverage import public_nav_version
+
+    public_versions = [v for v in versions if public_nav_version(v)]
+    history = await data_for(db, {v.product_id for v in public_versions}, HISTORY)
+    recorded = {(nav.version_id, nav.nav_date) for nav in navs}
+    valuations = []
+    for version in public_versions:
+        for point in history.get(version.product_id, {}).get('observations', []):
+            day = date.fromisoformat(point['date'])
+            observed = datetime.fromisoformat(point['available_at'])
+            if (version.version_id, day) in recorded or observed > now or day > now.date():
+                continue
+            # Replay input only. Existing bank prices take precedence for the same day.
+            valuations.append(WealthNavORM(version_id=version.version_id, nav_date=day,
+                                           price=point['nav'], available_at=observed))
+    return valuations

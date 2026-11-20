@@ -149,15 +149,17 @@
 .bills input:focus-visible,
 .bills select:focus-visible,
 .bills textarea:focus-visible,
-.bills button:focus-visible,
+.bills button:not([role="tab"]):focus-visible,
 .bills summary:focus-visible {
   outline: 2px solid #ad490d;
   outline-offset: 2px;
 }
-.bills button:not(.text-button) { min-height: 36px; border-radius: 999px; padding: 8px 13px; font-size: 12px; line-height: 1.35; }
-.bills button:not(.secondary):not(.text-button) { background: #171b30; color: #fff; }
-.bills .secondary { border: 1px solid #d9dde6; background: #fff; color: #344054; }
-.bills .text-button { min-height: 0; padding: 0 3px; background: transparent; color: #ad490d; }
+.bills button:not(.text-button, .explanation-trigger, [role="tab"]) { min-height: 36px; border-radius: 999px; padding: 8px 13px; font-size: 12px; line-height: 1.35; }
+.bills button:not(.secondary, .text-button, .explanation-trigger, [role="tab"]) { background: var(--bill-accent); color: #fff; }
+.bills button:not(.secondary, .text-button, .explanation-trigger, [role="tab"]):hover:not(:disabled) { background: var(--bill-ink); }
+.bills .secondary { border: 1px solid var(--bill-border); background: var(--bill-tint); color: var(--bill-ink); }
+.bills .secondary:hover:not(:disabled) { background: #f8e8da; color: var(--bill-ink); }
+.bills .text-button { min-height: 0; padding: 0 3px; background: transparent; color: var(--bill-ink); }
 .bills .bill-question {
   padding: 16px 18px;
   border: 1px solid #e7e9f0;

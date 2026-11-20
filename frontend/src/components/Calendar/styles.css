@@ -23,7 +23,9 @@
 .third-party .calendar-day small { font-size: 10px; }
 .third-party .calendar-mobile-dot { display: none; }
 .third-party .calendar-footnote { margin: 12px 0 0; }
+.third-party .calendar-agenda-heading { display:flex; justify-content:space-between; align-items:center; gap:8px; }
 .third-party .calendar-agenda-heading h2 { margin: 8px 0 18px; }
+.third-party .calendar-refresh-status { font-size:12px; color:#536176; white-space:nowrap; }
 .third-party .calendar-event-list { list-style: none; padding: 0; margin: 18px 0 0; }
 .third-party .calendar-event-list li { border-top: 1px solid #e7e9f0; padding: 18px 0; }
 .third-party .calendar-event-list li:last-child { padding-bottom: 0; }

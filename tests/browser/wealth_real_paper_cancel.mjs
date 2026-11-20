@@ -16,10 +16,10 @@ try{
 
   const existingAssessment=await req('GET','/api/v1/wealth/assessments/current');
  if(!existingAssessment.body?.confirmed){
-  await page.locator('summary').filter({hasText:/^本人风险评估$/}).click();await page.getByText('填写／重新评估（本人回答，单日最多2次）',{exact:true}).click();
+  await page.getByRole('button',{name:'本人风险评估',exact:true}).click();const reassess=page.getByRole('dialog',{name:'本人风险评估'}).getByRole('button',{name:'重新评估',exact:true});if(await reassess.isVisible())await reassess.click();
   const q=await req('GET','/api/v1/wealth/questionnaire');for(const question of q.body.questions)await page.getByRole('combobox',{name:question.title,exact:true}).selectOption('2');
-  await page.getByRole('checkbox',{name:'我是成年、完全民事行为能力的模拟客户，以上由本人回答'}).check();await page.getByRole('button',{name:'提交本人答案',exact:true}).click();
-  await page.getByRole('button',{name:'本人确认上述评估结果并继续原需求',exact:true}).click();await page.waitForTimeout(600);mark('actual nine-question personal R4 confirmation',{thisRun:true});
+  await page.getByRole('checkbox',{name:'我已成年并具有完全民事行为能力，以上由本人作答。'}).check();await page.getByRole('button',{name:'提交本人答案',exact:true}).click();
+  await page.getByRole('button',{name:'确认评估结果',exact:true}).click();await page.getByRole('button',{name:'关闭风险评估',exact:true}).click();await page.waitForTimeout(600);mark('actual nine-question personal R4 confirmation',{thisRun:true});
  }else{assert.equal(existingAssessment.body.capacity_level,4);mark('preserved real confirmed R4 assessment',{thisRun:false,evidence:'actual UI questionnaire already completed in browser3/browser4 on same preserved bank, no fixture/default'});}
  const panel=page.getByRole('region',{name:'统一手动操作'});await panel.getByRole('button',{name:'查询我的订单',exact:true}).waitFor();await page.waitForTimeout(1000);const initial=(await req('GET','/api/v1/wealth/assets')).body;const cash=initial.cash[0];const product=(await req('GET','/api/v1/wealth/products')).body.find(p=>p.product_id==='000015');
  const existing=initial.orders.find(o=>o.operation_id.startsWith('real-cancel-')&&['ACCEPTED','PENDING_PRICING'].includes(o.status));const operation=existing?.operation_id||'real-cancel-'+Date.now();if(!existing){const before=await req('POST','/api/v1/wealth/previews',{operation_id:operation,direction:'purchase',product_id:'000015',product_version:product.version,disclosure_version:product.disclosure.version,account_id:cash.account_id,amount_fen:10000,units:'0.0000'});assert.equal(before.http,200,JSON.stringify(before));const p=before.body;

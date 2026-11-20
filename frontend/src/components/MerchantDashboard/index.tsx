@@ -12,6 +12,8 @@ interface Props {
   accounts: Account[];
   transactions: Transaction[];
   revision: number;
+  accountsLoading: boolean;
+  accountError: string;
   onRefresh: () => Promise<void>;
   onLogout: () => void;
 }
@@ -38,12 +40,16 @@ export default function MerchantDashboard({
   accounts,
   transactions,
   revision,
+  accountsLoading,
+  accountError,
   onRefresh,
   onLogout,
 }: Props) {
   const shop = user.user_id === 'U008' ? cakeShop : flowerShop;
   const category = user.user_id === 'U008' ? '蛋糕' : '鲜花';
   const [orders, setOrders] = useState<flowerShop.FlowerOrder[]>([]);
+  const [ordersReady, setOrdersReady] = useState(false);
+  const [ordersError, setOrdersError] = useState('');
   const [pendingRefund, setPendingRefund] = useState<flowerShop.FlowerOrder | null>(null);
   const [refundAmount,setRefundAmount]=useState('');
   const [refundOperation,setRefundOperation]=useState('');
@@ -53,8 +59,10 @@ export default function MerchantDashboard({
   const loadOrders = useCallback(async () => {
     try {
       setOrders(await shop.merchantOrders());
+      setOrdersReady(true);
+      setOrdersError('');
     } catch (error) {
-      setNotice(errorMessage(error));
+      setOrdersError(errorMessage(error));
     }
   }, [shop]);
 
@@ -98,27 +106,31 @@ export default function MerchantDashboard({
 
   return <main className="merchant-app">
     <header className="merchant-header">
-      <div><p className="merchant-kicker">商户工作台</p><strong>{user.name}</strong><span>{category}订单与资金管理</span></div>
+      <div><h1>{user.name} · 商户工作台</h1><span>{category}订单与资金管理</span></div>
       <div className="confirm"><button className="secondary" disabled={busy} onClick={refresh}>刷新数据</button><button className="secondary" onClick={onLogout}>退出登录</button></div>
     </header>
 
-    {notice && <p className="notice">{notice}</p>}
+    {notice && <p className="notice" role="status">{notice}</p>}
+    {accountError && <p className="error" role="alert">{accountError}</p>}
 
     <section className="merchant-summary">
       <article className="merchant-balance">
         <span>商户账户余额</span>
-        <strong>{formatYuan(account?.balance ?? 0)}</strong>
-        <small>{account?.card_number ?? '账户加载中'} · 可用 {formatYuan(((account?.available_fen ?? 0) / 100))}</small>
+        <strong>{account ? formatYuan(account.balance) : '—'}</strong>
+        <small>{account
+          ? <>{account.card_number} · 可用 {account.available_fen == null ? '—' : formatYuan(account.available_fen / 100)}</>
+          : accountsLoading ? '正在读取账户…' : '余额暂不可用'}</small>
       </article>
-      <article><span>当前已收款订单</span><strong>{formatYuan(totals.paid)}</strong><small>不含已退款订单</small></article>
-      <article><span>累计退款</span><strong>{formatYuan(totals.refunded)}</strong><small>原路退回顾客付款账户</small></article>
-      <article><span>待付款订单</span><strong>{totals.pending}</strong><small>等待顾客在银行确认</small></article>
+      <article><span>当前已收款订单</span><strong>{ordersReady && !ordersError ? formatYuan(totals.paid) : '—'}</strong><small>不含已退款订单</small></article>
+      <article><span>累计退款</span><strong>{ordersReady && !ordersError ? formatYuan(totals.refunded) : '—'}</strong><small>原路退回顾客付款账户</small></article>
+      <article><span>待付款订单</span><strong>{ordersReady && !ordersError ? totals.pending : '—'}</strong><small>等待顾客在银行确认</small></article>
     </section>
 
     <section className="merchant-grid">
       <div className="card merchant-orders">
-        <div className="section-heading"><div><p className="merchant-kicker">订单</p><h2>{category}订单</h2></div></div>
-        {orders.length === 0 ? <p className="hint">暂无订单</p> : <ul>
+        <div className="section-heading"><div><h2>{category}订单</h2></div></div>
+        {ordersError && <p role="alert">{ordersError}</p>}
+        {!ordersReady ? (!ordersError && <p role="status">正在读取订单…</p>) : orders.length === 0 ? <p className="hint">暂无订单</p> : <ul>
           {orders.map(order => <li key={order.order_id}>
             <div>
               <strong>{order.product_name} × {order.quantity}</strong>
@@ -135,7 +147,7 @@ export default function MerchantDashboard({
       </div>
 
       <div className="card merchant-transactions">
-        <p className="merchant-kicker">账户</p><h2>最近流水</h2>
+        <h2>最近流水</h2>
         {transactions.length === 0 ? <p className="hint">暂无商户流水</p> : <ul>
           {transactions.map(transaction => {
             const outgoing = transaction.type === 'refund_out';
@@ -149,13 +161,14 @@ export default function MerchantDashboard({
       </div>
     </section>
 
-    {pendingRefund && <Modal scope="merchant-dashboard" className="merchant-modal" role="dialog" aria-modal="true" aria-label="确认退款">
+    {pendingRefund && <Modal scope="merchant-dashboard" className="merchant-modal" role="dialog" aria-modal="true" aria-label="确认退款"
+      onDismiss={() => setPendingRefund(null)} dismissDisabled={busy}>
       <section className="card">
         <p className="merchant-kicker">退款确认</p>
         <h2>向 {pendingRefund.payment_request?.payer_name || '顾客'} 退款？</h2>
         <p>订单：{pendingRefund.product_name} × {pendingRefund.quantity}</p>
         <p>原付款 {formatYuan(pendingRefund.total)} · 已退 {formatYuan((pendingRefund.refunded_fen/100))} · 剩余可退 {formatYuan((pendingRefund.remaining_refundable_fen/100))}</p><label>本次退款金额（元）<input aria-label="本次退款金额" disabled={busy} type="number" min="0.01" step="0.01" max={pendingRefund.remaining_refundable_fen/100} value={refundAmount} onChange={e=>{setRefundAmount(e.target.value);setRefundOperation(crypto.randomUUID());}} /></label>
-        <p className="hint">确认后银行将从商户账户原路退回顾客付款账户，并生成双方退款流水。支持多次部分退款，累计不超过原付款。按原操作重试不会重复记账。</p>
+        <p className="hint">确认后银行将从商户账户原路退回顾客付款账户，并生成双方退款流水。支持多次部分退款，累计不超过原付款。</p>
         <div className="confirm"><button className="secondary" disabled={busy} onClick={() => setPendingRefund(null)}>返回</button><button disabled={busy} onClick={confirmRefund}>{busy ? '退款处理中…' : '确认退款'}</button></div>
       </section>
     </Modal>}

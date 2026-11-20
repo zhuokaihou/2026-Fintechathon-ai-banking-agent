@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
+import MarketMaintenance from './MarketMaintenance';
 import './LoginPage.css';
 
 type Props = {
@@ -21,6 +22,7 @@ export default function LoginPage(props: Props) {
   const [focused, setFocused] = useState(false);
   const [typing, setTyping] = useState(false);
   const [errors, setErrors] = useState<Partial<Record<FieldName, string>>>({});
+  const [maintenanceOpen, setMaintenanceOpen] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>();
   const form = useRef<HTMLFormElement>(null);
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -71,8 +73,11 @@ export default function LoginPage(props: Props) {
       {errors[fieldName] && <p className="login-field-error" id={`login-${fieldName}-error`}>{errors[fieldName]}</p>}
     </div>;
   }
-  return <div className={`login-page${busy?' is-authenticating':''}`}>
-    <header className="login-header"><div className="login-brand"><span className="login-brand-mark">N</span><div>NOVA<small>AI BANKING</small></div></div><div className="login-header-note">模拟银行体验</div></header>
+  return <div className="login-page">
+    <header className="login-header"><div className="login-brand">
+      <button type="button" className="login-brand-mark" aria-label="NOVA" aria-haspopup="dialog"
+        disabled={busy} onClick={() => setMaintenanceOpen(true)}>N</button><div>NOVA<small>AI BANKING</small></div>
+    </div><div className="login-header-note">模拟银行体验</div></header>
     <main className="login-stage" data-state={state}>
       <div className="login-decorations" aria-hidden="true">{modules.map(([icon, label], index) =>
         <div key={label} className={`login-tag login-t${index + 1}`}><div className="login-pill"><i>{icon}</i>{label}</div></div>)}</div>
@@ -98,5 +103,6 @@ export default function LoginPage(props: Props) {
       </section>
       <footer className="login-footer">NOVA · AI BANKING AGENT</footer>
     </main>
+    {maintenanceOpen && <MarketMaintenance onClose={() => setMaintenanceOpen(false)} />}
   </div>;
 }

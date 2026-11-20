@@ -25,15 +25,43 @@
 .wealth-modal { position:fixed; inset:0; z-index:1100; background:transparent; display:flex; justify-content:center; align-items:center; padding:16px; }
 .wealth-modal > section { max-width:700px; width:100%; max-height:90vh; overflow:auto; }
 @media(max-width:800px) { .wealth-layout { grid-template-columns:minmax(0,1fr); } .wealth aside { position:static; } .wealth-title { display:block; } }
-.wealth-detail { max-height: 90vh; overflow-y: auto; width: min(740px, 94vw); }
+.wealth-modal > .wealth-detail { width: min(760px, 100%); }
+.wealth-detail-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.wealth-detail-heading h3 { margin: 0; font-size: 22px; }
+.wealth-detail .returns-refresh-status:empty { display: none; }
+.wealth-detail-category, .wealth-detail-window { color: #526280; font-size: 13px; }
+.wealth-detail-facts {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px;
+  margin: 14px 0 10px; padding: 12px 0; border-block: 1px solid #e7e9f0;
+}
+.wealth-detail-facts dt, .wealth-detail-facts small { color: #526280; font-size: 12px; }
+.wealth-detail-facts dd { margin: 4px 0 0; font-size: 14px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.wealth-detail-facts small { display: block; font-weight: 400; }
+.wealth-detail-terms { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; color: #47536a; font-size: 13px; }
+.wealth-detail-terms p { width: 100%; margin: 0; }
+.wealth-detail-fees { display: flex; flex-wrap: wrap; width: 100%; align-items: flex-start; gap: 6px 16px; line-height: 1.6; }
+.wealth-detail-fees > span { white-space: nowrap; }
+.wealth-detail-fees > a { margin-inline-start: auto; color: #643198; text-underline-offset: 3px; }
+.wealth-detail-fees .wealth-redemption-fees { margin: 0; padding: 0; border: 0; }
+.wealth-redemption-fees ul { padding-inline-start: 16px; margin: 4px 0 0; }
+.wealth-detail .wealth-detail-period button { margin: 0; }
+.wealth-detail-performance { margin-top: 18px; }
+.wealth-detail-period { display: flex; gap: 4px; }
+.wealth-detail-period button.secondary { padding: 6px 12px; font-size: 13px; }
+.wealth-detail-period button.secondary[aria-pressed="true"] { border-color: #7135bb; background: #f0e6f8; color: #572589; }
+.wealth-detail-window { margin: 8px 0 0; font-variant-numeric: tabular-nums; }
+.wealth-detail-empty { min-height: 72px; margin: 12px 0; display: grid; place-items: center; color: #526280; }
 .wealth-nav-chart { width: 100%; height: auto; touch-action: pan-y; }
-.wealth-metric-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; }
+.wealth-metric-grid { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 10px; }
 .wealth-metric-grid article { padding: 10px; background: #f4f7fc; border-radius: 8px; }
+.wealth-metric-grid strong { display: block; font-size: 13px; line-height: 24px; }
+.wealth-metric-label { display: flex; align-items: center; gap: 2px; }
+.wealth-metric-grid p { margin: 3px 0 0; font-weight: 650; font-size: 18px; font-variant-numeric: tabular-nums; }
+.wealth-metric-grid small { color: #526280; font-size: 12px; }
 .wealth-horizontal-track { background: #e6eaf3; border-radius: 5px; height: 14px; overflow: hidden; }
 .wealth-horizontal-track > div { height: 100%; background: #3563e9; }
 .wealth-horizontal-track > div.cash { background: #718096; }
 .wealth-allocation-row { padding: 12px 0; border-bottom: 1px solid #e6eaf3; }
-@media(max-width: 480px) { .wealth-metric-grid { grid-template-columns: 1fr; } }
 
 .wealth table[aria-label="银行持仓"] {width:100%;table-layout:fixed;}
 .wealth table[aria-label="银行持仓"] td {overflow-wrap:anywhere;}

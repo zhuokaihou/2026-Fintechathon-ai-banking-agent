@@ -90,7 +90,7 @@ async def subscription_insights(db, user_id, query: BillQuery, *, now=None):
                           previous_evidence=[transaction_view(t, metadata.get(t.tx_id)) for t in previous[:5]]))
     items.sort(key=lambda item: (not bool(item['flags']), -item['current_fen'], item['merchant'], item['account_id']))
     return dict(as_of=b['as_of'], items=items, notices=[
-        '按当前账户范围分析订阅，与消费类别筛选独立；实际扣费只计已完成流水。',
-        '订阅关系按当前状态展示；历史金额按所选账期及上期统计。',
-        '标签只筛选实际扣费，当前计划仍按账户展示；按同账户及已保存商户身份匹配；多套餐保留歧义，未匹配不表示没有真实订阅。',
-        '每组各展示最多5笔本期和上期流水；取消需在订阅页核对并本人确认，不退回历史扣费。'])
+        '实际扣费只统计所选账户内已完成的交易。消费类别不影响订阅核对。',
+        '计划金额按当前订阅显示，实际扣费按所选账期及上期统计。标签只筛选实际扣费。',
+        '按账户和商户关联扣费。同一商户有多个套餐时，可能无法确认是哪项订阅。',
+        '本期和上期各展示最多 5 笔流水。取消订阅不会退回已扣款项。'])

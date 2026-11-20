@@ -63,6 +63,7 @@ export type NovaBillAction = {
   status: 'pending' | 'completed' | 'cancelled' | 'expired';
   title: string; lines: string[]; expires_at: string; notice: string;
   fields?: {label:string;value?:string;before?:string;after?:string}[];
+  target?: BillResultTarget;
 };
 export const getNovaBillActions = (sessionId: string) =>
   apiClient.get<NovaBillAction[]>(`/nova/conversations/${sessionId}/bill-actions`).then(r => r.data);

@@ -2,7 +2,7 @@
 
 The fixed product/rule registry is independent of these market observations.
 Publication time is unknown upstream: use actual observation time conservatively,
-while retaining the source NAV date. No scheduled or all-market collection.
+while retaining the source NAV date. Docker reads the public-market cache.
 """
 import asyncio
 import hashlib
@@ -52,7 +52,8 @@ def require_trade_nav(version, price, at, observation_result=None):
         detail=''
         if observation_result and not observation_result.get('ok'):
             reason=observation_result.get('error')
-            detail=('本次联网查询超时' if reason in {'PROVIDER_TIMEOUT','Timeout','ReadTimeout','ConnectTimeout'} else '本次联网净值查询失败')
+            detail=('本地尚未有已核验报价' if reason=='MARKET_QUOTE_NOT_WARMED' else
+                '本次联网查询超时' if reason in {'PROVIDER_TIMEOUT','Timeout','ReadTimeout','ConnectTimeout'} else '本次联网净值查询失败')
             if observation_result.get('attempts',1)>1:detail+='，已自动重试'
             detail+='。请重试本次核对；'
         raise BankError(f'{version.product_id}当前可用净值日期为{known}，本次交易需核对至{required.isoformat()}。'
@@ -134,7 +135,14 @@ async def refresh(db, version_ids, at, *, subject_user_id='public-market-data', 
     versions = list(await db.scalars(select(WealthProductVersionORM).where(
         WealthProductVersionORM.version_id.in_(set(version_ids))))) if version_ids else []
     real = [v for v in versions if v.rules.get('pricing_mode') == PRICING_MODE]
-    results = await asyncio.gather(*(observation(code) for code in sorted({v.product_id for v in real})))
+    codes = sorted({v.product_id for v in real})
+    from .wealth_market import QUOTE, data_for, enabled
+    if enabled():
+        local = await data_for(db, codes, QUOTE)
+        results = [local.get(code, {'ok': False, 'code': code, 'error': 'MARKET_QUOTE_NOT_WARMED'})
+                   for code in codes]
+    else:
+        results = await asyncio.gather(*(observation(code) for code in codes))
     # A live account must include observations completed by this read. A fixed
     # historical business clock still returns its historical cutoff unchanged.
     if observation_cutoff is not None:

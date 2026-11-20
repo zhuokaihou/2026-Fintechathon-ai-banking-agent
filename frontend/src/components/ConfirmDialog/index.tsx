@@ -65,7 +65,7 @@ export function ConfirmDialog({ message, onConfirm, onCancel }: ConfirmDialogPro
   const cancelBtnStyle: CSSProperties = {
     flex: 1,
     padding: '10px 0',
-    borderRadius: 8,
+    borderRadius: 'var(--action-radius)',
     border: '1px solid #d9d9d9',
     backgroundColor: '#fff',
     color: '#666',
@@ -77,7 +77,7 @@ export function ConfirmDialog({ message, onConfirm, onCancel }: ConfirmDialogPro
   const confirmBtnStyle: CSSProperties = {
     flex: 1,
     padding: '10px 0',
-    borderRadius: 8,
+    borderRadius: 'var(--action-radius)',
     border: 'none',
     backgroundColor: '#fa8c16',
     color: '#fff',
@@ -87,7 +87,7 @@ export function ConfirmDialog({ message, onConfirm, onCancel }: ConfirmDialogPro
   };
 
   return (
-    <Modal role="dialog" aria-modal="true">
+    <Modal role="dialog" aria-modal="true" aria-label="转账确认" onDismiss={onCancel}>
       <div style={dialogStyle}>
         <div style={titleStyle}>
           <span>⚠️</span>

@@ -5,7 +5,7 @@
 .nova-confirm-overlay>section{width:min(480px,100%);max-height:calc(100% - 40px);overflow:auto;background:#fff;border:1px solid #d7c9e9;border-radius:20px;padding:26px;color:#202238;box-shadow:0 8px 32px #48208026;outline:none}
 .nova-confirm-overlay h3{margin:0 0 12px;font-size:21px}.nova-confirm-overlay p{white-space:pre-wrap;line-height:1.7}
 .nova-confirm-overlay footer{display:flex;justify-content:space-between;gap:20px;margin-top:24px}
-.nova-confirm-overlay button,.nova-task-surface button,.agent-panel .wealth-step-card>button{background:#6d3aa6;color:white;border:1px solid transparent;border-radius:12px;padding:10px 16px}
+.nova-confirm-overlay button,.nova-task-surface button,.agent-panel .wealth-step-card>button{background:#6d3aa6;color:white;border:1px solid transparent;border-radius:var(--action-radius);padding:10px 16px}
 .nova-confirm-overlay button.secondary,.nova-task-surface button.secondary,.nova-task-controls button,.agent-panel .wealth-step-card>button:first-of-type{background:#f3eef9;color:#653396;border-color:#e6dcf0}
 .nova-confirm-overlay button:disabled,.nova-task-surface button:disabled{opacity:.5}
 .nova-task-surface{background:#fff;border:1px solid #e5dced;border-radius:20px;padding:20px;margin:14px 0;color:#202238}
@@ -13,15 +13,17 @@
 .nova-task-header h3{margin:0;font-size:18px}.nova-task-header small{display:block;margin-top:5px;color:#77728b;line-height:1.5}
 .nova-task-controls{display:flex;align-items:center;gap:8px}.nova-task-controls button{padding:6px 10px;min-width:32px}
 .nova-task-surface .nova-transfer-card-head,.nova-task-surface .nova-wealth-task-head{display:none}
-.nova-task-surface .nova-transfer-card,.nova-task-surface>.card{padding:0;margin:0;border:0;box-shadow:none;background:transparent}
+.nova-task-surface > .nova-task-body > :is(.card,.nova-wealth-card) {
+ padding:0; margin:0; border:0; border-radius:0; box-shadow:none; background:transparent;
+}
 .nova-task-surface .nova-transfer-review,.nova-task-surface .subscription-confirm{background:#f7f3fb;border:1px solid #e6dcf0;border-radius:14px;padding:16px}
 .nova-task-surface .nova-transfer-actions,.nova-task-surface .confirm{display:flex;justify-content:space-between;gap:16px;margin-top:16px}
 .nova-task-surface .error,.nova-task-surface [role=alert]{color:#a63232;line-height:1.6}
 .nova-task-summary{padding:12px 16px;border:1px solid #e5dced;background:#faf8fc;border-radius:14px;color:#716b83;margin:12px 0}
 .nova-task-summary p{margin:6px 0 0;line-height:1.6}
-.nova-task-summary>button{margin-top:10px;background:#f3eef9;color:#653396;border:1px solid #e6dcf0;border-radius:12px;padding:8px 14px}
+.nova-task-summary>button{margin-top:10px;background:#f3eef9;color:#653396;border:1px solid #e6dcf0;border-radius:var(--action-radius);padding:8px 14px}
 .nova-task-surface [hidden]{display:none!important}
-.nova-handoff-button{background:#f3eef9!important;color:#63338f!important;border:1px solid #d7c9e9!important;border-radius:12px;padding:8px 12px;white-space:nowrap}
+.nova-handoff-button{background:#f3eef9!important;color:#63338f!important;border:1px solid #d7c9e9!important;border-radius:var(--action-radius);padding:8px 12px;white-space:nowrap}
 .agent-panel .wealth-step-card[role=dialog]{background:#fff;border:1px solid #e1d4ed;border-radius:18px;color:#202238}
 .agent-panel .wealth-step-card[role=dialog]>button:last-of-type{float:right;background:#6d3aa6;color:white}
 .agent-panel .wealth-step-card[role=dialog]::after{content:'';display:block;clear:both}
@@ -33,7 +35,7 @@
  .home-workspace.nova-expanded .agent-panel .agent-body{padding:24px}
  .home-workspace.nova-expanded .nova-conversation-layout{display:grid;grid-template-columns:minmax(0,0fr) minmax(0,1fr);gap:0;padding-right:0;align-items:start;transition:grid-template-columns 380ms cubic-bezier(.333333,1,.666667,1),padding-right 380ms cubic-bezier(.333333,1,.666667,1),gap 380ms cubic-bezier(.333333,1,.666667,1)}
  .home-workspace.nova-expanded .nova-conversation-layout>.nova-messages{width:100%;max-width:780px;min-width:0;justify-self:center;grid-column:2}
- .home-workspace.nova-expanded .nova-task-workbench{display:block;grid-column:1;grid-row:1;min-width:0;position:sticky;top:0;max-height:var(--nova-body-height,65dvh);overflow:auto;overscroll-behavior:contain;direction:rtl;margin-left:-24px;padding-left:16px;padding-right:8px;scrollbar-gutter:stable}
+ .home-workspace.nova-expanded .nova-task-workbench{display:block;grid-column:1;grid-row:1;min-width:0;position:sticky;top:0;max-height:max(0px,calc(var(--nova-body-height,65dvh) - var(--nova-composer-height,0px)));overflow:auto;overscroll-behavior:contain;direction:rtl;margin-left:-24px;padding-left:16px;padding-right:8px;scrollbar-gutter:stable}
  .home-workspace.nova-expanded .nova-task-workbench>.nova-task-host{direction:ltr}
  .home-workspace.nova-expanded .nova-conversation-layout.has-open-tasks{grid-template-columns:minmax(0,1.8fr) minmax(0,1.4fr);padding-right:12%;gap:24px}
  .nova-task-workbench>.nova-task-host:first-child>.nova-task-surface{margin-top:0}

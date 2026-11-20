@@ -18,8 +18,9 @@ async page => {
     check(await panel.getByText('时间查询', { exact:true }).isVisible(), '处理来源仍可展开');
     await panel.getByText('时间查询', { exact:true }).click();
     check((await panel.locator('.nova-assistant details').first().innerText()).includes('Asia/Shanghai'), '来源详情仍可核对');
-    await panel.getByRole('button', { name: '更多示例', exact: true }).click();
-    await panel.getByRole('button', { name: '问：下次扣费时间', exact: true }).click();
+    check(!await panel.locator('.nova-help-toggle').count(), '有消息的对话只保留输入区');
+    await input.fill('这个订阅什么时候扣费？');
+    await panel.getByRole('button', { name: '发送', exact:true }).click();
     await page.waitForFunction(() => document.querySelectorAll('.nova-assistant').length === 2 && !document.querySelector('.nova-message [role="status"]'));
     check(calls[1].page_context.page === 'subscriptions' && !!calls[1].page_context.subscriptions.selected_subscription_id, '真实订阅查询传递当前选中对象');
     check((await panel.locator('.nova-assistant').last().innerText()).includes('离线规则'), '选中对象查询由真实离线工具返回');

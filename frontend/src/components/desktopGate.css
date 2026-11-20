@@ -1,0 +1,19 @@
+/* Keep any in-progress desktop task available when the window becomes usable again. */
+html[data-desktop-unavailable],
+html[data-desktop-unavailable] body {margin:0;background:#fff}
+html[data-desktop-unavailable] #root,
+html[data-desktop-unavailable] .modal-root {display:none}
+.desktop-required {
+  box-sizing:border-box;
+  display:grid;
+  align-content:center;
+  justify-items:center;
+  gap:10px;
+  min-height:100dvh;
+  padding:24px;
+  color:#171b30;
+  text-align:center;
+}
+.desktop-required h1 {margin:0;font-size:1.25rem;line-height:1.45}
+.desktop-required h1:focus {outline:none}
+.desktop-required p {margin:0;color:#505d73;font-size:.9rem}

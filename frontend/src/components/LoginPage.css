@@ -26,6 +26,8 @@
   letter-spacing:1px
 }
 .login-brand-mark {
+  border:0;
+  padding:0;
   height:40px;
   width:40px;
   border-radius:13px;
@@ -43,6 +45,23 @@
   color:#8b92a6;
   margin-top:3px
 }
+.login-market-window {
+  width:min(100%, 460px);
+  padding:22px;
+  border-radius:16px;
+  background:#fff;
+  color:#171d35;
+  font-family:Inter,"Microsoft YaHei","PingFang SC",sans-serif;
+}
+.login-market-head { display:flex; justify-content:space-between; gap:12px; align-items:center; margin-bottom:16px; }
+.login-market-head h2 { font-size:18px; margin:0; }
+.login-market-stats { margin:14px 0; font-size:13px; }
+.login-market-stats div { display:flex; justify-content:space-between; gap:12px; padding:7px 0; border-bottom:1px solid #e0e5ef; }
+.login-market-stats dd { margin:0; text-align:right; }
+.login-market-primary { border:0; border-radius:var(--action-radius); padding:9px 14px; background:#3650ce; color:#fff; font:inherit; }
+.login-market-primary:disabled { opacity:.6; }
+.login-market-note,.login-market-error { font-size:13px; }
+.login-market-error { color:#a5233f; }
 .login-header-note {
   font-size:12px;
   color:#797f92;
@@ -160,7 +179,7 @@
   width:100%;
   height:52px;
   border:1px solid #5356ef;
-  border-radius:13px;
+  border-radius:var(--action-radius);
   background:linear-gradient(100deg,#3860f4,#6952ed);
   box-shadow:0 7px 18px #5f5be326;
   color:white;
@@ -610,6 +629,4 @@
 .login-center h1 {font-size:clamp(42px,4.5vw,66px);letter-spacing:-3px}
 .login-eyebrow {margin-bottom:12px}
 .login-subtitle {margin:16px 0 22px}
-.login-page.is-authenticating {min-height:100svh}
-.login-page.is-authenticating :is(.login-header,.login-decorations,.login-center > :not(.login-orb-anchor),.login-footer) {visibility:hidden}
 @media(max-width:600px){.login-stage{padding-top:12px}.login-orb-anchor{width:200px;height:150px}.login-center h1{font-size:clamp(32px,8vw,44px);letter-spacing:-2px}}

@@ -5,7 +5,7 @@ const browser=await chromium.launch({executablePath:process.env.PORTFOLIO_BROWSE
 const page=await browser.newPage();const errors=[];page.on('pageerror',e=>errors.push(String(e)));
 await page.route('**/api/**',route=>route.abort());
 try{
- await page.goto('http://127.0.0.1:3019/tests/cardRefreshHarness.html');
+ await page.goto(new URL('/tests/cardRefreshHarness.html', process.env.WORKSPACE_TEST_URL || 'http://127.0.0.1:3019/').href);
  const title=page.getByLabel('事件名称',{exact:true});const limit=page.getByLabel(/^单笔限额/);const contact=page.getByLabel('测试联系人',{exact:true});
  await title.fill('本人未提交的日程');await limit.fill('123');await contact.check();
  await page.getByRole('button',{name:'模拟无关刷新',exact:true}).click();

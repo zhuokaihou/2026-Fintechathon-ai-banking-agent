@@ -11,6 +11,34 @@
   overflow:auto; margin:0; border:1px solid #dce0ec;
   border-radius:16px; background:#fff; box-shadow:var(--modal-shadow);
 }
+.modal-root .app-modal-backdrop > :first-child > button.app-dialog-close {
+  position:absolute;
+  inset-block-start:14px;
+  inset-inline-end:14px;
+  z-index:1;
+  display:grid;
+  place-items:center;
+  width:36px;
+  height:36px;
+  min-height:0;
+  margin:0;
+  padding:0;
+  border:1px solid transparent;
+  border-radius:50%;
+  background:#f2f4f8;
+  color:#344054;
+  font:600 23px/1 system-ui,sans-serif;
+  box-shadow:none;
+}
+.modal-root .app-modal-backdrop > :first-child > .app-dialog-close:not(:disabled):hover {
+  background:#e7eaf2;
+  border-color:#e0e4ed;
+  color:#172033;
+}
+.modal-root .app-dialog-close:focus-visible { outline:2px solid #6750b5; outline-offset:2px; }
+.app-dialog-close + :is(h2, h3, h4, header, .calendar-toolbar, .consumer-card-head, .wealth-detail-heading,
+  .wealth-risk-dialog-heading, .login-market-head) { padding-inline-end:40px; }
+.modal-root .wealth-modal > .redemption-input-dialog { padding-top:42px; }
 @media(max-width:540px) {
   .modal-root .app-modal-backdrop.app-modal-backdrop { padding:12px; }
   .modal-root .app-modal-backdrop.app-modal-backdrop > :first-child { max-height:calc(100dvh - 24px); }

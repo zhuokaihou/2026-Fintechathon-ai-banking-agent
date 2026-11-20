@@ -27,6 +27,19 @@ test('a late pre-switch response cannot restore the previous asset scope',async(
   old.resolve(cases.F18);await first;
   assert.equal(store.getSnapshot().data,cases.F10);
 });
+test('an account update retains the displayed snapshot until the new read completes',async()=>{
+  const next=deferred<AssetSummary>();let calls=0;
+  const store=new AssetSummaryStore(()=>++calls===1?Promise.resolve(cases.F01):next.promise);
+  await store.refresh('U1');
+  store.invalidate({retainData:true});
+  const poll=store.refresh('U1',{background:true});
+  assert.equal(store.refresh('U1'),poll);
+  assert.equal(store.getSnapshot().data,cases.F01);
+  assert.equal(store.getSnapshot().loading,true);
+  next.resolve(cases.F18);await poll;
+  assert.equal(store.getSnapshot().data,cases.F18);
+  assert.equal(store.getSnapshot().loading,false);
+});
 test('logout and another owner clear data and reject the old owner response',async()=>{
   const old=deferred<AssetSummary>();let calls=0;
   const store=new AssetSummaryStore(()=>++calls===1?old.promise:Promise.resolve(cases.F01));
