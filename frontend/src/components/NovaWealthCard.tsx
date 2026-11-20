@@ -11,6 +11,7 @@ import {wealthRequestFailure} from '../utils/wealthFeedback';
 import './Wealth/novaWealth.css';
 import {stepOrder,activeStep,shownStep,progressNodes,stepLabels,reconcileCompletedSteps} from './Wealth/stepFlow';
 import {restoreWealthInputs} from './Wealth/restoreInputs';
+import {WealthFormOptionsContext} from './Wealth/formOptions';
 
 const titles:Record<Card['command']['kind'],string>={assets:'理财资产',positions:'我的持仓',returns:'理财收益',detail:'产品详情',compare:'产品比较',assessment:'本人风险评估',recommend:'目标产品推荐',planning:'理财规划',purchase:'申购',redeem:'赎回',resume:'恢复理财任务',abandon:'放弃草稿',clarify:'补充理财需求'};
 
@@ -128,7 +129,7 @@ export default function NovaWealthCard({card,userId,disabled,onUpdated,onActivit
   category:restoredSearch?.search_mode==='category'?restoredSearch.search_category:card.command.category,
   cash_yuan:card.view_context?.cash_yuan??card.command.cash_yuan,
   amounts_yuan};
- return <WealthStepContext.Provider value={{taskId:card.task_id,instruction:card.instruction?.id===restoredInstruction.current?undefined:card.instruction,draft:saveDraft,completed,active,register,complete,invalidate,backtrack,reopenedStage:card.reopen_stage,shown}}><section ref={root} id={`nova-wealth-${card.task_id}`} className="nova-wealth-card wealth-page" aria-label={taskTitle}>
+ return <WealthStepContext.Provider value={{taskId:card.task_id,instruction:card.instruction?.id===restoredInstruction.current?undefined:card.instruction,draft:saveDraft,completed,active,register,complete,invalidate,backtrack,reopenedStage:card.reopen_stage,shown}}><WealthFormOptionsContext.Provider value={card.form_options}><section ref={root} id={`nova-wealth-${card.task_id}`} className="nova-wealth-card wealth-page" aria-label={taskTitle}>
   <div className="nova-wealth-task-head"><div><h3>{taskTitle}</h3><small>{card.paused?'已暂停':card.closed?'草稿已放弃':readOnly?'比赛模拟 · 查询结果':completed.includes('trade')?'比赛模拟 · 已完成':card.execution_submitted?'比赛模拟 · 已提交，待核对结果':'比赛模拟 · 待本人核对'}</small></div><button className="secondary" onClick={()=>setExpanded(v=>!v)}>{expanded?'折叠':'展开'}</button>{!card.closed&&!card.execution_plan_id&&<button className="nova-card-remove" aria-label="移除理财草稿" disabled={disabled} onClick={async()=>{if(await confirm('移除理财草稿？','移除这个未提交的理财草稿，不会删除已有成交。','确认移除'))void updateNovaWealthCard(current.current,{closed:true}).then(onUpdated).catch(e=>setError(wealthRequestFailure(e)));}}>×</button>}</div>
   {/* 回到之前的步骤统一点进度条上已完成的节点（会先确认回退，未提交的方案随之失效），卡上不再单独提供“修改未提交方案”。 */}
   {/* 不再提供“更多操作”菜单；已暂停的旧卡片仍可在这里恢复，避免卡住。 */}
@@ -142,5 +143,5 @@ export default function NovaWealthCard({card,userId,disabled,onUpdated,onActivit
    <fieldset disabled={!!card.pending_backtrack}>{card.command.kind==='clarify'?<p>{card.command.question}</p>:recovered?<RecoveredPlan id={recovered} onPrepared={persist} onActivity={activity}/>:<Wealth accounts={[]} revision={revision} onActivity={activity} userId={userId} agentCommand={command} agentContext={card.context_id} agentTaskId={card.task_id} agentRequestId={card.request_id} agentSelection={card.view_context?.selected_products} onSwitchWorkflow={target=>void switchWorkflow(target)} agentCard={cardType?card:undefined} onCardChange={cardType?changeCard:undefined} agentReassess={card.reassess_open} agentRiskAnswers={card.view_context?.risk_answers} onView={saveDraft} onPrepared={persist}/>}</fieldset>
   </div>}
   {card.pending_backtrack&&<Modal className="nova-confirm-overlay" scope="wealth wealth-page"><section role="dialog" aria-modal="true" aria-label="确认回退步骤" className="wealth-step-card" data-wealth-backtrack-confirm><h4>回到“{card.pending_backtrack.label}”？</h4><p>将重新处理：{card.pending_backtrack.invalidated.map(s=>stepLabels[s]??s).join(' → ')}。</p><p>受影响的后续输入、建议和旧交易确认将重置，需要重新填写和核对。其他无依赖的选择保留；已成交或已到账阶段不能回退。</p><button disabled={disabled} onClick={()=>decideBacktrack(false)}>取消，保留当前步骤</button><button disabled={disabled} onClick={()=>decideBacktrack(true)}>确认回退并重置</button></section></Modal>}
- </section></WealthStepContext.Provider>;
+ </section></WealthFormOptionsContext.Provider></WealthStepContext.Provider>;
 }

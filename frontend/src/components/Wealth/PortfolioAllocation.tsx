@@ -4,6 +4,7 @@ import styles from './PortfolioAllocation.module.css';
 import { beijingTime } from '../../utils/time';
 import { fenRatio, percentToRatio, ratioToPercent, ratioFen, portfolioExplanation, isIntegerPercentageRatio } from '../../services/wealthPortfolio';
 import { formatFen } from '../../utils/money';
+import { useWealthLabels } from './formOptions';
 export interface PortfolioAllocationProps {
   plan: PortfolioPlan | null; snapshot?: PortfolioSnapshot | null; modelView?: PortfolioModelView | null;
   loading?: boolean; error?: string | null; readOnly?: boolean; controlHint?: string; contextId: string;
@@ -13,10 +14,10 @@ export interface PortfolioAllocationProps {
   showProductEditor?: boolean;modelOnly?:boolean;
   assetTotals?: { available_cash_fen: number | null; held_fen: number | null } | null;
 }
-const names = { cash_management: '活钱', stable: '稳健', growth: '进取' };
 const yuan = (fen: number | null | undefined) => fen == null ? '未知' : formatFen(fen);
 const percent = (ratio: string | number) => `${(Number(ratio) * 100).toFixed(3).replace(/0+$/, '').replace(/\.$/, '')}%`;
 export default function PortfolioAllocation({ plan, snapshot, modelView, assetTotals, loading = false, error, readOnly = false, controlHint, contextId, onAdjust, onPreferenceChange, onAccepted, showProductEditor = true,modelOnly=false }: PortfolioAllocationProps) {
+  const names = useWealthLabels('pool');
   const [accepted, setAccepted] = useState<PortfolioPlan | null>(plan);
   const [draft, setDraft] = useState(''); const [preference, setPreference] = useState('');
   const [pending, setPending] = useState(false); const [failure, setFailure] = useState<string | null>(null);

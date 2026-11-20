@@ -9,6 +9,7 @@ from ...models.nova_conversation import NovaConversationORM
 from ...integrations.wealth_authorization import WealthPolicyError
 from ...integrations.wealth_authorization import lock_profile
 from . import wealth_steps
+from ...domain.wealth_card_form import form_options
 
 
 def reject(message, code='WEALTH_AGENT_CONFLICT', status=409):
@@ -38,6 +39,8 @@ async def cards(db, user, session):
         if card.get('command', {}).get('kind') == 'planning':
             from .wealth_form import card_extras
             card['form_extras'] = card_extras(card)
+        # 卡上下拉框的可选项与模型读卡时 options 中的相同（唯一定义在 domain.wealth_card_form）。
+        card['form_options'] = form_options(card.get('command', {}).get('kind'))
     return result
 
 

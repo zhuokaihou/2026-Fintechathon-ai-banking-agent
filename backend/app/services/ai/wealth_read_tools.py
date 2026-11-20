@@ -10,10 +10,11 @@ from typing import Literal
 from pydantic import Field, model_validator
 
 from ...schemas.nova import StrictModel
+from ...domain import wealth_card_form as form
 from .grounding import money
 
 MAX_PRODUCTS = 10
-CATEGORY = Literal['quick_redeem', 'bank_wealth', 'bond_fund', 'mixed_fund', 'equity_fund']
+CATEGORY = form.literal('category')
 
 
 def _bank():
@@ -41,8 +42,7 @@ class ProductSearchArguments(StrictModel):
     mode: Literal['category', 'name', 'general'] = Field(description=(
         'category 按产品类别筛选；name 按产品名称、简称或代码检索；general 不限类别的一般候选'))
     category: CATEGORY | None = Field(default=None, description=(
-        'mode=category 时必填：quick_redeem 可快速赎回、bank_wealth 银行理财、bond_fund 债券基金、'
-        'mixed_fund 混合基金、equity_fund 股票/权益基金；用户未指定类别时不要猜'))
+        'mode=category 时必填，与理财卡上“产品类别”的选项相同：' + form.describe('category') + '；用户未指定类别时不要猜'))
     name_query: str | None = Field(default=None, min_length=1, max_length=120, description=(
         'mode=name 时必填：具有辨识作用的名称核心关键词或代码，多个关键词用空格分隔；不补全、不加类别泛称'))
 
@@ -59,7 +59,7 @@ class ProductSearchArguments(StrictModel):
 
 class ProductDetailArguments(StrictModel):
     product_id: str = Field(min_length=1, max_length=120, description='产品代码，须来自本轮查询结果、持仓或已有任务卡')
-    period: Literal['1m', '3m', '1y'] = Field(default='1y', description='净值表现区间：1m 近一月、3m 近三月、1y 近一年')
+    period: form.literal('chart_period') = Field(default='1y', description='净值表现区间：' + form.describe('chart_period'))
 
 
 class ProductCompareArguments(StrictModel):
@@ -77,7 +77,7 @@ class EmptyArguments(StrictModel):
 
 
 class ReturnsArguments(StrictModel):
-    period: Literal['day', 'month', 'year', 'cumulative'] = Field(default='day', description=(
+    period: form.literal('period') = Field(default='day', description=(
         '整体收益周期：day 北京时间昨日、month 近一月、year 近一年、cumulative 累计；未指定时为 day'))
 
 

@@ -35,6 +35,7 @@ import StructuredPortfolioReview from './StructuredPortfolioReview';
 import './structuredActions.css';
 import {manualDrafts,agentDrafts,draftScope} from '../../services/wealthManualDraft';
 import {useManualDraft} from './useManualDraft';
+import {useWealthChoices} from './formOptions';
 type ResultSlot='planning'|'positions'|'returns'|'product'|'redemption'|'comparison';
 const resultSlot=(action:ActionName):ResultSlot=>action==='list_positions'?'positions':action==='show_wealth_returns'?'returns':action==='show_product_detail'?'product':action==='preview_redemption'?'redemption':action==='compare_products'?'comparison':'planning';
 const resultTitles:Record<ResultSlot,string>={planning:'规划与推荐结果',positions:'持仓查询结果',returns:'收益查询结果',product:'产品资料查询结果',redemption:'赎回核对结果',comparison:'产品比较结果'};
@@ -45,6 +46,7 @@ const STALE_PLAN_FACTS=['PORTFOLIO_FACTS_STALE','PORTFOLIO_HOLDING_PERMISSION_ST
 
 export default function StructuredActionPanel({userId,revision,onActivity,agentCommand,agentContext,agentTaskId,agentRequestId,agentSelection,onSwitchWorkflow,agentCard,onCardChange,onView,onPrepared}:{userId:string;revision:number;onActivity:()=>void;agentCommand?:NovaWealthCommand;agentContext?:string;agentTaskId?:string;agentRequestId?:string;agentSelection?:NovaWealthView['selected_products'];onSwitchWorkflow?:(target:'planning'|'recommend')=>void;agentCard?:NovaWealthCard;onCardChange?:(changes:Record<string,unknown>)=>Promise<void>;onView?:(view:Partial<NovaWealthView>)=>void;onPrepared?:(id:string)=>Promise<void>}){
   const [draftStore]=useState(()=>agentCommand?new ManualDraftStore():manualDrafts);
+  const searchModes=useWealthChoices('search_mode'),categories=useWealthChoices('category');
   useEffect(()=>{if(!agentTaskId||draftStore===manualDrafts)return;agentDrafts.set(agentTaskId,draftStore);return()=>{if(agentDrafts.get(agentTaskId)===draftStore)agentDrafts.delete(agentTaskId);};},[agentTaskId,draftStore]);
   const commandApplied=useRef<string|null>(null);
   const [facts,setFacts]=useState<{owner:string;assets:w.Assets;products:w.Product[];tasks:w.WealthTask[];accountId:string}|null>(null);
@@ -445,8 +447,8 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentC
         :<label>办理方式<select disabled={executionActive} value={workflow} onChange={e=>changeWorkflow(e.target.value as 'planning'|'target')}><option value="planning">理财规划</option><option value="target">目标产品推荐</option></select></label>}
       {workflow==='planning'?<><p>根据本人授权资产和正式风险评估，使用资产配置模型生成整体方案及配置比例。</p>{!(serverForm&&planningBaseline)&&<button disabled={executionActive} onClick={()=>{if(serverForm)change({});else void run('plan_portfolio',{});}}>生成理财规划</button>}</>:<>
         <p>请选择希望购买的产品类别，或填写产品名称、代码进行匹配。</p>
-        <label>匹配方式<select value={mode==='name'?'name':'category'} onChange={e=>{if(serverForm)change({search_mode:e.target.value});else setMode(e.target.value);}}><option value="category">按类别</option><option value="name">按产品名称或代码</option></select></label>
-        {mode==='name'?<label>产品名称或代码<input aria-label="推荐产品名称或代码" value={nameQuery} onChange={e=>setNameQuery(e.target.value)}/></label>:<label>产品类别<select value={category} onChange={e=>{if(serverForm)change({category:e.target.value});else setCategory(e.target.value);}}>{agentCommand&&!category&&<option value="" disabled>请选择产品类别</option>}<option value="quick_redeem">可快速赎回</option><option value="bank_wealth">银行理财</option><option value="bond_fund">债券基金</option><option value="mixed_fund">混合基金</option><option value="equity_fund">权益基金</option></select></label>}
+        <label>匹配方式<select value={mode==='name'?'name':'category'} onChange={e=>{if(serverForm)change({search_mode:e.target.value});else setMode(e.target.value);}}>{searchModes.map(choice=><option key={choice.value} value={choice.value}>{choice.label}</option>)}</select></label>
+        {mode==='name'?<label>产品名称或代码<input aria-label="推荐产品名称或代码" value={nameQuery} onChange={e=>setNameQuery(e.target.value)}/></label>:<label>产品类别<select value={category} onChange={e=>{if(serverForm)change({category:e.target.value});else setCategory(e.target.value);}}>{agentCommand&&!category&&<option value="" disabled>请选择产品类别</option>}{categories.map(choice=><option key={choice.value} value={choice.value}>{choice.label}</option>)}</select></label>}
         <button disabled={mode==='name'?!nameQuery.trim():!category} onClick={match}>匹配产品</button>
       </>}
       </AgentStepCard>{pending==='planning'&&<p role="status">{workflow==='planning'?'正在计算整体配置…':'正在匹配产品…'}，请等待当前请求完成。</p>}{renderResult('planning')}

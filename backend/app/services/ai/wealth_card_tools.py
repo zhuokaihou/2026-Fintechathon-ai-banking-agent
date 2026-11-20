@@ -9,9 +9,10 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
+from ...domain import wealth_card_form as form
 from ...schemas.nova import StrictModel
 
-CATEGORY = Literal['quick_redeem', 'bank_wealth', 'bond_fund', 'mixed_fund', 'equity_fund']
+CATEGORY = form.literal('category')
 ADVANCE = {'none': 'none', 'next_step': 'continue', 'preview': 'prepare', 'next_batch': 'next_batch'}
 
 PURCHASE_STEPS = Literal['match', 'candidates', 'selected', 'amounts', 'purchase_review']
@@ -83,8 +84,7 @@ class _TaskAction(StrictModel):
 
 class PurchaseTaskArguments(_TaskAction):
     category: CATEGORY | None = Field(default=None, description=(
-        '按类别展示候选：quick_redeem 可快速赎回、bank_wealth 银行理财、bond_fund 债券基金、'
-        'mixed_fund 混合基金、equity_fund 股票/权益基金；用户未指定类别时留空，不要猜'))
+        '卡上“产品类别”下拉框，按类别展示候选：' + form.describe('category') + '；用户未指定类别时留空，不要猜'))
     name_query: str | None = Field(default=None, min_length=1, max_length=120, description=(
         '按名称或代码打开候选：名称核心关键词，多个用空格分隔；不补全、不加类别泛称'))
     items: list[PurchaseItem] = Field(default_factory=list, max_length=4, description=(
@@ -107,8 +107,8 @@ class PurchaseTaskArguments(_TaskAction):
 
 
 class PlanningTaskArguments(_TaskAction):
-    budget_field: Literal['reserve', 'invest', 'total'] | None = Field(default=None, description=(
-        'budget_fen 的含义：reserve 保留现金、invest 本次新增投资、total 总投资；用户没说明时留空'))
+    budget_field: form.literal('budget_field') | None = Field(default=None, description=(
+        'budget_fen 填在卡上哪一项：' + form.describe('budget_field') + '（本次投资仅指新增现金）；用户没说明时留空'))
     budget_fen: int | None = Field(default=None, ge=1, le=2_000_000_000, description=(
         '用户本轮明确给出的规划金额，人民币整数分；不要猜预算'))
     products: list[ProductRef] = Field(default_factory=list, max_length=4, description='本人明确选入规划的产品')
@@ -125,8 +125,7 @@ class PlanningTaskArguments(_TaskAction):
 
 
 class RedemptionQuantity(StrictModel):
-    type: Literal['units', 'market_value', 'holding_ratio'] = Field(description=(
-        'units 按份额、market_value 按持仓市值、holding_ratio 按持仓比例'))
+    type: form.literal('input_mode') = Field(description='卡上“输入方式”：' + form.describe('input_mode'))
     units: str | None = Field(default=None, pattern=r'^\d+(\.\d{1,6})?$', description='type=units 时的份额')
     market_value_fen: int | None = Field(default=None, ge=1, le=2_000_000_000, description='type=market_value 时的金额，整数分')
     holding_ratio_percent: str | None = Field(default=None, pattern=r'^\d+(\.\d{1,4})?$', description='type=holding_ratio 时的百分比，如 50 表示 50%')
@@ -145,7 +144,7 @@ class RedemptionTaskArguments(_TaskAction):
     product: ProductRef | None = Field(default=None, description=(
         '要赎回的持仓：持仓查询结果或卡片中的产品代码，或持仓卡上的显示序号；未指定时由本人在持仓卡勾选'))
     quantity: RedemptionQuantity | None = Field(default=None, description='用户本轮明确给出的赎回数量；未给出时留空')
-    mode: Literal['standard', 'quick'] = Field(default='standard', description='standard 普通赎回；quick 快速赎回')
+    mode: form.literal('redemption_mode') = Field(default='standard', description='卡上“赎回方式”：' + form.describe('redemption_mode'))
     advance: Literal['none', 'next_step', 'preview'] = 'none'
     back_to_step: REDEMPTION_STEPS | None = None
 
@@ -156,8 +155,8 @@ class RedemptionTaskArguments(_TaskAction):
 
 
 class ReturnsCardArguments(StrictModel):
-    period: Literal['day', 'month', 'year', 'cumulative'] = Field(default='day', description=(
-        'day 北京时间昨日、month 近一月、year 近一年、cumulative 累计'))
+    period: form.literal('period') = Field(default='day', description=(
+        '卡上“收益统计”：' + form.describe('period') + '；昨日按北京时间'))
 
 
 class ProductViewArguments(StrictModel):

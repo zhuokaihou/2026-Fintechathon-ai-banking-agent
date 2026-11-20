@@ -12,13 +12,13 @@ import re
 from copy import deepcopy
 from uuid import uuid4
 
+from ...domain import wealth_card_form
 from ...models.wealth import WealthConversationORM
 
 FORM_KINDS = {'recommend', 'purchase', 'planning'}
 REDEEM_KINDS = {'redeem', 'positions'}
 EDITABLE_KINDS = FORM_KINDS | REDEEM_KINDS
 POOL_STAGES = ('cash_management', 'stable', 'growth')
-POOL_NAMES = {'cash_management': '活钱候选池', 'stable': '稳健候选池', 'growth': '进取候选池'}
 
 
 # --------------------------------------------------------------------------- 银行动作
@@ -201,7 +201,7 @@ def selection_hint(plan: dict | None, reserve: int | None, selected_buckets: lis
         return {**empty, 'description': '资产或现金安排已变化，请重新核实后查看需要选择的候选池。', 'warning': '请先核实现金安排与持仓资料。'}
     required = [bucket for i, bucket in enumerate(POOL_STAGES) if budget['purchases'][i] > 0]
     missing = [bucket for bucket in required if bucket not in selected_buckets]
-    pools = lambda buckets: '、'.join(POOL_NAMES[b] for b in buckets)
+    pools = lambda buckets: '、'.join(wealth_card_form.pool_name(b) for b in buckets)
     if required:
         description = f"请从{pools(required)}中{'各' if len(required) > 1 else ''}至少选择一只产品。"
         description += ('填写现金安排后，需要选择的候选池会自动更新。' if reserve is None else

@@ -6,6 +6,7 @@ from dataclasses import replace
 from . import debug_trace, task_graph, task_graph_status
 from .llm import LLMError
 from .nova_tools import ToolContext
+from .task_cards import READ_ONLY_SCHEMA, TOOL_NAME as CARD_TOOL
 
 
 MAX_NODE_STEPS = 8
@@ -31,8 +32,8 @@ NODE_RULES = {
 }
 
 
-# 每个查询、办理节点都可以读取已结束任务的记录。
-COMMON_TOOLS = {'read_task_history'}
+# 每个查询、办理节点都可以读取已结束任务的记录，也都可以读取任务卡（不写卡的节点只拿到只读形态）。
+COMMON_TOOLS = {'read_task_history', CARD_TOOL}
 
 
 def _tools_for(node: dict, catalog: dict, allowed: set[str]) -> set[str]:
@@ -41,6 +42,13 @@ def _tools_for(node: dict, catalog: dict, allowed: set[str]) -> set[str]:
               for item in (business['queries'] if node['kind'] == 'query' else
                            [*business['queries'], *business['operations']])} & allowed)
     return tools | (COMMON_TOOLS & allowed) if tools else tools
+
+
+def _card_writable(node: dict, catalog: dict) -> bool:
+    """Only non-query nodes whose domains register the card tool as an operation may write cards."""
+    return node['kind'] != 'query' and any(
+        item['tool'] == CARD_TOOL for business in catalog['businesses'] if business['domain'] in node['domains']
+        for item in business['operations'])
 
 
 def _ready_all(graph: dict) -> list[dict]:
@@ -390,7 +398,9 @@ class _Run:
         """Run a query or prepare node inside `messages` until the server accepts finish_node."""
         from .nova import TOOL_REGISTRY, execute_tool
         # 节点相关的工具+finish_node工具
-        schemas = [TOOL_REGISTRY[name]['schema'] for name in sorted(tools)] + [FINISH_NODE]
+        read_only_card = CARD_TOOL in tools and not _card_writable(node, self.catalog)
+        schemas = [READ_ONLY_SCHEMA if name == CARD_TOOL and read_only_card else TOOL_REGISTRY[name]['schema']
+                   for name in sorted(tools)] + [FINISH_NODE]
         prepare = node['kind'] == 'prepare'
         before = await task_graph_status.card_states(self.context) if prepare else {}
         node_results = [item for item in graph['node_results'] if item['node_id'] == node['id']]
@@ -427,6 +437,8 @@ class _Run:
                 elif name not in tools:
                     value = {'error': 'GRAPH_TOOL_NOT_ALLOWED'}
                     node['status'] = 'failed'
+                elif read_only_card and name == CARD_TOOL and arguments.get('action') != 'read':
+                    value = {'error': 'CARD_READ_ONLY', 'message': '本节点只能读取任务卡；新建或修改任务卡属于 prepare 节点。'}
                 else:
                     argument_text = json.dumps(arguments, ensure_ascii=False, sort_keys=True)
                     request_id = hashlib.sha256(
@@ -451,7 +463,7 @@ class _Run:
                     context = replace(context, session_version=value['session_version'])
                 self.result.update({key: value[key] for key in ('session_id', 'session_version', 'transfer_tasks',
                     'collection_cards', 'wealth_cards', 'calendar_tasks', 'shop_tasks') if key in value})
-                if _settled(value):
+                if _settled(value) and not (read_only_card and name == CARD_TOOL):
                     referenced.extend(_referenced_ids(arguments))
             if save:
                 self.context = context

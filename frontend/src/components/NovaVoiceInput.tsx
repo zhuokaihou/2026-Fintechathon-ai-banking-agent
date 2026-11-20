@@ -70,7 +70,7 @@ export default function NovaVoiceInput({disabled,cancelSignal,onText,onBusy,onPh
         try{
           const text=await transcribeVoice(new Blob(chunks,{type:device.mimeType||mime||'audio/webm'}),controller.signal);
           if(!live.current||generation.current!==id||controller.signal.aborted)return;
-          setNotice(callbacks.current.onText(text)?'已发送给 NOVA，任务卡变更请核对卡片。':'识别结果过长或当前无法发送，请重试。');
+          setNotice(callbacks.current.onText(text)?'':'识别结果过长或当前无法发送，请重试。');
         }catch(error){
           if(live.current&&generation.current===id&&!controller.signal.aborted){
             const detail=(error as {response?:{data?:{detail?:{message?:string}}}})?.response?.data?.detail;

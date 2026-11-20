@@ -11,8 +11,8 @@ import { displayedShare, groupMessage, performanceText, selectionForScope, toggl
 import {candidateStage} from './stepFlow';
 import type { ProductSelectionState } from './productSelection';
 import './productPicker.css';
+import {useWealthLabels} from './formOptions';
 
-const bucketNames: Record<string, string> = { cash_management: '活钱', stable: '稳健', growth: '进取' };
 const feeRate = (rate: string | null) => rate == null ? '未提供' : `${(Number(rate) * 100).toLocaleString('zh-CN', { maximumFractionDigits: 4 })}%`;
 
 interface Props {
@@ -27,6 +27,7 @@ interface Props {
   requiredBuckets?:string[];
 }
 export default function ProductPicker({ groups, scopeKey, selection, onSelectionChange, onRefreshGroup, onContinue, loadDetail, loadComparison, busy = false, error,selectionLocked=false, showBuckets = true,selectionDescription,allowEmptySelection=false,beforeContinue,continueDisabled=false,planningRefresh=false,requiredBuckets }: Props) {
+  const bucketNames = useWealthLabels('pool');
   const state = selectionForScope(selection, scopeKey);
   const [detailId, setDetailId] = useState<{id:string;version:number} | null>(null);
   const [comparing, setComparing] = useState(false);
@@ -84,6 +85,7 @@ function BucketTabsStep({groups,satisfied,countOf,onAdvance,renderGroup}:{groups
   satisfied:(group:CandidateGroup)=>boolean;countOf:(group:CandidateGroup)=>number;
   onAdvance:(group:CandidateGroup)=>void;renderGroup:(group:CandidateGroup)=>ReactNode}){
   const context=useContext(WealthStepContext);
+  const bucketNames=useWealthLabels('pool');
   const stages=groups.map(group=>group.bucket as string);
   const stageKey=stages.join('|');
   const [tab,setTab]=useState(stages[0]);

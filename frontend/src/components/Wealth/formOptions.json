@@ -1,0 +1,142 @@
+{
+  "search_mode": {
+    "label": "匹配方式",
+    "choices": [
+      {
+        "value": "category",
+        "label": "按类别"
+      },
+      {
+        "value": "name",
+        "label": "按产品名称或代码"
+      }
+    ]
+  },
+  "category": {
+    "label": "产品类别",
+    "choices": [
+      {
+        "value": "quick_redeem",
+        "label": "可快速赎回"
+      },
+      {
+        "value": "bank_wealth",
+        "label": "银行理财"
+      },
+      {
+        "value": "bond_fund",
+        "label": "债券基金"
+      },
+      {
+        "value": "mixed_fund",
+        "label": "混合基金"
+      },
+      {
+        "value": "equity_fund",
+        "label": "权益基金"
+      }
+    ]
+  },
+  "budget_field": {
+    "label": "规划资金填写项",
+    "choices": [
+      {
+        "value": "reserve",
+        "label": "保留现金金额"
+      },
+      {
+        "value": "invest",
+        "label": "本次投资金额"
+      },
+      {
+        "value": "total",
+        "label": "总投资金额"
+      }
+    ]
+  },
+  "pool": {
+    "label": "候选池",
+    "choices": [
+      {
+        "value": "cash_management",
+        "label": "活钱"
+      },
+      {
+        "value": "stable",
+        "label": "稳健"
+      },
+      {
+        "value": "growth",
+        "label": "进取"
+      }
+    ]
+  },
+  "input_mode": {
+    "label": "输入方式",
+    "choices": [
+      {
+        "value": "units",
+        "label": "按份额"
+      },
+      {
+        "value": "market_value",
+        "label": "按持仓市值（元）"
+      },
+      {
+        "value": "holding_ratio",
+        "label": "按持仓比例（%）"
+      }
+    ]
+  },
+  "redemption_mode": {
+    "label": "赎回方式",
+    "choices": [
+      {
+        "value": "standard",
+        "label": "普通赎回"
+      },
+      {
+        "value": "quick",
+        "label": "快速赎回（须符合银行合同）"
+      }
+    ]
+  },
+  "period": {
+    "label": "收益统计",
+    "choices": [
+      {
+        "value": "day",
+        "label": "昨日收益"
+      },
+      {
+        "value": "month",
+        "label": "近一月收益"
+      },
+      {
+        "value": "year",
+        "label": "近一年收益"
+      },
+      {
+        "value": "cumulative",
+        "label": "累计收益"
+      }
+    ]
+  },
+  "chart_period": {
+    "label": "净值观察范围",
+    "choices": [
+      {
+        "value": "1m",
+        "label": "近一月"
+      },
+      {
+        "value": "3m",
+        "label": "近三月"
+      },
+      {
+        "value": "1y",
+        "label": "近一年"
+      }
+    ]
+  }
+}

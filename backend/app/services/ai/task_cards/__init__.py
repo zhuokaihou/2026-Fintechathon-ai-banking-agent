@@ -192,6 +192,23 @@ TOOL_DESCRIPTION = (
 )
 
 
+class ReadTaskCardArguments(BaseModel):
+    """manage_task_card 的只读形态：不办理写卡的节点（查询等）也能读到卡片的全部字段与可选项。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    action: Literal["read"] = Field(description="只能读取卡片当前内容；省略 card_id 时列出该类未完成卡片")
+    card_type: Literal[CARD_TYPE_NAMES] = ManageTaskCardArguments.model_fields["card_type"]
+    card_id: str | None = Field(default=None, min_length=1, max_length=64, description=(
+        "要读取的卡片 card_id，取自可信未完成任务列表；省略时列出该类未完成卡片"))
+
+
+READ_ONLY_SCHEMA = {"type": "function", "function": {
+    "name": TOOL_NAME,
+    "description": ("只读取任务卡：返回与本人在卡上看到的一致的内容——fields 各控件当前值、options 中各下拉框与候选的全部可选项、"
+                    "missing_fields 缺失项及业务状态。回答卡上有什么、能选什么时先读卡；本节点不能新建、修改或撤销任务卡。"),
+    "parameters": ReadTaskCardArguments.model_json_schema()}}
+
+
 def tool_registry() -> dict:
     return {TOOL_NAME: {
         "schema": {"type": "function", "function": {

@@ -11,8 +11,18 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from ....domain import wealth_card_form as form
 from .base import CardContext, TaskCardError
 from .. import wealth_card_tools as tools
+
+# 写卡字段的取值范围与卡上控件的可选项同源（domain.wealth_card_form）。
+SEARCH_MODE = form.literal("search_mode")
+BUDGET_FIELD = form.literal("budget_field")
+POOL = form.literal("pool")
+INPUT_MODE = form.literal("input_mode")
+REDEMPTION_MODE = form.literal("redemption_mode")
+RETURN_PERIOD = form.literal("period")
+CHART_PERIOD = form.literal("chart_period")
 
 KIND_TYPES = {"recommend": "wealth_purchase", "purchase": "wealth_purchase", "clarify": "wealth_purchase",
               "planning": "wealth_planning", "positions": "wealth_redemption", "redeem": "wealth_redemption",
@@ -29,8 +39,8 @@ def _backtrack_alone(changes: BaseModel) -> None:
 
 class PurchaseChanges(BaseModel):
     model_config = STRICT
-    search_mode: Literal["category", "name"] | None = Field(default=None, description=(
-        "卡上“匹配方式”下拉框：category 按类别、name 按名称或代码。只切换方式、还没有类别或名称时也可单独填写"))
+    search_mode: SEARCH_MODE | None = Field(default=None, description=(
+        "卡上“匹配方式”下拉框：" + form.describe("search_mode") + "。只切换方式、还没有类别或名称时也可单独填写"))
     category: tools.CATEGORY | None = tools.PurchaseTaskArguments.model_fields["category"]
     name_query: str | None = tools.PurchaseTaskArguments.model_fields["name_query"]
     items: list[tools.PurchaseItem] = tools.PurchaseTaskArguments.model_fields["items"]
@@ -51,15 +61,15 @@ class PurchaseChanges(BaseModel):
 
 class PlanningChanges(BaseModel):
     model_config = STRICT
-    budget_field: Literal["reserve", "invest", "total"] | None = tools.PlanningTaskArguments.model_fields["budget_field"]
+    budget_field: BUDGET_FIELD | None = tools.PlanningTaskArguments.model_fields["budget_field"]
     budget_fen: int | None = tools.PlanningTaskArguments.model_fields["budget_fen"]
     products: list[tools.ProductRef] = tools.PlanningTaskArguments.model_fields["products"]
     selection: Literal["add", "replace", "remove"] = Field(default="add", description="products 与卡上已选产品的关系")
     advance: Literal["none", "next_step", "preview", "next_batch"] = Field(default="none", description=(
         "本人明确要求推进时填写：next_step 下一步（在规划资金步骤即按已选产品和规划资金生成配置方案），preview 生成核对预览，"
         "next_batch 换一批候选"))
-    batch_bucket: Literal["cash_management", "stable", "growth"] | None = Field(default=None, description=(
-        "advance=next_batch 时要换一批的候选池；不填时换当前步骤所在的候选池"))
+    batch_bucket: POOL | None = Field(default=None, description=(
+        "advance=next_batch 时要换一批的候选池（" + form.describe("pool") + "）；不填时换当前步骤所在的候选池"))
     back_to_step: tools.PLANNING_STEPS | None = Field(default=None, description="本人明确要求回到已完成的步骤时填写")
 
     @model_validator(mode="after")
@@ -81,13 +91,13 @@ class HoldingChange(BaseModel):
     candidate_index: int | None = Field(default=None, ge=1, le=60, description="或卡上持仓的显示序号，从1开始")
     product_id: str | None = Field(default=None, min_length=1, max_length=120, description=(
         "或产品代码（同一产品只有一笔持仓时可用）"))
-    input_mode: Literal["units", "market_value", "holding_ratio"] | None = Field(default=None, description=(
-        "输入方式：units 按份额，market_value 按持仓市值（元），holding_ratio 按本只持仓比例（%）；"
+    input_mode: INPUT_MODE | None = Field(default=None, description=(
+        "卡上“输入方式”：" + form.describe("input_mode") + "（比例指本只持仓的比例）；"
         "“全部赎回”“赎回100%”用 holding_ratio 且 value=100"))
     value: str | None = Field(default=None, pattern=r"^\d+(\.\d{1,6})?$", description=(
         "与 input_mode 对应的数值：份额、元或百分比数字（100 表示 100%）"))
-    redemption_mode: Literal["standard", "quick"] | None = Field(default=None, description=(
-        "赎回方式：standard 普通赎回，quick 快速赎回（须符合银行合同）"))
+    redemption_mode: REDEMPTION_MODE | None = Field(default=None, description=(
+        "卡上“赎回方式”：" + form.describe("redemption_mode")))
 
     @model_validator(mode="after")
     def one_reference(self):
@@ -131,8 +141,8 @@ class RiskChanges(BaseModel):
 
 class ReturnsChanges(BaseModel):
     model_config = STRICT
-    period: Literal["day", "month", "year", "cumulative"] = Field(default="day", description=(
-        "卡上“收益统计”下拉框：day 昨日、month 近一月、year 近一年、cumulative 累计；update 时切换已有收益卡的周期"))
+    period: RETURN_PERIOD = Field(default="day", description=(
+        "卡上“收益统计”下拉框：" + form.describe("period") + "；update 时切换已有收益卡的周期"))
 
     def empty(self) -> bool:
         return False
@@ -145,8 +155,8 @@ class ViewChanges(BaseModel):
         "从某张选品或持仓卡上查看时填写那张卡的 card_id，查看卡挂在原卡下，不影响原卡的选择"))
     products: list[tools.ProductRef] = Field(default_factory=list, max_length=4, description=(
         "要查看的产品；省略时使用 from_card_id 所指卡片上已选的产品"))
-    chart_period: Literal["1m", "3m", "1y"] | None = Field(default=None, description=(
-        "产品详情卡上的“净值观察范围”：1m 近一月、3m 近三月、1y 近一年；update 时只填这一项即可切换"))
+    chart_period: CHART_PERIOD | None = Field(default=None, description=(
+        "产品详情卡上的“净值观察范围”：" + form.describe("chart_period") + "；update 时只填这一项即可切换"))
 
     @model_validator(mode="after")
     def consistent(self):
@@ -166,7 +176,6 @@ class ViewChanges(BaseModel):
 
 # --------------------------------------------------------------------------- 卡片视图
 
-POOL_NAMES = {"cash_management": "活钱候选池", "stable": "稳健候选池", "growth": "进取候选池"}
 
 
 def _shares(item: dict) -> list[dict]:
@@ -195,7 +204,9 @@ def _candidates(visible: list[dict], selected: list[dict]) -> list[dict]:
         share_ids = {share["product_id"] for share in item.get("shares") or []} or {item["product_id"]}
         picked = chosen.get(key) if key in chosen else next((pid for pid in chosen.values() if pid in share_ids), None)
         result.append({"candidate_index": index, "bucket_index": per_bucket[bucket], "option_id": item["product_id"],
-                       "label": item.get("name"), "bucket": bucket, "shares": _shares(item),
+                       "label": item.get("name"), "bucket": bucket,
+                       **({"bucket_label": form.pool_name(bucket)} if bucket in form.choices("pool") else {}),
+                       "shares": _shares(item),
                        "selected": picked is not None, **({"selected_share": picked} if picked else {}),
                        # 赎回卡上的一行持仓：持仓编号、持有与可赎份额。
                        **{key: item[key] for key in ("position_key", "units", "redeemable_units") if item.get(key)}})
@@ -203,7 +214,8 @@ def _candidates(visible: list[dict], selected: list[dict]) -> list[dict]:
 
 
 def card_view(card: dict) -> dict:
-    """卡上可见的内容：当前步骤、候选（显示序号即 candidate_index）、已选产品与金额、规划预算、赎回数量与状态。"""
+    """卡上可见的内容：当前步骤、各控件的当前值与全部可选项、候选（显示序号即 candidate_index）、已选产品与金额、
+    规划预算、赎回数量与状态。"""
     kind = (card.get("command") or {}).get("kind")
     command = card.get("command") or {}
     view = card.get("view_context") or {}
@@ -231,7 +243,7 @@ def card_view(card: dict) -> dict:
         if hint:
             # 与卡上候选池提示一致：还没选的候选池就是缺失项，警告文字作为提示。
             fields["selection_hint"] = hint.get("description")
-            missing = [f"{POOL_NAMES[bucket]}至少选择一只产品" for bucket in hint.get("missing", [])]
+            missing = [f"{form.pool_name(bucket)}至少选择一只产品" for bucket in hint.get("missing", [])]
             notice = hint.get("warning") or None
         if view.get("allocation"):
             fields["allocation"] = view["allocation"]
@@ -265,7 +277,8 @@ def card_view(card: dict) -> dict:
     return {
         "card_id": card["task_id"], "card_type": KIND_TYPES.get(kind, "wealth_purchase"), "version": card.get("version", 0),
         "status": status, "fields": fields,
-        "options": {"candidates": _candidates(view.get("visible_products") or [], selected)},
+        # options：卡上全部下拉框/切换按钮的可选项（与本人看到的相同）以及候选卡片。
+        "options": {**form.form_options(kind), "candidates": _candidates(view.get("visible_products") or [], selected)},
         "parent_card_id": card.get("parent_task_id"),
         "pending_backtrack": card.get("pending_backtrack"),
         "missing_fields": missing if open_card else [],

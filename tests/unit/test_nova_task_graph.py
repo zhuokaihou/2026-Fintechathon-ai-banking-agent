@@ -234,6 +234,31 @@ async def test_runtime_executes_ready_graph_nodes_and_persists_before_tools(cont
 
 
 @pytest.mark.asyncio
+async def test_turn_unrelated_to_tasks_answers_without_touching_the_space(context):
+    class DirectModel(GraphModel):
+        async def generate_with_tools(self, **kwargs):
+            assert [tool['function']['name'] for tool in kwargs['tools']] == ['get_current_time']
+            if not any(item.get('role') == 'tool' for item in kwargs['messages']):
+                return SimpleNamespace(data={'role': 'assistant', 'content': None, 'tool_calls': [
+                    tool_message('time-1', 'get_current_time', {})]})
+            return SimpleNamespace(data={'role': 'assistant', 'content': '你好，现在是北京时间。'})
+
+    model = DirectModel([delta(direct_reply=True)])
+    result = await nova_runtime.chat("你好，现在几点", [], model=model, context=context)
+    assert result['reply'] == "你好，现在是北京时间。" and 'task_graphs' not in result
+    assert any(item['name'] == 'get_current_time' and 'local_time' in item['result'] for item in result['tool_calls'])
+    assert await latest_snapshot(context.db, "u1", "graph-session") is None
+
+    # Mixing the flag with real updates is repaired; a repeat keeps the updates and drops the flag.
+    mixed = draft(node("n1", "查看账单", domains=["bills"]), direct_reply=True)
+    _, errors = task_graph.apply(bound_space(), mixed, CATALOG, "r2")
+    assert errors and 'direct_reply' in errors[0]
+    updated, clarification, direct = await task_graph.update(GraphModel([mixed, mixed]), [], CATALOG,
+                                                             bound_space(), "r2")
+    assert not direct and clarification is None and len(updated['graphs']) == 1
+
+
+@pytest.mark.asyncio
 async def test_invalid_graph_gets_one_repair_round_and_failure_stops_execution(context):
     cyclic = draft(node("n1", "a", depends_on=["n2"]), node("n2", "b", depends_on=["n1"]))
     model = GraphModel([cyclic, BUDGET_PLAN])
@@ -346,7 +371,7 @@ async def test_cancelled_graph_requires_a_new_graph_after_model_repair():
     repeated = draft(node("n2", "准备转账", kind="prepare", domains=["transfer"]), graph="TG-old")
     fresh = draft(node("n1", "准备转账", kind="prepare", domains=["transfer"]))
     model = GraphModel([repeated, fresh])
-    updated, clarification = await task_graph.update(model, [], CATALOG, space, "r2")
+    updated, clarification, _ = await task_graph.update(model, [], CATALOG, space, "r2")
     assert clarification is None
     assert '"status": "cancelled"' in model.graph_prompts[0]
     assert '不能续接' in model.graph_prompts[1]
@@ -986,7 +1011,7 @@ async def test_update_rejects_graph_id_outside_the_space():
     invalid = delta(continue_graphs=['TG-other'])
     model = GraphModel([invalid, invalid])
     assert await task_graph.update(model, [{'role': 'user', 'content': '继续'}], CATALOG,
-                                   bound_space(candidate), 'r2') == (None, None)
+                                   bound_space(candidate), 'r2') == (None, None, False)
     assert len(model.graph_prompts) == 2 and 'TG-other' in model.graph_prompts[1]
 
 
@@ -1230,14 +1255,14 @@ async def test_repeated_invalid_operation_is_dropped_while_valid_ones_still_appl
     mixed = draft(node("n3", "撤销收款草稿", kind="prepare", domains=["collection"]), graph="TG-old",
                   node_updates=[task_graph.NodeUpdate(graph_id="TG-old", node_id="n2", action="cancel")])
     model = GraphModel([mixed, mixed])
-    updated, clarification = await task_graph.update(model, [], catalog, space, "r2")
+    updated, clarification, _ = await task_graph.update(model, [], catalog, space, "r2")
     assert clarification is None and '跟随卡片的实时状态' in model.graph_prompts[1]
     graph = task_graph.graph_of(updated, "TG-old")
     assert statuses(graph) == {"n1": "done", "n2": "waiting_user", "n3": "planned"}
     assert len(updated['dropped']) == 1 and 'n2' in updated['dropped'][0]
 
     only_invalid = delta(node_updates=[task_graph.NodeUpdate(graph_id="TG-old", node_id="n2", action="cancel")])
-    assert await task_graph.update(GraphModel([only_invalid, only_invalid]), [], catalog, space, "r3") == (None, None)
+    assert await task_graph.update(GraphModel([only_invalid, only_invalid]), [], catalog, space, "r3") == (None, None, False)
 
 
 def test_streamed_snapshot_keeps_linked_nodes_instead_of_reading_them_as_cancelled():

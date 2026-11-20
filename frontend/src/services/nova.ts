@@ -437,6 +437,8 @@ export interface NovaWealthCard {
  /** 交易方案已有提交、成交或待核实的部分，不能再修改方案或回退。 */
  execution_submitted?:boolean;
  switched_from?:string;
+ /** 卡上下拉框与切换按钮的全部可选项；模型读卡时 options 中是同一份。 */
+ form_options?:import('../components/Wealth/formOptions').WealthFormOptions;
 }
 export const getNovaWealthCards=(session:string)=>apiClient.get<NovaWealthCard[]>(`/nova/wealth-sessions/${session}`).then(r=>r.data);
 export const updateNovaWealthCard=(card:NovaWealthCard,change:{execution_plan_id?:string;closed?:boolean;paused?:boolean;reset_draft?:boolean;backtrack_stage?:string;backtrack_token?:string;accept_backtrack?:boolean;switch_to?:'planning'|'recommend'})=>

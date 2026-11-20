@@ -4,6 +4,7 @@ import {useRef,useState,useEffect,useContext} from 'react';
 import * as w from '../../services/wealth';
 import PlanExecution from './PlanExecution';
 import {wealthRequestFailure} from '../../utils/wealthFeedback';
+import {useWealthChoices} from './formOptions';
 
 type HoldingInput={mode:string;value:string;redemption:string};
 /** serverInputs/onInputCommit：聊天赎回卡上每只持仓的输入存在卡片里，本人与模型改的是同一份，填写表按卡片显示。 */
@@ -11,6 +12,7 @@ export default function RedemptionDialog({rows,contextId,fixtureOnly,blockedAcco
   serverInputs?:Record<string,Record<string,string>>;onInputCommit?:(key:string,input:HoldingInput)=>void;
   autoPrepare?:boolean;inline?:boolean;initialInput?:{mode:string;value:string;redemption:string};novaTaskId?:string;onPrepared?:(id:string)=>Promise<void>;rows:w.PositionRow[];contextId:string;fixtureOnly:boolean;blockedAccounts?:string[];sessionId?:string;onCompleted?:(message:string)=>void;onClose:()=>void;onActivity:()=>void
 }){
+  const inputModes=useWealthChoices('input_mode'),redemptionModes=useWealthChoices('redemption_mode');
   const fromServer=()=>Object.fromEntries(Object.entries(serverInputs??{}).map(([key,value])=>[key,{mode:value.mode??'units',value:value.value??'',redemption:value.redemption??'standard'}]));
   const [inputs,setInputs]=useState<Record<string,HoldingInput>>(()=>serverInputs?fromServer():initialInput?Object.fromEntries(rows.map(r=>[r.position_key,{...initialInput}])):{});
   const editing=useRef<string|null>(null);
@@ -67,9 +69,9 @@ export default function RedemptionDialog({rows,contextId,fixtureOnly,blockedAcco
   return <Modal inline={inline} scope="wealth wealth-page" className={inline?'nova-inline-redemption':'wealth-modal'}><section className={inline?'nova-redemption-card':'card'} role={inline?'region':'dialog'} aria-modal={inline?undefined:true} aria-label="持仓赎回输入">
     {!result?<AgentStepCard stage="redemption_input" title="填写赎回数量"><h3>填写要赎回的持仓</h3><p>每只产品分别填写，填写完成后统一核对、一次本人确认和验证。不会自动均摊。</p>
       {rows.map(row=>{const input=inputs[row.position_key]??{mode:'units',value:'',redemption:'standard'};return <article key={row.position_key} className="table-operation-row"><strong>{row.product_name} · {row.account_id} · v{row.product_version}</strong><p>持有 {row.units}份 · 可赎 {row.redeemable_units}份 · 锁定 {row.locked_units} · 占用 {row.held_units}</p>
-        <label>输入方式<select aria-label={`${row.position_key}输入方式`} disabled={busy} value={input.mode} onChange={e=>{change(row.position_key,'mode',e.target.value);commit(row.position_key,{...current(row.position_key),mode:e.target.value});}}><option value="units">按份额</option><option value="market_value">按持仓市值（元）</option><option value="holding_ratio">按持仓比例（%）</option></select></label>
+        <label>输入方式<select aria-label={`${row.position_key}输入方式`} disabled={busy} value={input.mode} onChange={e=>{change(row.position_key,'mode',e.target.value);commit(row.position_key,{...current(row.position_key),mode:e.target.value});}}>{inputModes.map(choice=><option key={choice.value} value={choice.value}>{choice.label}</option>)}</select></label>
         <label>{input.mode==='units'?'赎回份额':input.mode==='market_value'?'拟赎回市值（元）':'本只持仓比例（%）'}<input aria-label={`${row.position_key}赎回输入`} inputMode="decimal" value={input.value} disabled={busy} onFocus={()=>{editing.current=row.position_key;}} onChange={e=>change(row.position_key,'value',e.target.value)} onBlur={()=>commit(row.position_key,current(row.position_key))}/></label>
-        <label>赎回方式<select value={input.redemption} disabled={busy} onChange={e=>{change(row.position_key,'redemption',e.target.value);commit(row.position_key,{...current(row.position_key),redemption:e.target.value});}}><option value="standard">普通赎回</option><option value="quick">快速赎回（须符合银行合同）</option></select></label>
+        <label>赎回方式<select value={input.redemption} disabled={busy} onChange={e=>{change(row.position_key,'redemption',e.target.value);commit(row.position_key,{...current(row.position_key),redemption:e.target.value});}}>{redemptionModes.map(choice=><option key={choice.value} value={choice.value}>{choice.label}</option>)}</select></label>
         {blockedAccounts.includes(row.account_id)&&<p>该账户已有人工接管或暂停任务，暂不可发起赎回。</p>}
       </article>;})}
       <button disabled={busy||!rows.length||rows.some(row=>!inputs[row.position_key]?.value||row.disclosure_version==null||blockedAccounts.includes(row.account_id))} onClick={()=>void prepare()}>{busy?'正在核对全部赎回…':`统一核对${rows.length}只赎回`}</button>

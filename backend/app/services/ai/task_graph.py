@@ -66,6 +66,11 @@ class SpaceDelta(BaseModel):
     clarification: str | None = Field(default=None, max_length=300, description=(
         "仅当本轮明显指向已有任务，却无法确定是哪张任务图或哪个节点时提出的问题；"
         "业务细节缺失或范围待确认不属于此处，应规划为节点。填写时不得同时修改任务空间"))
+    direct_reply: bool = Field(default=False, description=(
+        "本轮既不办理或查询业务，也不续接、修改任何已有任务（如问候、致谢、询问 NOVA 能做什么、"
+        "与银行账户无关的一般问答、询问现实当前时间）时为 true，表示无需更新任务空间、直接回答用户，"
+        "回答时可使用当前时间等基础工具；"
+        "为 true 时不得同时修改任务空间或填写 clarification"))
     rationale: str = Field(max_length=200, description="本轮为何这样更新任务空间")
 
 
@@ -83,6 +88,8 @@ SPACE_PROMPT = (
     "depends_on 可引用该图已有节点）；独立的新目标用 new_nodes 组成新图（graph 填写临时标签）。\n"
     "4. 一轮可以同时更新多张任务图；只有本轮明显在续接已有任务、却无法确定是哪张图或哪个节点时，才只填写 clarification。"
     "独立的新目标直接新建任务图：其他图中未完成的任务卡不是追问的理由，保持原样即可，不要询问是否保留或撤销。\n"
+    "5. 本轮不涉及任何业务任务、也不续接或修改已有任务时，只填写 direct_reply=true，不要为了回答而新建任务图；"
+    "需要读取账户、卡片、账单等可信数据才能回答的问题仍属于业务，应规划 query 节点。\n"
     "追问的边界：业务对象、金额等细节缺失或含糊时，优先规划节点而非追问。"
     "用户以集合或范围指代对象（例如全部或某一类对象）时，若可信查询能列出清单，就规划 query 节点取得清单，"
     "并在后续 prepare 节点逐一办理，不要追问范围；业务支持待补充草稿时，缺失字段留在任务卡上由本人补全。"
@@ -272,12 +279,21 @@ def apply(space: dict, delta: SpaceDelta, catalog: dict, request_id: str | None,
     names = {business["domain"]: business["name"] for business in catalog["businesses"]}
     domains = set(names)
     errors: list[str] = []
+    changes = bool(delta.continue_graphs or delta.node_updates or delta.new_nodes)
+    if delta.direct_reply and (changes or delta.clarification):
+        if not lenient:
+            return None, ["direct_reply 为 true 时不得同时修改任务空间或填写 clarification"]
+        # The repair round still mixed both: keep the concrete operations, drop the flag.
+        errors.append("direct_reply 与任务空间更新同时出现，已忽略 direct_reply")
+    elif delta.direct_reply:
+        return None, []
     if delta.clarification:
-        if delta.continue_graphs or delta.node_updates or delta.new_nodes:
+        if changes:
             errors.append("填写 clarification 时不得同时修改任务空间")
         return None, errors
-    if not (delta.continue_graphs or delta.node_updates or delta.new_nodes):
-        return None, ["本轮没有任何更新；请继续已有任务图、更新节点、新增节点或提出澄清问题"]
+    if not changes:
+        return None, ["本轮没有任何更新；请继续已有任务图、更新节点、新增节点、提出澄清问题，"
+                      "或在不涉及任务时填写 direct_reply=true"]
     updated = deepcopy(space)
     for graph in updated['graphs']:
         graph.pop('state', None)
@@ -420,12 +436,15 @@ def space_context(space: dict) -> list[dict]:
 
 
 async def update(client, messages: list[dict], catalog: dict, space: dict,
-                 request_id: str | None) -> tuple[dict | None, str | None]:
-    """One structured delta call plus one repair round. Returns (space, clarification)."""
+                 request_id: str | None) -> tuple[dict | None, str | None, bool]:
+    """One structured delta call plus one repair round.
+
+    Returns (space, clarification, direct_reply); direct_reply means the model judged the turn
+    unrelated to any task, so the space stays as it is and NOVA answers directly."""
     prompt = [*messages, {"role": "system", "content": SPACE_PROMPT + (
         "未结束的任务图（可信执行状态，最近的在前）：" + json.dumps(open_graphs, ensure_ascii=False)
         if (open_graphs := space_context(space)) else
-        "目前没有未结束的任务图，本轮通常新建任务图。")}]
+        "目前没有未结束的任务图；本轮涉及业务时新建任务图，不涉及任务时填写 direct_reply。")}]
     for attempt in range(2):
         try:
             # 调用模型，输出如何修改当前的space
@@ -436,26 +455,28 @@ async def update(client, messages: list[dict], catalog: dict, space: dict,
             logger.warning("NOVA task space update unavailable: %s", code)
             debug_trace.record("task_space_error", {"error": code})
             if code != "MODEL_SCHEMA_INVALID":
-                return None, None
+                return None, None, False
             prompt = [*prompt, {"role": "system", "content": "任务空间更新不符合输出格式，请严格按 schema 重新输出，不要添加额外字段。"}]
             continue
         if not isinstance(delta, SpaceDelta):
-            return None, None
+            return None, None, False
         updated, errors = apply(space, delta, catalog, request_id)
         debug_trace.record("task_space_delta", {**delta.model_dump(mode="json"), "errors": errors})
         if not errors:
             # updated:更新后的space，clarification:不知道怎么更新时向用户发出的提问
-            return updated, delta.clarification if updated is None else None
+            if delta.direct_reply:
+                return None, None, True
+            return updated, delta.clarification if updated is None else None, False
         if attempt == 1:
             # After the repair round, keep the valid operations and drop only the invalid ones.
             updated, _ = apply(space, delta, catalog, request_id, lenient=True)
             if updated is not None:
                 debug_trace.record("task_space_partial", {"dropped": updated['dropped']})
-                return updated, None
-            return None, None
+                return updated, None, False
+            return None, None, False
         prompt = [*prompt, {"role": "system", "content": "任务空间更新不合法，请修正后重新输出：" +
                             json.dumps(errors, ensure_ascii=False)}]
-    return None, None
+    return None, None, False
 
 
 def public(graph: dict | None) -> dict | None:

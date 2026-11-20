@@ -70,7 +70,8 @@ SYSTEM_PROMPT += "\n" + CARD_FOLLOWUP_PROMPT
 
 GRAPH_SYSTEM_PROMPT = (
     "你是 NOVA 银行智能体。系统会提供业务能力目录和当前对话中的任务图状态。"
-    "整个对话共享一个任务空间，每一轮都是对它的增量更新：继续已有任务图、更新已有节点、在旧图中新增节点或新建任务图；目标不明确时追问。"
+    "整个对话共享一个任务空间，每一轮都是对它的增量更新：继续已有任务图、更新已有节点、在旧图中新增节点或新建任务图；目标不明确时追问；"
+    "与任何任务都无关的问候、能力介绍或一般问答不更新任务空间，直接回答。"
     "继续旧任务时保留原图和已执行结果，只运行尚未完成的节点。"
     "每个节点只使用该节点允许的工具，读取真实工具结果后再决定下一步；本人确认、验证和付款只能由用户完成。"
     "未完成任务卡可以同时保留，包括同一业务的多张卡；引用旧卡时依据可信任务状态确认目标。"
@@ -202,6 +203,49 @@ async def llm_finish_tool(context: ToolContext, trace: list[dict], *, waiting_us
             "read_task_count": len(reads), "outcome": state["last_finish"]["outcome"]}
 
 
+# 不规划任务节点时也可使用的基础工具：无副作用、不读取本人账户或业务数据。
+DIRECT_TOOLS = ('get_current_time',)
+MAX_DIRECT_STEPS = 3
+
+
+async def _direct_reply(client, messages: list[dict], context: ToolContext, trace: list[dict],
+                        on_event=None) -> str:
+    """Answer a turn that touches no task. Only the basic tools are offered; nothing is changed."""
+    from .graph_runner import MAX_REPLY_TOKENS, _reply_failure, _tool_content
+    from .nova import TOOL_REGISTRY, execute_tool
+    tools = [TOOL_REGISTRY[name]['schema'] for name in DIRECT_TOOLS if name in TOOL_REGISTRY]
+    conversation = [*messages, {'role': 'system', 'content':
+        '本轮不涉及办理或查询业务，直接回答用户。介绍 NOVA 能做什么时依据业务能力目录；'
+        '需要现实当前时间等基础信息时调用提供的基础工具，不要凭空推测。'
+        '本轮不能查询或修改本人账户与业务，不得声称已查询、办理或修改任何业务，也不要编造账户数据。'}]
+    try:
+        for step in range(MAX_DIRECT_STEPS + 1):
+            assistant = (await client.generate_with_tools(
+                messages=conversation, tools=tools, max_tokens=MAX_REPLY_TOKENS,
+                tool_choice='auto' if step < MAX_DIRECT_STEPS else 'none')).data
+            calls = assistant.get('tool_calls') or []
+            if not calls:
+                return assistant.get('content') or ''
+            conversation.append({key: assistant[key] for key in ('role', 'content', 'tool_calls') if key in assistant})
+            for call in calls:
+                function = call.get('function') or {}
+                name = function.get('name') or ''
+                if name not in DIRECT_TOOLS:
+                    value = {'error': 'DIRECT_TOOL_NOT_ALLOWED', 'message': '本轮只能使用基础工具'}
+                else:
+                    if on_event is not None:
+                        await on_event({'type': 'tool', 'name': name})
+                    value = await execute_tool({'function': {'name': name,
+                                                             'arguments': function.get('arguments') or '{}'}}, context)
+                trace.append({'name': name, 'arguments': function.get('arguments') or '{}', 'result': value})
+                debug_trace.record('tool_call', {'name': name, 'arguments': function.get('arguments'), 'result': value})
+                conversation.append({'role': 'tool', 'tool_call_id': call.get('id'), 'content': _tool_content(value)})
+        return ''
+    except LLMError as error:
+        task_graph.logger.warning('NOVA direct reply unavailable: %s', error.code)
+        return _reply_failure(error)
+
+
 async def chat(message: str, history: list[dict], *, model=None,
                context: ToolContext, on_event=None) -> dict:
     from .nova import TOOL_REGISTRY
@@ -264,11 +308,15 @@ async def chat(message: str, history: list[dict], *, model=None,
                         view['graphs'].append(derived)
                     
                     # 返回更新后的图； 如果用户意思模糊不知道怎么更新，写clarification
-                    updated, clarification = await task_graph.update(client, messages, catalog, view,
-                                                                     context.request_id)
+                    updated, clarification, direct = await task_graph.update(client, messages, catalog, view,
+                                                                             context.request_id)
                     if clarification:
                         waiting_user = True
                         result['reply'] = clarification
+                        return result
+                    if direct:
+                        # 本轮与任何任务无关（问候、问能力、一般问答）：不动任务空间，直接回答。
+                        result['reply'] = await _direct_reply(client, messages, context, trace, on_event)
                         return result
                     if updated is not None:
                         #对于space中这一轮没做修改的graphs，会换回原来数据库中储存的版本

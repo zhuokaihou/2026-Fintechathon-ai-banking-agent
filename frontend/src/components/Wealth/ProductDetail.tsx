@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import * as w from '../../services/wealth';
 import { beijingTime } from '../../utils/time';
 import NavPerformanceChart from './NavPerformanceChart';
+import {useWealthChoices} from './formOptions';
 export interface ProductDetailData {
   risk_source_kind?:string|null;project_policy_version?:string|null;public_risk_rating?:unknown;public_nav_date_basis?:string|null;execution_source_kind?:string;
   name:string;product_id:string;identity:string;category?:string;risk_level?:number|null;latest_nav?:{nav:string;date:string};as_of:string;source?:string|{url?:string;title?:string};
@@ -15,6 +16,7 @@ export type ProductDetailLoader = (productId: string, period: string, productVer
 const bankDetail: ProductDetailLoader = (productId, period, version) => w.get<ProductDetailData>(`/products/${encodeURIComponent(productId)}/detail?period=${period}${version?`&product_version=${version}`:''}`);
 /** chartPeriod/onChartPeriod：聊天产品详情卡的观察范围存在卡片里，模型与本人改的是同一项。 */
 export default function ProductDetail({productId,productVersion,onClose,loadDetail=bankDetail,chartPeriod,onChartPeriod}:{productId:string;productVersion?:number;onClose:()=>void;loadDetail?:ProductDetailLoader;chartPeriod?:string;onChartPeriod?:(period:string)=>void}) {
+  const chartPeriods=useWealthChoices('chart_period');
   const [localPeriod,setLocalPeriod]=useState('1y');
   const period=chartPeriod??localPeriod;const setPeriod=(next:string)=>{if(onChartPeriod)onChartPeriod(next);else setLocalPeriod(next);};const [detail,setDetail]=useState<ProductDetailData|null>(null);const [error,setError]=useState('');
   useEffect(()=>{let active=true;setDetail(null);setError('');
@@ -33,7 +35,7 @@ export default function ProductDetail({productId,productVersion,onClose,loadDeta
       <p>起购 {w.money(detail.rules?.min_amount_fen)} · 持有期 {detail.rules?.holding_days ?? '未审核'}天 · 普通到账 {detail.rules?.cash_business_days ?? '未审核'}营业日</p>
       <p>{detail.risk_source_kind==='project_policy'?'项目模拟费用：':''}申购费率 {feeRate(detail.rules?.purchase_fee_rate)} · 销售服务费率 {feeRate(detail.rules?.sales_service_fee_rate)}</p>
       {detail.rules?.quick_redemption&&<p>模拟快赎：北京时间 {detail.rules.quick_redemption.start}—{detail.rules.quick_redemption.end} · {detail.rules.quick_redemption.window==='trading_day'?'交易日':'自然日'} · 每自然日限额 {w.money(detail.rules.quick_redemption.daily_limit_fen)}，成功不可撤。</p>}
-      <div role="group" aria-label="净值观察范围">{[['1m','近一月'],['3m','近三月'],['1y','近一年']].map(([key,label])=><button key={key} className="secondary" aria-pressed={period===key} onClick={()=>{setPeriod(key);}}>{label}</button>)}</div>
+      <div role="group" aria-label="净值观察范围">{chartPeriods.map(({value,label})=><button key={value} className="secondary" aria-pressed={period===value} onClick={()=>{setPeriod(value);}}>{label}</button>)}</div>
       {!activeChart?<><p>当前没有足够的可靠单位净值历史，图表和不足指标已隐藏。收益率不代替NAV。</p></>:<>{points.length<2?<p>本窗口历史不足，图表已隐藏。</p>:<><p>实际观察 {activeChart.window_start}—{activeChart.window_end} · {points.length}点{points.length===1?'；仅一个点，不连线或计算涨跌':''}</p>
         <NavPerformanceChart key={period} points={points}/></>}
         <div className="wealth-metric-grid">{Object.entries(labels).filter(([key])=>activeChart?.metrics[key]?.value_percent!=null).map(([key,label])=>{const metric=activeChart?.metrics[key];return <article key={key}><strong>{label}</strong><p>{metric?.value_percent==null?'暂无':`${metric.value_percent}%`}</p><small>{metric?.reason?reasons[metric.reason] || '资料不足':key==='volatility'?'按每年252个交易日折算的日收益波动':key==='max_drawdown'?'窗口内峰值到谷值的最大跌幅':'末值相对首值的变化'}</small></article>;})}</div><p className="hint">{activeChart.notice}</p>{activeChart.quality_flags.length>0&&<p>本窗口数据质量待核对。</p>}</>}
