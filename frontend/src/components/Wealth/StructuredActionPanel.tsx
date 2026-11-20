@@ -128,10 +128,14 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentV
     if(!serverForm||!agentCard||!ready)return;
     const form=agentCard.form??{};const view=agentCard.view_context??{visible_products:[],selected_products:[]};
     let groups:w.CandidateGroup[]=[];
-    try{groups=(form.candidate_groups??[]).map(readCandidateGroup);}catch(e){setError(wealthRequestFailure(e));}
+    // 换批后不在当前候选里的已选产品：仍计入已选，资料由服务端随卡片保存，不在候选中重新显示。
+    let kept:w.ProductCandidate[]=[];
+    try{groups=(form.candidate_groups??[]).map(readCandidateGroup);
+      if(form.selected_families?.length)kept=readCandidateGroup({status:'ok',bucket:null,filter:{mode:'general'},items:form.selected_families}).items;}
+    catch(e){setError(wealthRequestFailure(e));}
     setWorkflow(agentCard.command.kind==='planning'?'planning':'target');
     setCandidateGroups(groups);
-    if(!savingSelection)setCandidateSelection(selectRefs(emptyProductSelection(contextId),groups.flatMap(g=>g.items),view.selected_products??[]));
+    if(!savingSelection)setCandidateSelection(selectRefs(emptyProductSelection(contextId),[...groups.flatMap(g=>g.items),...kept],view.selected_products??[]));
     setMode(view.search_mode??(view.name_query?'name':'category'));setNameQuery(view.name_query??'');setCategory(view.search_category??'');
     const edit=cashEdit.current;
     if(!edit.focused&&!edit.dirty&&!edit.writes&&!planningReviewLock.current)

@@ -230,3 +230,14 @@ def test_planning_pools_refresh_by_exclusion_without_cursor():
     assert not wealth_form._refreshable('planning', {**stable, 'items': []})
     assert not wealth_form._refreshable('recommend', {'bucket': None, 'items': [BOND], 'next_cursor': None})
     assert wealth_form._refreshable('recommend', {'bucket': None, 'items': [BOND], 'next_cursor': 'cursor-1'})
+
+
+def test_selected_products_stay_selected_off_the_candidate_list():
+    """换批后已选产品不在候选里，仍从保存的资料中找到它，不需要塞回候选。"""
+    picked = {**BOND, 'bucket': 'stable'}
+    groups = [{'bucket': 'stable', 'items': [{**NEXT, 'bucket': 'stable'}]}]
+    form = {'selected_families': [picked]}
+    selected = wealth_form.enrich_selection(wealth_form._with_selected(groups, form), [{'product_id': 'F01A'}])
+    assert selected[0]['family_id'] == 'FAM-1' and selected[0]['bucket'] == 'stable'
+    assert wealth_form._selected_families(groups, form, selected) == [picked]
+    assert [v['family_id'] for v in wealth_form.visible_products(groups, selected)] == ['FAM-3']

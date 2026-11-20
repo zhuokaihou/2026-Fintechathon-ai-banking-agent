@@ -430,7 +430,7 @@ export interface NovaWealthCard {
  reopen_stage?:string;
  reassess_open?:boolean;
  /** 服务端表单：候选卡片、规划基准与配置方案；本人与 NOVA 改的是同一份，卡片按它渲染。 */
- form?:{candidate_groups?:unknown[];baseline?:unknown;portfolio?:unknown;positions_page?:unknown;error?:string|null};
+ form?:{candidate_groups?:unknown[];selected_families?:unknown[];baseline?:unknown;portfolio?:unknown;positions_page?:unknown;error?:string|null};
  /** 卡片的银行动作会话；后续核对与准备交易沿用它。 */
  action_session?:{session_id:string;version:number};
  /** 本人改变办理方式后，原卡关闭并指向新开的另一种卡。 */

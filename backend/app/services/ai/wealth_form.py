@@ -117,6 +117,24 @@ def enrich_selection(groups: list[dict], selected_products: list[dict]) -> list[
     return list(result.values())
 
 
+def _with_selected(groups: list[dict], form: dict) -> list[dict]:
+    """候选组加上已选产品的基金资料。换批后已选产品不再出现在候选里，但仍计入已选，
+    份额、所属候选池和生成方案都从这里取。"""
+    kept = form.get('selected_families') or []
+    return [*groups, {'bucket': None, 'items': kept}] if kept else groups
+
+
+def _selected_families(groups: list[dict], form: dict, selected: list[dict]) -> list[dict]:
+    """已选产品对应的基金资料，与卡片一起保存；前端据此显示已选列表，不必在候选里找回它们。"""
+    pool = _with_selected(groups, form)
+    result: dict = {}
+    for item in selected:
+        family = _family_of(pool, item['product_id'])
+        if family:
+            result[family['family_id']] = family
+    return list(result.values())
+
+
 def _refreshable(kind: str, group: dict) -> bool:
     """这一组候选能否换一批。有分页游标时按游标换；规划卡的候选组由规划方案生成、没有分页会话，
     按排除已展示和已选产品的方式换批；活钱池按设计不提供换批。"""
@@ -263,7 +281,7 @@ def pending_tasks(data: dict) -> dict:
             tasks['search'] = True
     selected = view.get('selected_products') or []
     groups = form.get('candidate_groups') or []
-    if any(_family_of(groups, item['product_id']) is None for item in selected):
+    if any(_family_of(_with_selected(groups, form), item['product_id']) is None for item in selected):
         tasks['locate'] = True
     instruction = data.get('instruction') or {}
     if instruction.get('action') == 'next_batch':
@@ -337,38 +355,39 @@ async def sync(db, user_id: str, task_id: str, bank=None) -> None:
                                         'name_query': (data.get('command') or {}).get('name_query')}
     selected = list(view.get('selected_products') or [])
     for item in selected:
-        if _family_of(groups, item['product_id']) is None:
+        if _family_of(_with_selected(groups, form), item['product_id']) is None:
             group = await act('recommend_products', {'filter': {'mode': 'name', 'name_query': item['product_id']}})
             found = next((f for f in (group or {}).get('items') or []
                           if any(s['product_id'] == item['product_id'] for s in f.get('share_classes') or [])), None)
-            if found and kind == 'planning':
-                groups = [{**g, 'items': [*g.get('items', []), found]} if g.get('bucket') == found.get('bucket') else g
-                          for g in groups]
-            elif group:
-                groups = [*groups, group]
+            if found:
+                # 已选产品只补全资料，不塞回候选列表。
+                form['selected_families'] = [*(form.get('selected_families') or []), found]
     if 'next_batch' in tasks:
         bucket = tasks['next_batch']
         group = next((g for g in groups if _refreshable(kind, g) and (bucket is None or g.get('bucket') == bucket)), None)
         if group is None:
             errors.append('这一组候选没有更多产品可以换了')
         else:
-            families = [s.get('family_id') for s in enrich_selection(groups, selected) if s.get('family_id')]
+            families = [s.get('family_id') for s in enrich_selection(_with_selected(groups, form), selected)
+                        if s.get('family_id')]
             params = {'filter': group['filter'], 'selected_family_ids': families}
             if group.get('next_cursor'):
                 params['cursor'] = group['next_cursor']
             if kind == 'planning':
                 # 排除已选和本组正在展示的产品，从池中剩余产品里取新的一批（与理财工作台的换批一致）。
                 params['selected_family_ids'] = list(dict.fromkeys([*families, *(f['family_id'] for f in group.get('items') or [])]))
-                params['selected'] = [_share_ref(groups, item) for item in selected if _share_ref(groups, item)]
+                pool = _with_selected(groups, form)
+                params['selected'] = [_share_ref(pool, item) for item in selected if _share_ref(pool, item)]
             fresh = await act('recommend_products', params)
             if fresh and fresh.get('items'):
                 groups = _replace_group(groups, fresh)
             else:
                 errors.append('这一组候选没有更多产品可以换了')  # 保留当前这批候选
         data.pop('instruction', None)
-    selected = enrich_selection(groups, selected)
+    selected = enrich_selection(_with_selected(groups, form), selected)
+    form['selected_families'] = _selected_families(groups, form, selected)
     if tasks.get('plan'):
-        plan = await _plan(act, bank, user_id, view, form, groups, selected, errors)
+        plan = await _plan(act, bank, user_id, view, form, _with_selected(groups, form), selected, errors)
         if plan:
             form['portfolio'] = plan
             stages = view.get('completed_stages') or []
