@@ -905,7 +905,7 @@ try{
     await pendingEdits.getByText('调整单笔限额').waitFor();
     await pendingEdits.getByText('关闭境外渠道').waitFor();
     assert.deepEqual(released.map(({key,mode})=>[key,mode]),[['card:batch-draft','manual']]);
-    assert.equal(writes.slice(beforeRelease).filter(path=>//cards/|/operations//.test(path)).length,0);
+    assert.equal(writes.slice(beforeRelease).filter(path=>path.includes('/cards/')||path.includes('/operations/')).length,0);
     await page.unroute('**/bank/nova/conversations/redemption-chat');
     await page.unroute('**/nova/task-sessions/redemption-chat');
     await page.unroute('**/nova/presentation/redemption-chat');

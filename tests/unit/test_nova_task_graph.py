@@ -371,7 +371,9 @@ async def test_runtime_planner_sees_live_cancellation_of_previous_card(context, 
 
     monkeypatch.setattr(task_graph_status, 'card_states', card_states)
     model = GraphModel([draft(node('n1', '说明下一步', kind='answer'))])
-    result = await nova_runtime.chat('接下来怎么办', [], model=model, context=context)
+    from backend.app.services.ai import history_scope
+    history, scoped = await history_scope.apply(context, [])
+    result = await nova_runtime.chat('接下来怎么办', history, model=model, context=scoped)
     context_text = ' '.join(item['content'] for item in model.graph_contexts[0])
     assert '"closed_task_index":' in context_text
     assert '"graph_id": "TG-old"' in context_text
