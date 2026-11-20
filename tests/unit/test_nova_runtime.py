@@ -56,7 +56,9 @@ async def test_inspect_active_tasks_reuses_session_view(context, monkeypatch):
                 {'chat_task_id': 'transfer-done', 'status': 'SUCCEEDED'},
             ],
             'collection_cards': [{'collection_id': 'collection-1', 'status': 'DRAFT',
-                                  'requested_names': ['张三'], 'selected_payer_user_ids': ['u2']}],
+                                  'requested_names': ['张三'], 'selected_payer_user_ids': ['u2'],
+                                  'card': {'card_id': 'collection-1', 'missing_fields': ['收款金额'],
+                                           'awaiting_user': []}}],
             'card_operations': [{'entry_id': 'card-1', 'action': 'card_lock',
                                  'operation': {'status': 'PENDING', 'card_id': 'C1'}}],
             'subscription_tasks': [{'entry_id': 'subscription-1',
@@ -77,6 +79,7 @@ async def test_inspect_active_tasks_reuses_session_view(context, monkeypatch):
                           'calendar-1', 'shop-1', 'payment-1'}
     assert tasks['transfer-1']['type'] == 'execute'
     assert tasks['collection-1']['description']['payer_count'] == 1
+    assert tasks['collection-1']['description']['required_fields'] == ['收款金额']
     assert tasks['card-1']['description']['card_id'] == 'C1'
     assert tasks['shop-1']['description']['order_id'] == 'O1'
     assert 'current_transfer_tasks' not in active

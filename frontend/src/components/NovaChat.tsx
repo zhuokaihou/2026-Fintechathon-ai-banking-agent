@@ -619,9 +619,9 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
   // 吉祥物跟随界面：还没有消息、显示“今天想办理什么？”时在正中间，有消息后移到右侧。
   const isNewConversation = messages.length === 0;
   const mascotState: NovaMascotState = busy ? 'thinking' : (composerFocused || input.trim() ? 'typing' : 'waiting');
-  const voiceStage=voicePhase==='permission'?'正在打开麦克风…':voicePhase==='recording'?'录音中，点击麦克风结束':
+  const voiceStage=voicePhase==='permission'?'正在打开麦克风…':voicePhase==='recording'?'录音中，松开发送':
     voicePhase==='processing'?'正在识别语音…':busy?'NOVA 正在处理…':speech.active!==null?'正在朗读，点击停止或开始新一轮录音':
-    input.trim()?'请核对识别文字，确认后点击发送':'点击麦克风开始说话';
+    '按住麦克风说话，松开后自动发送';
   useEffect(() => {
     if (!promptRequest || promptRequest.userId !== userId || handledPrompt.current === promptRequest.id
         || !open || busy || loadingConversation || queueBusy || queueLock.current || request.current) return;
@@ -789,7 +789,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
         {voiceMode&&<span role="status">{voiceStage}</span>}
       </div>
       <div className="nova-composer-row">
-      <form className="agent-compose" onSubmit={event=>{if(voiceBusy)event.preventDefault();else submit(event);}}><input ref={composerInput} onFocus={() => setComposerFocused(true)} onBlur={() => setComposerFocused(false)} aria-label="向 NOVA 提问" maxLength={2000} value={input} disabled={busy || loadingConversation} onChange={event => setInput(event.target.value)} placeholder="输入你的问题和需求"/><NovaVoiceInput key={`${userId}:${activeConversationId??'new'}`} disabled={busy||loadingConversation} cancelSignal={voiceCancelSignal} onStart={speech.stop} onPhaseChange={setVoicePhase} onBusy={setVoiceBusy} onText={text=>{const next=appendVoiceText(input,text);if(next===null)return false;setInput(next);composerInput.current?.focus();return true;}}/><button type="submit" aria-label="发送" disabled={busy || loadingConversation || voiceBusy || !input.trim()}>↑</button></form>
+      <form className="agent-compose" onSubmit={event=>{if(voiceBusy)event.preventDefault();else submit(event);}}><input ref={composerInput} onFocus={() => setComposerFocused(true)} onBlur={() => setComposerFocused(false)} aria-label="向 NOVA 提问" maxLength={2000} value={input} disabled={busy || loadingConversation} onChange={event => setInput(event.target.value)} placeholder="输入你的问题和需求"/><NovaVoiceInput key={`${userId}:${activeConversationId??'new'}`} disabled={busy||loadingConversation||queueLock.current} cancelSignal={voiceCancelSignal} onStart={speech.stop} onPhaseChange={setVoicePhase} onBusy={setVoiceBusy} onText={text=>{const next=appendVoiceText(input,text);if(next===null||busy||loadingConversation||queueLock.current||request.current)return false;void send(next);return true;}}/><button type="submit" aria-label="发送" disabled={busy || loadingConversation || voiceBusy || !input.trim()}>↑</button></form>
       <button type="button" className="nova-help-toggle nova-composer-side-help" aria-expanded={showHelp} aria-controls="nova-help" onClick={()=>{setShowHelp(value=>!value);setShowHistory(false);}}>{showHelp?'收起示例':'更多示例'} <span aria-hidden="true">{showHelp?'−':'+'}</span></button>
       </div>
       </div>

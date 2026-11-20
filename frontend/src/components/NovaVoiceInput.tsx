@@ -6,13 +6,14 @@ import './novaVoice.css';
 export type NovaVoicePhase='idle'|'permission'|'recording'|'processing';
 type Phase=NovaVoicePhase;
 
-/** Optional input accessory: never sends a message, confirms a card or calls MFA. */
+/** Push to talk: transcribe on release and hand the text to NOVA for one normal turn. */
 export default function NovaVoiceInput({disabled,cancelSignal,onText,onBusy,onPhaseChange,onStart}:{disabled:boolean;cancelSignal?:number;onText:(text:string)=>boolean;onBusy:(busy:boolean)=>void;onPhaseChange?:(phase:Phase)=>void;onStart?:()=>void}){
   const [phase,setPhase]=useState<Phase>('idle');
   const [status,setStatus]=useState<VoiceStatus|null>(null);
   const [checking,setChecking]=useState(true),[notice,setNotice]=useState(''),[seconds,setSeconds]=useState(0);
   const live=useRef(true),generation=useRef(0),stream=useRef<MediaStream|null>(null),recorder=useRef<MediaRecorder|null>(null);
   const request=useRef<AbortController|null>(null),timer=useRef<ReturnType<typeof setInterval>|null>(null);
+  const held=useRef(false);
   const callbacks=useRef({onText,onBusy,onPhaseChange,onStart});callbacks.current={onText,onBusy,onPhaseChange,onStart};
   const supported=typeof window!=='undefined'&&window.isSecureContext&&!!navigator.mediaDevices?.getUserMedia&&typeof MediaRecorder!=='undefined';
   const release=()=>{
@@ -21,6 +22,7 @@ export default function NovaVoiceInput({disabled,cancelSignal,onText,onBusy,onPh
   };
   const changePhase=(next:Phase)=>{setPhase(next);callbacks.current.onBusy(next!=='idle');callbacks.current.onPhaseChange?.(next);};
   const cancel=()=>{
+    held.current=false;
     generation.current++;request.current?.abort();request.current=null;
     if(recorder.current?.state==='recording')recorder.current.stop();
     recorder.current=null;release();
@@ -41,12 +43,16 @@ export default function NovaVoiceInput({disabled,cancelSignal,onText,onBusy,onPh
   useEffect(()=>{if(phase!=='idle')cancel();},[cancelSignal]);
 
   const start=async()=>{
-    if(disabled||phase!=='idle'||!status?.ready)return;
+    if(disabled||phase!=='idle'||!status?.ready||!held.current)return;
     callbacks.current.onStart?.();
     const id=++generation.current;setNotice('');setSeconds(0);changePhase('permission');
     try{
       const microphone=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}});
-      if(!live.current||generation.current!==id){microphone.getTracks().forEach(t=>t.stop());return;}
+      if(!live.current||generation.current!==id||!held.current){
+        microphone.getTracks().forEach(t=>t.stop());
+        if(live.current&&generation.current===id){changePhase('idle');setNotice('麦克风已就绪，请再次按住说话。');}
+        return;
+      }
       stream.current=microphone;
       const mime=recordingMime(t=>MediaRecorder.isTypeSupported(t));
       const device=new MediaRecorder(microphone,mime?{mimeType:mime}:undefined);recorder.current=device;
@@ -59,12 +65,12 @@ export default function NovaVoiceInput({disabled,cancelSignal,onText,onBusy,onPh
         release();recorder.current=null;
         if(!live.current||generation.current!==id)return;
         if(tooLarge||!size){changePhase('idle');setNotice(tooLarge?'录音超过4MB，请缩短录音。':'录音为空，请重新录音。');return;}
-        changePhase('processing');setNotice('正在识别，结果将填入输入框，不会自动发送…');
+        changePhase('processing');setNotice('正在识别，说话内容将自动发送给 NOVA…');
         const controller=new AbortController();request.current=controller;
         try{
           const text=await transcribeVoice(new Blob(chunks,{type:device.mimeType||mime||'audio/webm'}),controller.signal);
           if(!live.current||generation.current!==id||controller.signal.aborted)return;
-          setNotice(callbacks.current.onText(text)?'已填入文字，请检查产品名称、代码和金额后手动发送。':'识别结果与已有文字超过2000字，未覆盖输入框，请缩短录音。');
+          setNotice(callbacks.current.onText(text)?'已发送给 NOVA，任务卡变更请核对卡片。':'识别结果过长或当前无法发送，请重试。');
         }catch(error){
           if(live.current&&generation.current===id&&!controller.signal.aborted){
             const detail=(error as {response?:{data?:{detail?:{message?:string}}}})?.response?.data?.detail;
@@ -83,13 +89,13 @@ export default function NovaVoiceInput({disabled,cancelSignal,onText,onBusy,onPh
       setNotice((error as {name?:string}).name==='NotAllowedError'?'麦克风权限未允许，请在浏览器设置中允许后重试。':'无法打开麦克风，请检查设备是否可用或被其他应用占用。');
     }
   };
-  const stop=()=>{if(recorder.current?.state==='recording')recorder.current.stop();};
-  const label=phase==='recording'?'结束录音':phase==='processing'?'取消识别':phase==='permission'?'取消打开麦克风':'开始语音输入';
+  const stop=()=>{held.current=false;if(recorder.current?.state==='recording')recorder.current.stop();};
+  const label=phase==='recording'?'松开发送':phase==='processing'?'正在识别':'按住说话，松开发送';
   const message=!supported?'当前浏览器不支持录音，请使用新版Chrome/Edge并通过localhost或HTTPS访问。':
-    phase==='recording'?`正在录音 ${seconds}/${VOICE_MAX_SECONDS}秒，点击麦克风结束。`:notice||(!status?.ready?status?.message:'');
+    phase==='recording'?`正在录音 ${seconds}/${VOICE_MAX_SECONDS}秒，松开发送。`:notice||(!status?.ready?status?.message:'');
   return <div className="nova-voice-accessory">
     {!checking&&status&&!status.ready&&supported?<button type="button" className="nova-voice-button" disabled={disabled} onClick={()=>void check()} aria-label="重试语音服务" title={status.message}>重试语音</button>:
-      <button type="button" className={`nova-voice-button ${phase==='recording'?'is-recording':''}`} disabled={disabled||checking||!supported||(!status?.ready&&phase==='idle')} aria-label={checking?'正在检查语音服务':label} aria-pressed={phase==='recording'} onClick={()=>{if(phase==='recording')stop();else if(phase!=='idle')cancel();else void start();}} title={checking?'正在检查语音服务':label}>
+      <button type="button" className={`nova-voice-button ${phase==='recording'?'is-recording':''}`} disabled={disabled||checking||!supported||(!status?.ready&&phase==='idle')} aria-label={checking?'正在检查语音服务':label} aria-pressed={phase==='recording'} onPointerDown={event=>{if(event.button!==0)return;event.preventDefault();held.current=true;event.currentTarget.setPointerCapture(event.pointerId);void start();}} onPointerUp={event=>{if(event.currentTarget.hasPointerCapture(event.pointerId))event.currentTarget.releasePointerCapture(event.pointerId);stop();}} onPointerCancel={cancel} onKeyDown={event=>{if((event.key===' '||event.key==='Enter')&&!event.repeat){event.preventDefault();held.current=true;void start();}}} onKeyUp={event=>{if(event.key===' '||event.key==='Enter'){event.preventDefault();stop();}}} onBlur={()=>{if(held.current)cancel();}} title={checking?'正在检查语音服务':label}>
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg>
       </button>}
     {message&&<span className="nova-voice-notice" role="status">{message}</span>}

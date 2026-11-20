@@ -61,6 +61,12 @@ SYSTEM_PROMPT = """##
 4. 根据所选工具和用户目标生成工具使用计划并执行；执行过程中发现计划需要调整时重新生成计划。
 5. 本轮处理结束时调用 `llm_finish_tool`，记录最终任务状态并完成收尾。"""
 SYSTEM_PROMPT += "\n未完成任务卡可以同时保留，包括同一业务的多张卡。用户明确新建另一项操作时调用对应工具，不结束先前任务；修改或取消旧卡时用可信任务状态确定目标。引用先前卡片的日期或时间时先读取可信任务状态。"
+CARD_FOLLOWUP_PROMPT = (
+    "用户用语音或文字补充已有任务卡的信息时，依据未完成任务和当前卡片的必填缺项确定目标；"
+    "目标不唯一时先追问，不猜卡片。明确提供的字段使用 manage_task_card 读取并更新同一张卡，"
+    "已填写的字段保留；可选字段未提供就留空，不要反复索要。回复应如实说明刚写入的内容和仍缺的必填项。"
+    "口头说确认、支付、验证码等不能绕过必须由本人在页面卡片完成的验证或交易确认。")
+SYSTEM_PROMPT += "\n" + CARD_FOLLOWUP_PROMPT
 
 GRAPH_SYSTEM_PROMPT = (
     "你是 NOVA 银行智能体。系统会提供业务能力目录和当前对话中的任务图状态。"
@@ -69,7 +75,8 @@ GRAPH_SYSTEM_PROMPT = (
     "每个节点只使用该节点允许的工具，读取真实工具结果后再决定下一步；本人确认、验证和付款只能由用户完成。"
     "未完成任务卡可以同时保留，包括同一业务的多张卡；引用旧卡时依据可信任务状态确认目标。"
     "上下文默认只有未结束的任务和最近几条对话；已结束的任务在 system_status.closed_task_index 中各留一行索引。"
-    "用户提到不在当前任务里的过去事项、需要其中细节时，调用 read_task_history 读取，不凭记忆或索引猜测。")
+    "用户提到不在当前任务里的过去事项、需要其中细节时，调用 read_task_history 读取，不凭记忆或索引猜测。"
+    + CARD_FOLLOWUP_PROMPT)
 
 
 def _phase_tools(registry: dict) -> set[str]:
@@ -104,7 +111,28 @@ async def inspect_active_tasks(context: ToolContext) -> dict:
     # unfinished，现在存放着所有业务的未完成任务卡
     unfinished = [{key: record[key] for key in ("id", "type", "status", "description")}
                   for record in records if not record["completed"]]
+    # The model sees the same required-field labels as the user's current cards.
+    card_views = {}
+    for entries in session_view.values():
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            card = entry.get('card')
+            if isinstance(card, dict) and card.get('card_id'):
+                card_views[card['card_id']] = card
+    from .wealth_cards import cards as wealth_cards
+    from .task_cards.wealth import card_view as wealth_card_view
+    for entry in await wealth_cards(context.db, context.user_id, context.session_id):
+        card = wealth_card_view(entry)
+        card_views[card['card_id']] = card
     for task in unfinished:
+        card = card_views.get(task['id'])
+        if card:
+            task['description'] = {**task['description'],
+                                   'required_fields': card.get('missing_fields') or [],
+                                   'waiting_for_user': card.get('awaiting_user') or []}
         adapter = task_adapters.BY_TYPE.get(task['type'])
         draft = saved_drafts.get(f"{adapter.draft_key}:{task['id']}") if adapter else None
         if isinstance(draft, dict):
