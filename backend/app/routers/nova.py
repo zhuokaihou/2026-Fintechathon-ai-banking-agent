@@ -609,12 +609,60 @@ async def wealth_card_state(session_id: str, task_id: str, request: WealthCardSt
         raise _transfer_error(error) from error
 
 
+class WealthViewShare(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    product_id: str = Field(min_length=1,max_length=120)
+    product_version: int = Field(ge=1)
+    share_class: Literal['A','C'] | None = None
+
+
 class WealthViewProduct(BaseModel):
+    """卡上一张候选卡片（一只基金）：product_id 为当前显示的份额，shares 为可切换的全部份额。"""
     model_config = ConfigDict(extra='forbid', strict=True)
     product_id: str = Field(min_length=1,max_length=120)
     product_version: int = Field(ge=1)
     name: str = Field(max_length=120)
     bucket: Literal['cash_management','stable','growth'] | None = None
+    family_id: str | None = Field(default=None,max_length=120)
+    shares: list[WealthViewShare] = Field(default_factory=list,max_length=6)
+
+
+Bucket = Literal['cash_management','stable','growth']
+
+
+class WealthSelectionHint(BaseModel):
+    """规划卡上本人看到的候选池选择提示（展示用，不是交易许可）。"""
+    model_config = ConfigDict(extra='forbid', strict=True)
+    description: str = Field(default='',max_length=400)
+    warning: str = Field(default='',max_length=400)
+    required: list[Bucket] = Field(default_factory=list,max_length=3)
+    missing: list[Bucket] = Field(default_factory=list,max_length=3)
+
+
+class WealthAllocationBucket(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    bucket: Bucket
+    current_fen: int | None = None
+    target_fen: int
+    target_ratio: str = Field(max_length=24)
+
+
+class WealthAllocationPosition(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    product_id: str = Field(min_length=1,max_length=120)
+    name: str = Field(max_length=120)
+    bucket: Bucket
+    current_fen: int
+    target_fen: int
+    role: Literal['advice','selected','holding']
+
+
+class WealthAllocationView(BaseModel):
+    """规划卡配置核对页上本人看到的配置建议（展示用，不是交易许可）。"""
+    model_config = ConfigDict(extra='forbid', strict=True)
+    cash_residual_fen: int
+    buckets: list[WealthAllocationBucket] = Field(default_factory=list,max_length=3)
+    positions: list[WealthAllocationPosition] = Field(default_factory=list,max_length=40)
 
 
 class WealthViewContext(BaseModel):
@@ -631,6 +679,8 @@ class WealthViewContext(BaseModel):
     cash_field: Literal['reserve','investment','total'] | None = None
     cash_yuan: str = Field(default='',max_length=24,pattern=r'^(?:\d+(?:\.\d{0,2})?)?$')
     amounts_yuan: dict[str,str] = Field(default_factory=dict,max_length=160)
+    selection_hint: WealthSelectionHint | None = None
+    allocation: WealthAllocationView | None = None
     completed_stages: list[Literal['match','cash_management','stable','growth','candidates','selected','budget','amounts','purchase_review','allocation','details','redemption_input','trade']] = Field(default_factory=list,max_length=16)
 
     @field_validator('amounts_yuan')

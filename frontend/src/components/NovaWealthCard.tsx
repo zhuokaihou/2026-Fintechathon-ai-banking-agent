@@ -3,7 +3,7 @@ import Modal from './Modal';
 import {WealthStepContext} from './Wealth/AgentStepCard';
 import {useEffect,useRef,useState,useCallback} from 'react';
 import type {NovaWealthCard as Card} from '../services/nova';
-import {updateNovaWealthCard,saveNovaWealthView,flushNovaWealthView,getNovaWealthCards} from '../services/nova';
+import {updateNovaWealthCard,saveNovaWealthView,flushNovaWealthView,getNovaWealthCards,changeNovaTaskCard} from '../services/nova';
 import * as w from '../services/wealth';
 import Wealth from './Wealth';
 import PlanExecution from './Wealth/PlanExecution';
@@ -57,7 +57,8 @@ export default function NovaWealthCard({card,userId,disabled,onUpdated,onActivit
   const identity=`${card.request_id}:${card.draft_epoch??0}`;
   const reset=progressIdentity.current!==identity;progressIdentity.current=identity;
   const stages=reconcileCompletedSteps(completedRef.current,card.view_context?.completed_stages??[],reset);
-  viewDraft.current=reset?card.view_context??{visible_products:[],selected_products:[]}:{...card.view_context,...viewDraft.current,completed_stages:stages};
+  // 卡片内容以服务端为准（本人与 NOVA 的修改都已写进卡片）；本地只保留进度。
+  viewDraft.current={...(card.view_context??{visible_products:[],selected_products:[]}),completed_stages:stages};
   completedRef.current=stages;setCompleted(stages);
  },[card.request_id,card.version,card.draft_epoch]);
  const register=useCallback((stage:string)=>{
@@ -104,6 +105,19 @@ export default function NovaWealthCard({card,userId,disabled,onUpdated,onActivit
   catch(e){setError(wealthRequestFailure(e));}
  };
  // 银行操作返回后重新读取卡片，让“方案已提交”等服务端状态立即反映到卡上。
+ // 推荐申购卡与规划卡的表单由服务端持有：卡上每个控件的改动都走统一修改接口，与 NOVA 的写入是同一张卡。
+ const cardType=card.command.kind==='planning'?'wealth_planning':['recommend','purchase'].includes(card.command.kind)?'wealth_purchase':null;
+ const changeCard=useCallback(async(changes:Record<string,unknown>)=>{
+  if(!cardType)return;
+  setError('');
+  try{
+   await flushNovaWealthView(current.current.task_id);
+   const result=await changeNovaTaskCard(current.current.nova_session_id,cardType,current.current.task_id,current.current.version,changes as never,crypto.randomUUID(),90000);
+   const cards=(result as unknown as {wealth_cards?:Card[]}).wealth_cards;
+   const next=cards?.find(c=>c.task_id===current.current.task_id);if(next)current.current=next;
+   if(cards)onUpdated(cards);
+  }catch(e){setError(wealthRequestFailure(e));}
+ },[cardType,onUpdated]);
  const activity=()=>{setRevision(n=>n+1);onActivity();void getNovaWealthCards(current.current.nova_session_id).then(onUpdated).catch(()=>{});};
  const restoredCashField=card.view_context?.cash_field;
  const {products,amounts_yuan}=restoreWealthInputs(card.command,card.view_context);
@@ -123,7 +137,7 @@ export default function NovaWealthCard({card,userId,disabled,onUpdated,onActivit
   </li>)}</ol>}
   {card.closed?<p>{card.switched_to?'已改为另一种办理方式，请在新开的卡片中继续。':'草稿已放弃；已有成交记录保持。'}</p>:card.paused?<p>后续步骤已暂停。已成交和已到账资金保留；恢复后重新核对，不复用旧确认或验证码。</p>:<div hidden={disabled||!expanded}>
    {card.parent_task_id&&<p>这是原任务的可选查看步骤，原选择和输入已保留。<button className="secondary" onClick={()=>document.getElementById(`nova-wealth-${card.parent_task_id}`)?.scrollIntoView({behavior:'smooth',block:'start'})}>返回原任务</button></p>}
-   <fieldset disabled={!!card.pending_backtrack}>{card.command.kind==='clarify'?<p>{card.command.question}</p>:recovered?<RecoveredPlan id={recovered} onPrepared={persist} onActivity={activity}/>:<Wealth accounts={[]} revision={revision} onActivity={activity} userId={userId} agentCommand={command} agentContext={card.context_id} agentTaskId={card.task_id} agentRequestId={card.request_id} agentSelection={card.view_context?.selected_products} onSwitchWorkflow={target=>void switchWorkflow(target)} agentReassess={card.reassess_open} agentRiskAnswers={card.view_context?.risk_answers} onView={saveDraft} onPrepared={persist}/>}</fieldset>
+   <fieldset disabled={!!card.pending_backtrack}>{card.command.kind==='clarify'?<p>{card.command.question}</p>:recovered?<RecoveredPlan id={recovered} onPrepared={persist} onActivity={activity}/>:<Wealth accounts={[]} revision={revision} onActivity={activity} userId={userId} agentCommand={command} agentContext={card.context_id} agentTaskId={card.task_id} agentRequestId={card.request_id} agentSelection={card.view_context?.selected_products} onSwitchWorkflow={target=>void switchWorkflow(target)} agentCard={cardType?card:undefined} onCardChange={cardType?changeCard:undefined} agentReassess={card.reassess_open} agentRiskAnswers={card.view_context?.risk_answers} onView={saveDraft} onPrepared={persist}/>}</fieldset>
   </div>}
   {card.pending_backtrack&&<Modal className="nova-confirm-overlay" scope="wealth wealth-page"><section role="dialog" aria-modal="true" aria-label="确认回退步骤" className="wealth-step-card" data-wealth-backtrack-confirm><h4>回到“{card.pending_backtrack.label}”？</h4><p>将重新处理：{card.pending_backtrack.invalidated.map(s=>stepLabels[s]??s).join(' → ')}。</p><p>受影响的后续输入、建议和旧交易确认将重置，需要重新填写和核对。其他无依赖的选择保留；已成交或已到账阶段不能回退。</p><button disabled={disabled} onClick={()=>decideBacktrack(false)}>取消，保留当前步骤</button><button disabled={disabled} onClick={()=>decideBacktrack(true)}>确认回退并重置</button></section></Modal>}
  </section></WealthStepContext.Provider>;

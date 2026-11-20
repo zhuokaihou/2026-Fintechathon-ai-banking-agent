@@ -88,39 +88,6 @@ async def test_visible_final_and_persisted_history_share_grounded_text(db, monke
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('intent,message', [
-    (wealth_schemas.WealthIntent(kind='planning', cash_field='invest', cash_yuan='99999'), '帮我规划，金额还没想好'),
-    (wealth_schemas.WealthIntent(kind='purchase', amounts_yuan=['100']), '查看基金000100资料'),
-    (wealth_schemas.WealthIntent(kind='redeem', redemption_value='100', redemption_input='units'), '查看我的持仓'),
-])
-async def test_wealth_invented_quantities_leave_no_draft_order_or_hold(store, monkeypatch, intent, message):
-    monkeypatch.setattr(wealth_agent.llm, 'generate_structured', AsyncMock(return_value=SimpleNamespace(
-        data=wealth_schemas.IntentBatch(intents=[intent]))))
-    bank = AsyncMock(side_effect=AssertionError('must reject before reading or writing bank'))
-    patch_wealth_bank(monkeypatch, bank)
-    async with store() as session:
-        await conversation(session)
-        result = await wealth_agent.manage(wealth_schemas.EmptyArguments(), replace(context(session), original_message=message))
-        assert result['error'] == 'PARAMETER_NOT_GROUNDED' and not result['wealth_cards']
-        for table in (WealthOrderORM, WealthCashHoldORM, WealthConversationORM):
-            assert await session.scalar(select(func.count()).select_from(table)) == 0
-        bank.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_hallucinated_card_amount_and_scenario_are_rejected_before_business(db):
-    ctx = ToolContext('U1', db, PageContext(), original_message='查一下我的卡片限额与现金流')
-    for name, arguments in [
-        ('manage_task_card', {'action': 'create', 'card_type': 'card_operation', 'card_operation': {
-            'set': {'card_id': 'A1', 'credit_limit': '10000'}}}),
-        ('project_cashflow', {'reductions': [{'category': 'dining', 'percent': 20}]}),
-        ('project_cashflow', {'excluded_subscription_ids': ['invented-subscription']}),
-    ]:
-        result = await nova.execute_tool({'function': {'name': name, 'arguments': json.dumps(arguments)}}, ctx)
-        assert result['error'] == 'PARAMETER_NOT_GROUNDED'
-
-
-@pytest.mark.asyncio
 async def test_current_knowledge_replaces_old_flow_without_modifying_history(db):
     old = wealth_knowledge.documents([])
     for row in old:

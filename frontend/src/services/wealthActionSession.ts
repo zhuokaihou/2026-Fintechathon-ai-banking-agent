@@ -12,6 +12,12 @@ export class WealthActionSession {
     if(context===this.context)return;
     this.context=context;this.generation++;this.session=null;
   }
+  /** 沿用服务端为任务卡执行动作时使用的会话及其最新版本。 */
+  adopt(session:{session_id:string;version:number}|null|undefined){
+    if(!session||this.context===null)return;
+    if(!this.session||this.session.id!==session.session_id||this.session.version<session.version)
+      this.session={id:session.session_id,version:session.version};
+  }
   request(action:ActionName,params:Record<string,unknown>,selection?:ActionRequest['selection_context']){
     const context=this.context,generation=this.generation;
     const current=()=>context!==null&&context===this.context&&generation===this.generation;

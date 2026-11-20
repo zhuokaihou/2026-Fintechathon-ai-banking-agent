@@ -30,9 +30,10 @@ TOOL_FOR_KIND = {'recommend': 'card_type=wealth_purchase', 'purchase': 'card_typ
 
 class ProductRef(StrictModel):
     product_id: str | None = Field(default=None, min_length=1, max_length=120, description=(
-        '产品代码，须来自本轮只读查询结果、持仓、已有任务卡或用户原话'))
+        '产品代码，须来自本轮只读查询结果、持仓、已有任务卡或用户原话；指定 A/C 类份额时填卡片候选 shares 中的份额代码'))
     candidate_index: int | None = Field(default=None, ge=1, le=60, description=(
-        '所指任务卡当前可见候选的显示序号，从1开始：“第一个”填1'))
+        '所指任务卡 options.candidates 的 candidate_index（一张候选卡片即一只基金，按卡上显示顺序从1开始）；'
+        '用户说某个候选池里的第几个时，按 bucket 与 bucket_index 找到对应的 candidate_index'))
 
     @model_validator(mode='after')
     def one_reference(self):
@@ -45,7 +46,7 @@ class PurchaseItem(StrictModel):
     product_id: str | None = Field(default=None, min_length=1, max_length=120, description=(
         '产品代码，须来自本轮只读查询结果、持仓、已有任务卡或用户原话'))
     candidate_index: int | None = Field(default=None, ge=1, le=60, description=(
-        '所指任务卡当前可见候选的显示序号，从1开始'))
+        '所指任务卡 options.candidates 的 candidate_index（一张候选卡片即一只基金，按卡上显示顺序从1开始）'))
     amount_fen: int | None = Field(default=None, ge=1, le=2_000_000_000, description=(
         '该产品的申购金额，人民币整数分；用户未明确给出时留空'))
 

@@ -32,28 +32,13 @@ def ordinal_number(value: str) -> int:
 ORDINAL=re.compile(r'第([0-9零〇一二两三四五六七八九十百]+)(?:(?:个|只|支|张|笔|项|题|条|款|位)|(?=$|[，,。；;：:]))')
 
 
-def ordinals(text: str, *,include_negated=False) -> list[int]:
-    text=canonical_text(text);result=[]
-    for match in ORDINAL.finditer(text):
-        prefix=re.split(r'[，,；;。]|而是|但是|不过',text[:match.start()])[-1]
-        if not include_negated and re.search(r'不要|别|不选|不买|不是',prefix[-20:]):continue
-        result.append(ordinal_number(match[1]))
-    return result
+def ordinals(text: str) -> list[int]:
+    """模型给出的引用值里的“第N个”（格式解析）；不分析用户原话，也不做否定词判断。"""
+    return [ordinal_number(match[1]) for match in ORDINAL.finditer(canonical_text(text))]
 
 
 def quote_in_message(quote: str, message: str) -> bool:
     return bool(quote.strip()) and canonical_text(quote) in canonical_text(message)
-
-
-def object_mentioned(quote: str, *, aliases=(), ordinal: int | None=None) -> bool:
-    text=canonical_text(quote)
-    if ordinal is not None and ordinal in ordinals(quote):return True
-    # Token boundaries prevent product code 100 matching amount 1000, and keep
-    # share classes and opaque object IDs distinct.
-    for alias in aliases:
-        alias=canonical_text(str(alias))
-        if alias and re.search(r'(?<![a-z0-9])'+re.escape(alias)+r'(?![a-z0-9])',text):return True
-    return False
 
 
 def resolve_object(reference: str | None, objects: list[dict], *, id_field='id',
@@ -117,8 +102,8 @@ def bind_tool_reference(name: str, values: dict, message: str, trace: list[dict]
     if not config:return values
     field,providers,labels=config
     reference=values.get(field)
-    ranks=ordinals(message)
-    if not ranks and ordinals(message,include_negated=True):raise ValueError('REFERENCE_NOT_GROUNDED')
+    # 只按模型给出的引用值（对象 ID、名称或“第N个”）在服务端返回的列表中核对，不再从用户原话里找序号。
+    ranks=[]
     if page and not ranks and reference and canonical_text(reference) in {'这个','这只','这张','这笔','它','当前这个','当前所选'}:
         selected=None
         if field=='card_id' and page.cards:selected=page.cards.selected_card_id

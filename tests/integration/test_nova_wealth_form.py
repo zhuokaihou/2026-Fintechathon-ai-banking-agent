@@ -1,0 +1,138 @@
+"""聊天理财卡的服务端表单：本人与模型改的是同一张卡，检索、换一批与生成方案由服务端执行并写回卡片。"""
+import pytest
+
+from backend.app.models.wealth import WealthConversationORM
+from backend.app.services.ai import wealth_form
+from backend.app.services.ai.task_cards import CardContext, user_change
+from tests.integration.test_nova_wealth import conversation
+from tests.integration.test_wealth_bank import store  # noqa: F401  (fixture)
+
+
+def share(product_id, share_class=None):
+    return {'product_id': product_id, 'product_version': 1, 'share_class': share_class, 'tradable': True,
+            'status': 'on_sale', 'product_risk_level': 2, 'disclosure_version': 1}
+
+
+def family(family_id, name, bucket, *shares, ):
+    return {'family_id': family_id, 'name': name, 'bucket': bucket, 'share_classes': list(shares), 'evidence': {}}
+
+
+BOND = family('FAM-1', '测试债基', None, share('F01A', 'A'), share('F01C', 'C'))
+OTHER = family('FAM-2', '测试债基二号', None, share('F02A', 'A'))
+NEXT = family('FAM-3', '测试债基三号', None, share('F03A', 'A'))
+
+
+@pytest.fixture
+def bank_actions(monkeypatch):
+    calls = []
+
+    async def fake(db, user_id, task_id, action, params, bank):
+        calls.append((action, params))
+        if action == 'recommend_products' and params.get('cursor'):
+            return {'status': 'ok', 'data': {'bucket': None, 'filter': params['filter'], 'items': [NEXT], 'next_cursor': None}}
+        if action == 'recommend_products':
+            return {'status': 'ok', 'data': {'bucket': None, 'filter': params['filter'], 'items': [BOND, OTHER],
+                                             'next_cursor': 'cursor-1'}}
+        raise AssertionError(action)
+
+    monkeypatch.setattr(wealth_form, 'run_action', fake)
+    monkeypatch.setattr(wealth_form, '_handlers', lambda: ({'recommend_products': object()}, object()))
+    return calls
+
+
+def user(db):
+    return CardContext(db=db, bank=None, user_id='U1', session_id='NOVA-test-session', request_id='REQ-user', actor='user')
+
+
+async def card(db, task_id='NW-form', kind='recommend'):
+    db.add(WealthConversationORM(session_id=task_id, user_id='U1', version=1, data={
+        'nova_session_id': 'NOVA-test-session', 'request_id': 'r', 'context_id': 'test', 'closed': False,
+        'command': {'kind': kind, 'products': [], 'category': None, 'name_query': None, 'cash_field': None, 'cash_yuan': None},
+        'view_context': {'visible_products': [], 'selected_products': [], 'completed_stages': []}}))
+    await db.commit()
+
+
+async def change(db, version, changes, card_type='wealth_purchase', task_id='NW-form'):
+    return await user_change(user(db), card_type, task_id, version, changes)
+
+
+@pytest.mark.asyncio
+async def test_user_and_server_fill_the_purchase_form(store, bank_actions):
+    async with store() as db:
+        await conversation(db)
+        await card(db)
+        # 只切换“匹配方式”也写进卡片，模型读卡时看到的是同一个值。
+        result = await change(db, 1, {'search_mode': 'name'})
+        assert result['card']['fields']['search_mode'] == 'name' and bank_actions == []
+        version = result['card']['version']
+        result = await change(db, version, {'category': 'bond_fund'})
+        assert bank_actions[-1] == ('recommend_products', {'filter': {'mode': 'category', 'category': 'bond_fund'}})
+        candidates = result['card']['options']['candidates']
+        assert [(c['candidate_index'], c['label']) for c in candidates] == [(1, '测试债基'), (2, '测试债基二号')]
+        assert candidates[0]['shares'] == [{'product_id': 'F01A', 'share_class': 'A'}, {'product_id': 'F01C', 'share_class': 'C'}]
+        stored = next(item for item in result['wealth_cards'] if item['task_id'] == 'NW-form')
+        assert stored['form']['candidate_groups'][0]['items'][0]['family_id'] == 'FAM-1'
+
+        # 选 C 类并填金额，再换成 A 类：同一只基金只保留一种份额，金额随所选份额保留在卡上。
+        result = await change(db, result['card']['version'], {'items': [{'product_id': 'F01C', 'amount_fen': 100000}]})
+        assert [p['option_id'] for p in result['card']['fields']['selected_products']] == ['F01C']
+        result = await change(db, result['card']['version'], {'items': [{'product_id': 'F01A'}]})
+        assert [p['option_id'] for p in result['card']['fields']['selected_products']] == ['F01A']
+        result = await change(db, result['card']['version'], {'items': [{'candidate_index': 2, 'amount_fen': 50000}]})
+        selected = result['card']['fields']['selected_products']
+        assert [(p['option_id'], p.get('amount_yuan')) for p in selected] == [('F01A', None), ('F02A', '500.00')]
+
+        # 换一批由服务端执行；已选产品保留，模型读到的候选随之更新。
+        searches = len(bank_actions)
+        result = await change(db, result['card']['version'], {'advance': 'next_batch'})
+        assert bank_actions[searches][1]['cursor'] == 'cursor-1'
+        assert set(bank_actions[searches][1]['selected_family_ids']) == {'FAM-1', 'FAM-2'}
+        labels = [c['label'] for c in result['card']['options']['candidates']]
+        assert '测试债基三号' in labels
+        assert [p['option_id'] for p in result['card']['fields']['selected_products']] == ['F01A', 'F02A']
+
+        stale = None
+        try:
+            await change(db, 1, {'search_mode': 'category'})
+        except Exception as error:
+            stale = error
+        assert getattr(stale, 'code', None) == 'STALE_CARD_VERSION'
+
+
+@pytest.mark.asyncio
+async def test_planning_form_generates_baseline_and_plan_on_the_server(store, monkeypatch):
+    calls = []
+    plan = {'portfolio_id': 'P1', 'buckets': [], 'advised_positions': [], 'cash_residual_fen': 0,
+            'candidate_groups': [{'bucket': 'stable', 'filter': {'mode': 'general', 'bucket': 'stable'},
+                                  'items': [family('FAM-1', '测试债基', 'stable', share('F01A', 'A'))], 'next_cursor': None}]}
+
+    async def fake(db, user_id, task_id, action, params, bank):
+        calls.append((action, params))
+        return {'status': 'ok', 'data': plan if not params.get('selected') else {**plan, 'portfolio_id': 'P2'}}
+
+    class Bank:
+        async def assets(self, user_id):
+            return {'cash': [{'account_type': 'savings', 'available_fen': 1_000_000}],
+                    'asset_summary': {'positions_market_value_fen': 0}}
+
+    monkeypatch.setattr(wealth_form, 'run_action', fake)
+    monkeypatch.setattr(wealth_form, '_handlers', lambda: ({'plan_portfolio': object()}, object()))
+    monkeypatch.setattr('backend.app.integrations.wealth_bank_api.HttpWealthBankApi', Bank)
+    async with store() as db:
+        await conversation(db)
+        await card(db, 'NW-plan', 'planning')
+        result = await change(db, 1, {'budget_field': 'reserve', 'budget_fen': 200000}, 'wealth_planning', 'NW-plan')
+        assert calls == [('plan_portfolio', {})]
+        assert result['card']['fields']['cash_yuan'] == '2000.00'
+        assert [c['label'] for c in result['card']['options']['candidates']] == ['测试债基']
+        result = await change(db, result['card']['version'], {'products': [{'candidate_index': 1}]}, 'wealth_planning', 'NW-plan')
+        result = await change(db, result['card']['version'], {'advance': 'next_step'}, 'wealth_planning', 'NW-plan')
+        assert calls[-1] == ('plan_portfolio', {'selected': [{'product_id': 'F01A', 'product_version': 1, 'share_class': 'A'}],
+                                                'cash_reserve_fen': 200000, 'available_cash_fen': 1_000_000})
+        stored = next(item for item in result['wealth_cards'] if item['task_id'] == 'NW-plan')
+        assert stored['form']['portfolio']['portfolio_id'] == 'P2'
+        assert 'budget' in stored['view_context']['completed_stages']
+        # 规划资金改了：原配置方案作废，规划资金之后的步骤重新进行。
+        result = await change(db, result['card']['version'], {'budget_fen': 300000}, 'wealth_planning', 'NW-plan')
+        stored = next(item for item in result['wealth_cards'] if item['task_id'] == 'NW-plan')
+        assert 'portfolio' not in stored['form'] and 'budget' not in stored['view_context']['completed_stages']

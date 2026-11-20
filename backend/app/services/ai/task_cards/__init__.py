@@ -60,13 +60,13 @@ CARD_TYPES: dict[str, CardType] = {
         "日期按当前时间换算为 YYYY-MM-DD，时间为 HH:MM。真正写入日历须本人在卡片上确认。")),
     "shop": CardType("shop", "店铺订单", shop_card, shop_card.ShopChanges, (
         "在模拟鲜花店（flower）或蛋糕店（cake）下单。商品从卡片 options.products 中选，把 option_id 填入 product_id；"
-        "未说出的店铺、商品或数量不填、不猜。用户明确要购买且店铺、商品、数量齐全时 submit=true 提交订单——"
+        "未说出的店铺、商品或数量不填、不猜。只有本人明确要求下单或提交（如“下单吧”“就这样买”）时才 submit=true 提交订单，本人只说要买什么时只写入卡片——"
         "这只让店铺向银行发起付款申请，不扣款。用户指定付款卡时把 options.payment_accounts 的 option_id 填入 payment_account_id"
         "（下单后也可改）。付款须本人在卡片上确认并验证，NOVA 不能代为付款。")),
     "scheduled": CardType("scheduled", "定时任务", scheduled_card, scheduled_card.ScheduledChanges, (
         "让 NOVA 到某个时间再办理一件事的自定义定时任务（到时自动转账用 transfer 的定时模式，只在日历记安排用 calendar）。"
         "按语义填写任务内容、执行日期和时间（按当前时间换算），用户要求锁定资金时填 lock_amount_fen（整数分）和 "
-        "options.lock_accounts 中的账户 option_id。信息齐全且用户要建任务时 submit=true，锁定金额会立刻从活期锁定，"
+        "options.lock_accounts 中的账户 option_id。只有本人明确要求创建或提交时才 submit=true（本人只说要办什么时只写入卡片），锁定金额会立刻从活期锁定，"
         "余额不足时不创建、原因写在卡片 notice 上。要处理已有任务时 create 并填 task_id 在聊天中打开它的卡片；"
         "开始执行、完成、取消须本人在卡片上点击。")),
     "subscription": CardType("subscription", "取消订阅", subscription_card, subscription_card.SubscriptionChanges, (
@@ -81,7 +81,7 @@ CARD_TYPES: dict[str, CardType] = {
         "用 select/deselect 勾选或取消勾选；respond 卡的付款账户从 options.payer_accounts 选，填入 set.payer_account_id。"
         "取消、支付、拒绝都须本人在卡片上点击；关闭卡片用 cancel，不会改变申请。")),
     "card_virtual": CardType("card_virtual", "申请虚拟卡", card_virtual_card, card_virtual_card.VirtualCardChanges, (
-        "申请虚拟卡专用：从 options.accounts 选关联的本人借记账户填 account_id（不说时默认第一个）。用户明确要申请时 submit=true，"
+        "申请虚拟卡专用：从 options.accounts 选关联的本人借记账户填 account_id（不说时默认第一个）。只有本人明确要求生成确认信息或提交时才 submit=true（只说“要申请虚拟卡”时只打开并填好卡片），"
         "让银行生成确认信息（不执行）；确认只能本人在卡片上完成。")),
     "card_select": CardType("card_select", "选择银行卡", card_select_card, card_select_card.CardSelectChanges, (
         "本对话已有未完成的综合卡、用户又没指明别的卡时（如“我要锁卡”），这项操作默认属于那张综合卡：直接 update 那张 card_operation，"
@@ -183,6 +183,9 @@ TOOL_DESCRIPTION = (
     "本人在卡片上的修改与本工具写入的是同一张卡，改之前不确定卡上现状时先 action=read；"
     "读到的卡片与本人在卡上看到的一致：fields 当前值、options 中的全部可选项、missing_fields 缺失项及业务状态信息。"
     "一次调用只操作一张卡；多张卡分别调用。修改只填写要变更的字段，未填写的字段保持不变。"
+    "本人能在卡上操作的控件（填写、勾选、下拉选项、栏目、换一批等）都有对应字段；用户要求在卡上做这些时用 update 写卡，"
+    "不要只回复文字让本人自己去点。写卡只填写、选择、勾选，不替本人进入下一步：submit、advance 等推进或提交类字段"
+    "只在本人本轮明确要求提交、生成确认信息、进入下一步时才填写，本人可能还要继续修改。"
     "确认交易、验证码、付款和最终执行只能由本人在卡片上完成，本工具不能代为确认。"
     "修改内容放在与 card_type 同名的字段中。各类卡片：" + "".join(
         f"【{item.name} {item.label}】{item.guide}" for item in CARD_TYPES.values())

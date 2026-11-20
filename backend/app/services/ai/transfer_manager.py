@@ -23,25 +23,12 @@ from .scheduled_funding import fund_transfer_task
 from ..orchestration import cancel_task
 from .nlu import (
     Extraction, NLUEngine, TransferTaskExtraction, UnderstandingError, amount_fen, NOTE_SEPARATOR, PHONE,
-    scope_guard, offline_extract,
+    offline_extract,
 )
 from .skill_registry import load_skill
-from .semantic_bindings import quote_in_message
 from .nova_session_view import get_session as _get_session, view_session
 
 CARD = r"(?<!\d)\d{16}(?!\d)"
-TRANSFER = re.compile(r"(?:给|向).+?(?:转|汇|打)|转给|汇给|打给|(?:转账|汇款|打款)(?:给|到)|(?:我要|帮我|请|想|需要|发起).{0,8}(?:转钱|转账|汇款|打款)|^转\s*\d+(?:\.\d+)?\s*(?:元|块)|^(?:转钱|转账|汇款|打款)$")
-STATUS_QUERY = re.compile(r"转账.{0,4}(?:状态|结果|进度|成功了吗)|这笔.{0,4}(?:成功了吗|状态)|^状态$|^进度$")
-MODIFY = re.compile(r"改成|改为|修改|换成|不对|把.+?改")
-BARE_TRANSFER = re.compile(
-    r"(?:请|麻烦)?\s*(?:帮我|我要|我想|想|需要|现在|立即|马上)?\s*"
-    r"(?:发起|办理|开始|进行)?\s*(?:一笔)?\s*"
-    r"(?:转钱|转账|汇款|打款)[。！!?？\s]*"
-)
-
-
-def is_bare_transfer_request(message: str) -> bool:
-    return BARE_TRANSFER.fullmatch(message.strip()) is not None
 
 
 class ManagerError(Exception):
@@ -331,30 +318,18 @@ async def _extract(
     if result is None:
         result = (offline_extract(clean, extraction_context) if redact_sensitive(text) != text else
                   await nlu.extract(clean, extraction_context))
-    evidence_text = text if model_result is not None else clean
-    for key in ("recipient", "recipient_phone", "amount_text", "payer", "note"):
-        value = getattr(result, key)
-        if value is not None and not (quote_in_message(value,evidence_text) if key=='amount_text' else value in evidence_text):
-            raise UnderstandingError("提取的信息与本轮消息不一致，请重新描述")
-    if model_result is not None:
-        for value in (result.recipient_phone, getattr(result, "recipient_card", None)):
-            if value is not None and value not in text:
-                raise UnderstandingError("提取的收款号码与本轮消息不一致，请重新描述")
-    name_match = re.search(r"(?:给|向|转给)\s*([\u4e00-\u9fffA-Za-z]{2,20}?)(?=\s*(?:转|汇|打|手机号|手机|银行卡|卡号|\d))", clean)
-    field_name = re.search(r"^(?:收款人|姓名|名字)(?:是|为|：|:|\s)+\s*([\u4e00-\u9fffA-Za-z]{2,20})$", clean.strip())
-    name = (result.recipient if model_result is not None else
-            name_match[1] if name_match else field_name[1] if field_name else result.recipient)
+    # 字段只来自结构化理解结果；不再用关键词或原文比对核验、改写。
+    name = result.recipient
     if name and re.fullmatch(PHONE, name):
         name = None
     if name and ("手机号" in name or "银行卡" in name or len(name) > 30):
         name = None
-    intent = "transfer" if result.intent == "unknown" and TRANSFER.search(text) else result.intent
+    intent = result.intent
     return {"intent": intent, "recipient": name, "phone": phone[0] if phone else result.recipient_phone,
             "card": card[0] if card else getattr(result, "recipient_card", None),
             "amount_fen": amount_fen(result.amount_text) if result.amount_text else None,
             "payer": result.payer, "note": result.note,
-            "clear_note": (getattr(result, "clear_note", False) if model_result is not None else
-                           bool(re.search(r"清空备注|不要备注|删除备注|无备注", text)))}
+            "clear_note": bool(getattr(result, "clear_note", False))}
 
 
 @audited("transfer")
@@ -390,55 +365,6 @@ async def process_message(db: AsyncSession, bank: BankApi, nlu: NLUEngine, *, us
     state = json.loads(json.dumps(row.state)) if row else {"tasks": []}
     transfer_tasks = state["tasks"]
     pending = [task for task in transfer_tasks if task["status"] in {"COLLECTING", "NEEDS_SELECTION"} and not task.get('agent_released')]
-    if structured_tasks is None and scope_guard(message):
-        return {"reply": "目前聊天仅支持即时人民币转账；定时、周期、AA及外币业务请使用对应工作台。", "mode": nlu.mode,
-                "tool_calls": [], **(await view_session(db, row) if row else {"session_id": None, "session_version": 0, "transfer_tasks": []})}
-    if structured_tasks is None and message.strip() in {"确认", "执行", "确认转账"}:
-        view = await view_session(db, row) if row else {"session_id": None, "session_version": 0, "transfer_tasks": []}
-        unfinished = [task for task in view["transfer_tasks"] if task["status"] not in {"CANCELLED", "SUCCEEDED", "FAILED"}]
-        selected = unfinished[0] if len(unfinished) == 1 else None
-        if selected and selected["transfer_task_id"]:
-            reply = "请在下方转账任务卡核对收款人、付款账户和金额后点击确认；文字回复不会执行转账。"
-        elif selected:
-            reply = "这笔还是草稿，请先补充：" + "、".join(selected["missing_fields"])
-        else:
-            reply = "当前没有可确认的转账任务，请先说明收款人和金额。"
-        return {"reply": reply, "mode": nlu.mode, "tool_calls": [], **view}
-    if structured_tasks is None and row and STATUS_QUERY.search(message):
-        view = await view_session(db, row)
-        unfinished = [task for task in view["transfer_tasks"] if task["status"] not in {"CANCELLED", "SUCCEEDED", "FAILED"}]
-        selected = unfinished[0] if len(unfinished) == 1 else None
-        return {"reply": selected["task"]["message"] if selected and selected["task"] else
-                f"当前任务状态：{selected['status']}" if selected else "请在对话中说明要查询哪笔转账。",
-                "mode": nlu.mode, "tool_calls": [], **view}
-    if structured_tasks is None and message.strip() in {"取消", "算了"}:
-        target = pending[0] if len(pending) == 1 else None
-        if target is None:
-            raise ManagerError("请在对话中说明要取消哪笔转账", "TASK_SELECTION_REQUIRED")
-        if target.get("transfer_task_id"):
-            return {"reply": "这笔已生成转账计划，请在任务卡上取消。", "mode": nlu.mode,
-                    "tool_calls": [], **await view_session(db, row)}
-        changed = await db.execute(update(NovaSessionORM).where(
-            NovaSessionORM.session_id == row.session_id, NovaSessionORM.version == session_version
-        ).values(version=session_version + 1))
-        if changed.rowcount != 1:
-            raise ManagerError("会话已更新，请刷新后重试", "STALE_SESSION_VERSION")
-        target["status"] = "CANCELLED"
-        target["missing_fields"] = []
-        target["candidate_map"] = []
-        target["candidates"] = []
-        target["card_version"] = target.get("card_version", 0) + 1
-        row.state = state
-        row.version = session_version + 1
-        response = {"reply": "这笔转账草稿已取消，未创建转账计划。",
-                    "mode": nlu.mode, "tool_calls": [], "session_id": row.session_id}
-        db.add(NovaMessageReceiptORM(receipt_id=receipt_id, user_id=user_id,
-                                     payload_digest=payload_digest, response=response))
-        db.add(NovaTaskMessageORM(message_id=receipt_id, session_id=row.session_id,
-                                  user_id=user_id, content_masked=_masked_message(message),
-                                  chat_task_ids=[target["chat_task_id"]]))
-        await db.commit()
-        return {**response, **await view_session(db, row)}
     task_decisions = []
     if structured_tasks is not None:
         task_decisions = [decision for decision, _ in structured_tasks]
@@ -446,11 +372,6 @@ async def process_message(db: AsyncSession, bank: BankApi, nlu: NLUEngine, *, us
         extracted = [dict(fields) for _, fields in structured_tasks]
     elif candidate_id:
         chunks, extracted = [message], []
-    elif is_bare_transfer_request(message):
-        # A request to open the form has no fields for a model to infer.
-        # Create a collecting draft deterministically in either LLM mode.
-        chunks = [message]
-        extracted = [{"intent": "transfer"}]
     elif nlu.mode == "model":
         safe_history = [
             {
@@ -554,7 +475,7 @@ async def process_message(db: AsyncSession, bank: BankApi, nlu: NLUEngine, *, us
         decision = task_decisions[index] if task_decisions else None
         is_new = (
             decision.task_action == "create" if decision is not None else
-            len(chunks) > 1 or (item.get("intent") == "transfer" and not MODIFY.search(message))
+            len(chunks) > 1 or item.get("intent") == "transfer"  # 新建还是修改由结构化理解的 intent 决定
         )
         if candidate_id:
             if serial_focus_only and (not target or target['chat_task_id']!=allowed_task_id):
@@ -605,7 +526,7 @@ async def process_message(db: AsyncSession, bank: BankApi, nlu: NLUEngine, *, us
             transfer_tasks.append(target)
         touched.append(target["chat_task_id"])
         if target.get("transfer_task_id") and (
-            decision.task_action != "update" if decision is not None else not MODIFY.search(message)
+            decision.task_action != "update" if decision is not None else item.get("intent") != "modify"
         ):
             raise ManagerError("已有待确认计划；修改请明确说“改成…”，新转账请说“再给…”", "TASK_ALREADY_PLANNED")
         slots = target["slots"]

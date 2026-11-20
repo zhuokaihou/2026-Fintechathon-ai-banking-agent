@@ -306,10 +306,11 @@ export type NovaTaskCardResult = NovaTaskSession & { card_id: string; card?: { v
 export type NovaCardChanges = { set?: Record<string, unknown>; clear?: string[]; select?: string | string[]; deselect?: string | string[]; submit?: boolean };
 /** 本人在任务卡上的修改；与 NOVA 的 manage_task_card 进入同一个服务端处理器。 */
 export async function changeNovaTaskCard(sessionId: string, cardType: string, cardId: string, cardVersion: number,
-                                         changes: NovaTransferCardChanges | NovaCardChanges, requestId = crypto.randomUUID()): Promise<NovaTaskCardResult> {
+                                         changes: NovaTransferCardChanges | NovaCardChanges, requestId = crypto.randomUUID(),
+                                         timeout?: number): Promise<NovaTaskCardResult> {
   return apiClient.post<NovaTaskCardResult>(`/nova/task-sessions/${sessionId}/cards/${cardType}/${cardId}/changes`, {
     request_id: requestId, card_version: cardVersion, changes,
-  }).then(response => response.data);
+  }, timeout ? { timeout } : undefined).then(response => response.data);
 }
 export async function cancelNovaTaskCard(sessionId: string, cardType: string, cardId: string, cardVersion: number,
                                          requestId = crypto.randomUUID()): Promise<NovaTaskCardResult> {
@@ -422,6 +423,10 @@ export interface NovaWealthCard {
  pending_backtrack?:{token:string;stage:string;label:string;invalidated:string[]};
  reopen_stage?:string;
  reassess_open?:boolean;
+ /** 服务端表单：候选卡片、规划基准与配置方案；本人与 NOVA 改的是同一份，卡片按它渲染。 */
+ form?:{candidate_groups?:unknown[];baseline?:unknown;portfolio?:unknown;error?:string|null};
+ /** 卡片的银行动作会话；后续核对与准备交易沿用它。 */
+ action_session?:{session_id:string;version:number};
  /** 本人改变办理方式后，原卡关闭并指向新开的另一种卡。 */
  switched_to?:string;
  /** 交易方案已有提交、成交或待核实的部分，不能再修改方案或回退。 */
@@ -432,7 +437,14 @@ export const getNovaWealthCards=(session:string)=>apiClient.get<NovaWealthCard[]
 export const updateNovaWealthCard=(card:NovaWealthCard,change:{execution_plan_id?:string;closed?:boolean;paused?:boolean;reset_draft?:boolean;backtrack_stage?:string;backtrack_token?:string;accept_backtrack?:boolean;switch_to?:'planning'|'recommend'})=>
  apiClient.post<NovaWealthCard[]>(`/nova/wealth-sessions/${card.nova_session_id}/cards/${card.task_id}`,{version:card.version,...change}).then(r=>r.data);
 
-export type NovaWealthView={search_mode?:'name'|'category';name_query?:string;search_category?:string;search_request_id?:string;selection_kind?:'positions'|'products';completed_stages?:string[];risk_answers?:Record<string,number>;cash_field?:'reserve'|'investment'|'total';cash_yuan?:string;amounts_yuan?:Record<string,string>;visible_products:NovaWealthCommand['products'];selected_products:NovaWealthCommand['products']};
+/** 卡上一张候选卡片（一只基金）：product_id 为当前显示的份额，shares 为可切换的全部份额。 */
+export type NovaWealthViewProduct={product_id:string;product_version:number;name:string;bucket?:'cash_management'|'stable'|'growth'|null;family_id?:string;
+  shares?:{product_id:string;product_version:number;share_class:'A'|'C'|null}[]};
+/** 规划卡上本人看到的候选池选择提示与配置建议，模型读到的是同一份。 */
+export type NovaWealthSelectionHint={description:string;warning:string;required:string[];missing:string[]};
+export type NovaWealthAllocation={cash_residual_fen:number;buckets:{bucket:string;current_fen:number|null;target_fen:number;target_ratio:string}[];
+  positions:{product_id:string;name:string;bucket:string;current_fen:number;target_fen:number;role:string}[]};
+export type NovaWealthView={search_mode?:'name'|'category';name_query?:string;search_category?:string;search_request_id?:string;selection_kind?:'positions'|'products';completed_stages?:string[];risk_answers?:Record<string,number>;cash_field?:'reserve'|'investment'|'total';cash_yuan?:string;amounts_yuan?:Record<string,string>;visible_products:NovaWealthViewProduct[];selected_products:NovaWealthViewProduct[];selection_hint?:NovaWealthSelectionHint|null;allocation?:NovaWealthAllocation|null};
 const pendingWealthViews=new Map<string,Promise<unknown>>();
 export function saveNovaWealthView(card:NovaWealthCard,view:NovaWealthView){
  const previous=pendingWealthViews.get(card.task_id);

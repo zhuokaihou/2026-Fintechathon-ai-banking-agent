@@ -116,28 +116,13 @@ def _match_products(turn, intent, command):
         return refs
     queries = list(intent.product_queries)
     prior = turn.card(intent.task_id)
-    selected_refs = (prior or {}).get('view_context', {}).get('selected_products', [])
-    previously_named = (prior or {}).get('command', {}).get('products', [])
-    grounded_ids = {p['product_id'] for p in [*selected_refs, *previously_named]}
-    # 本轮只读理财工具返回的产品是服务端可信结果，可作为产品代码的引用依据。
-    from .wealth_read_tools import trusted_product_ids
-    grounded_ids |= trusted_product_ids(turn.context.current_tool_results)
-    message_key = product_name_key(turn.context.original_message)
-    # The submodel may understand a goal, but cannot silently pick a
-    # concrete fund for a category-only request.
-    if any(product_name_key(q) not in message_key and not any(
-            p['product_id'] in grounded_ids and q in (p['product_id'], p['name']) for p in turn.catalogue)
-           for q in queries):
-        queries = []
-        command.update(kind='clarify', question='请提供产品名称／代码，或在候选卡中自行勾选产品。')
     # Ordinals resolve only against a saved, explicitly referenced card.
     if intent.candidate_indices:
         visible = (prior or {}).get('view_context', {}).get('visible_products', [])
         if not visible or any(i < 1 or i > len(visible) for i in intent.candidate_indices):
             command.update(kind='clarify', question='候选序号范围不明确，请说明要操作的理财卡片及产品。')
         else:
-            queries.extend(resolve_object(f'第{i}个', visible, id_field='product_id')['product_id']
-                           for i in intent.candidate_indices)
+            queries.extend(visible[i - 1]['product_id'] for i in intent.candidate_indices)
     for query in queries:
         matches = [p for p in turn.catalogue if canonical_text(query) == canonical_text(p['product_id'])
                    or product_name_key(query) == product_name_key(p['name'])]
@@ -165,6 +150,19 @@ def _selected_holdings(turn, prior):
     return refs
 
 
+def _family_lookup(saved: dict):
+    """按卡上候选卡片把份额代码归到同一只基金；不在候选里的产品按自身代码区分。"""
+    families = {}
+    for item in [*(saved.get('visible_products') or []), *(saved.get('selected_products') or [])]:
+        key = item.get('family_id')
+        if not key:
+            continue
+        families[item['product_id']] = key
+        for share in item.get('shares') or []:
+            families[share['product_id']] = key
+    return lambda product: families.get(product['product_id'], product['product_id'])
+
+
 def _inherit_selection(intent, command, prior, refs):
     """推荐、申购和规划卡在本轮只改动用户提到的内容，其余沿用卡片已保存的选择和金额。"""
     saved = prior.get('view_context') or {}
@@ -182,10 +180,13 @@ def _inherit_selection(intent, command, prior, refs):
         refs = list(previous)
     explicit_amounts = {p['product_id']: intent.amounts_yuan[i] for i, p in enumerate(refs)
                         if i < len(intent.amounts_yuan) and intent.amounts_yuan[i] is not None}
+    family = _family_lookup(saved)
     if intent.selection_operation == 'remove':
-        refs = [p for p in previous if p['product_id'] not in {r['product_id'] for r in refs}]
+        removed = {family(r) for r in refs}
+        refs = [p for p in previous if family(p) not in removed]
     elif intent.selection_operation in ('keep', 'add'):
-        refs = list({p['product_id']: p for p in [*previous, *refs]}.values())
+        # 同一只基金只保留一种份额：本轮指定了另一种份额时替换原来的那一种。
+        refs = list({family(p): p for p in [*previous, *refs]}.values())
     amounts = saved.get('amounts_yuan') or {}
     command['amounts_yuan'] = [explicit_amounts.get(p['product_id'], amounts.get(p['product_id'])) for p in refs]
     if command['cash_yuan'] is None and saved.get('cash_yuan'):
@@ -258,13 +259,13 @@ def _card_data(turn, index, intent, command, refs, prior, pending_advance, paren
             if intent.cash_yuan is not None:
                 data['view_context']['cash_yuan'] = command['cash_yuan']
                 data['view_context']['cash_field'] = 'investment' if command['cash_field'] == 'invest' else command['cash_field']
-    # 已指定产品的目标推荐可跳过匹配和候选步骤。
-    if refs and intent.kind in ('recommend', 'purchase'):
-        view_context = data.setdefault('view_context', {})
-        view_context['completed_stages'] = list(dict.fromkeys([*view_context.get('completed_stages', []),
-                                                               'match', 'candidates', 'selected']))
+    # 模型写卡只填写、勾选，不替本人推进步骤：已指定产品时也停在当前步骤，由本人点“继续”或明确要求推进。
     if prior and prior.get('committed_stage_ids'):
         data['committed_stage_ids'] = prior['committed_stage_ids']
+    # 卡上的服务端表单（候选、规划方案、银行动作会话）随卡保留，模型修改不重建候选。
+    for key in ('form', 'action_session_id', 'action_session_ids'):
+        if prior and key in prior:
+            data[key] = deepcopy(prior[key])
     return data
 
 
@@ -324,7 +325,8 @@ async def apply_intent(turn, index, intent):
         await propose_backtrack(turn.db, turn.user, row, edit_stage or ('match' if intent.kind != 'redeem' else 'redemption_input'), command)
         turn.replies.append('此修正影响已完成步骤，请在卡片确认回退；相关后续输入和旧确认将失效。')
         return
-    command['auto_prepare'] = _auto_prepare(intent, command, refs)
+    # 不再因参数齐全就自动核对或生成方案；推进只在本人明确要求（advance）时发生。
+    command['auto_prepare'] = False
     task_id = intent.task_id or 'NW' + hashlib.sha256(
         f'{turn.user}:{turn.session}:{turn.context.request_id}:{turn.argument_key}:{index}'.encode()).hexdigest()[:40]
     data = _card_data(turn, index, intent, command, refs, prior, pending_advance, parent_id)

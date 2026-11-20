@@ -30,6 +30,14 @@ async def cards(db, user, session):
     for card in result:
         if card.get('execution_plan_id'):
             card['execution_submitted'] = await execution_submitted(db, user, card)
+        if card.get('action_session_id'):
+            # 前端后续步骤（核对、准备交易）沿用卡片的银行动作会话，需要它的当前版本。
+            session_row = await db.get(WealthConversationORM, card['action_session_id'])
+            if session_row is not None and session_row.user_id == user:
+                card['action_session'] = {'session_id': session_row.session_id, 'version': session_row.version}
+        if card.get('command', {}).get('kind') == 'planning':
+            from .wealth_form import card_extras
+            card['form_extras'] = card_extras(card)
     return result
 
 
@@ -49,6 +57,7 @@ async def task_records(context) -> list[dict]:
     """Project wealth cards into the common conversation task shape."""
     from .wealth_steps import sequence
     from .execution_queue import wealth_state
+    from .task_cards.wealth import _candidates
     current = await cards(context.db, context.user_id, context.session_id)
     active_kinds = {'planning', 'recommend', 'purchase', 'positions', 'redeem', 'assessment', 'clarify'}
     records = []
@@ -67,7 +76,10 @@ async def task_records(context) -> list[dict]:
                         'description': {'kind': card['command']['kind'],
                                         'stage': stage,
                                         'completed_stages': completed_stages,
-                                        'visible_products': view_context.get('visible_products', [])[:60],
+                                        # 与卡片视图一致：一张候选卡片一项，带 candidate_index、bucket_index 与可切换份额。
+                                        'visible_products': _candidates(view_context.get('visible_products') or [],
+                                                                        view_context.get('selected_products') or [])[:60],
+                                        'selection_hint': view_context.get('selection_hint'),
                                         'selected_products': view_context.get('selected_products', [])[:160],
                                         'cash_field': view_context.get('cash_field'),
                                         'cash_yuan': view_context.get('cash_yuan'),

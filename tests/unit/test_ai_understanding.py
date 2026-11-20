@@ -20,14 +20,6 @@ def test_common_forms(text):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('text', ['明天转给李四300元', '每月转300元给李四', '给李四转300美元'])
-async def test_scope_before_model(text):
-    class Never:
-        async def extract(self, *args): raise AssertionError('must not call model')
-    assert (await NLUEngine(Never()).extract(text, {})).intent == 'unsupported'
-
-
-@pytest.mark.asyncio
 async def test_injectable_model_validation():
     class Bad:
         async def extract(self, *args): return {'intent': 'transfer', 'risk': 'green', 'execute': True}

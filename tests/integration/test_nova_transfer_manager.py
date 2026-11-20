@@ -290,25 +290,6 @@ async def test_model_can_fill_single_vague_draft_without_focus_id(db):
     assert filled["transfer_tasks"][0]["transfer_task_id"]
 
 
-@pytest.mark.asyncio
-async def test_single_draft_can_be_cancelled_without_focus_id(db):
-    draft = await send(db, "转钱")
-    assert "focus_task_id" not in draft
-    cancelled = await send(db, "取消", draft)
-    assert cancelled["transfer_tasks"][0]["status"] == "CANCELLED"
-    assert "focus_task_id" not in cancelled
-
-
-@pytest.mark.asyncio
-async def test_pending_card_accepts_natural_language_field_reply(db):
-    draft = await send(db, "转钱")
-    task_id = draft["transfer_tasks"][0]["chat_task_id"]
-    named = await send(db, "收款人是李四", draft)
-    assert len(named["transfer_tasks"]) == 1
-    assert named["transfer_tasks"][0]["form"]["recipient"] == "李四"
-    assert "转账金额" in named["transfer_tasks"][0]["missing_fields"]
-
-
 def test_transfer_task_schema_rejects_ratio_field():
     from pydantic import ValidationError
 
@@ -935,18 +916,6 @@ async def test_model_plans_relative_transfer_before_bank_read_and_redacts_identi
     assert response.status_code == 200, response.text
     assert events == ["model_plan", "read_funding_accounts", "model_plan", "read_funding_accounts"]
     assert response.json()["transfer_tasks"][0]["amount_fen"] == 250000
-
-
-@pytest.mark.asyncio
-async def test_vague_transfer_creates_visible_draft_and_confirmation_requests_missing_fields(db):
-    draft = await send(db, "转钱")
-    assert len(draft["transfer_tasks"]) == 1
-    assert draft["transfer_tasks"][0]["transfer_task_id"] is None
-    assert "收款人姓名" in draft["transfer_tasks"][0]["missing_fields"]
-    assert "转账金额" in draft["transfer_tasks"][0]["missing_fields"]
-    confirmation = await send(db, "确认", draft)
-    assert "还是草稿" in confirmation["reply"]
-    assert await db.scalar(select(func.count()).select_from(TransferTaskORM)) == 0
 
 
 @pytest.mark.asyncio

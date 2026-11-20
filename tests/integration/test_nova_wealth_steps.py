@@ -59,7 +59,8 @@ async def test_finished_amount_edit_needs_confirmation_but_current_correction_do
         row=await db.get(WealthConversationORM,'NW-step');reset=data();reset['view_context']['completed_stages']=['match','candidates','selected'];row.data=reset;await db.commit()
         card=(await agent.manage(wealth_schemas.EmptyArguments(),replace(ctx,request_id='current-edit')))['wealth_cards'][0]
         assert not card.get('pending_backtrack') and card['command']['amounts_yuan']==['200']
-        assert card['command']['auto_prepare']
+        # 模型改金额只写进卡片，不自动核对或生成方案。
+        assert card['command']['auto_prepare'] is False
 
 
 @pytest.mark.asyncio

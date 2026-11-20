@@ -88,5 +88,17 @@ def reset_data(data, stage, command=None):
     if stage=='budget' and command is not None:
         cmd.update(cash_field=command.get('cash_field'),cash_yuan=command.get('cash_yuan'))
         view.update(cash_field='investment' if cmd['cash_field']=='invest' else cmd['cash_field'],cash_yuan=cmd['cash_yuan'] or '')
+    # 服务端表单随回退失效：回到匹配条件时重新检索；配置方案在其依赖的步骤被回退时作废。
+    form=result.get('form')
+    if form:
+        form=dict(form)
+        if 'match' in invalid:
+            for key in ('candidate_groups','searched','searched_command','baseline'):
+                form.pop(key,None)
+            view['visible_products']=[]
+        if set(invalid) & {'allocation','budget','selected','cash_management','stable','growth'}:
+            form.pop('portfolio',None)
+        form.pop('request_plan',None)
+        result['form']=form
     result['command']=cmd
     return result

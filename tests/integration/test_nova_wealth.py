@@ -351,25 +351,6 @@ async def test_concurrent_same_request_creates_one_card(store,monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_model_cannot_pick_unspecified_fund_but_explicit_ordinal_resolves(store,monkeypatch):
-    model=AsyncMock(return_value=SimpleNamespace(data=wealth_schemas.IntentBatch(intents=[wealth_schemas.WealthIntent(kind='purchase',product_queries=['MF002'])])))
-    monkeypatch.setattr(agent.llm,'generate_structured',model)
-    patch_wealth_bank(monkeypatch, lambda:SimpleNamespace(assets=AsyncMock(return_value={'context_id':'test'}),
-        call=AsyncMock(return_value=[{'product_id':'MF002','name':'测试债券','version':1}])))
-    async with store() as db:
-        await conversation(db)
-        first=await agent.manage(wealth_schemas.EmptyArguments(),context(db))
-        card=first['wealth_cards'][0]
-        assert card['command']['kind']=='clarify' and not card['command']['products']
-        row=await db.get(WealthConversationORM,card['task_id'])
-        row.data={**row.data,'view_context':{'visible_products':[{'product_id':'MF002','product_version':1,'name':'测试债券'}]}}
-        await db.commit()
-        model.return_value=SimpleNamespace(data=wealth_schemas.IntentBatch(intents=[wealth_schemas.WealthIntent(kind='purchase',task_id=card['task_id'],candidate_indices=[1])]))
-        second=await agent.manage(wealth_schemas.EmptyArguments(),replace(context(db,'request-second-wealth'),original_message='选择第一只产品'))
-        assert second['wealth_cards'][0]['command']['products'][0]['product_id']=='MF002'
-
-
-@pytest.mark.asyncio
 async def test_edit_unsubmitted_plan_invalidates_old_authority_but_unknown_is_not_replaced(store,http_store,monkeypatch):
     payload=await selected(store,monkeypatch);client,_,_=http_store
     async with store() as db:

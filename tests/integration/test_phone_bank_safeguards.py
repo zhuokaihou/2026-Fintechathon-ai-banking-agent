@@ -202,7 +202,8 @@ async def test_formatted_phone_and_auto_purpose_from_message(db):
     card = plan["task"]["confirmation_card"]
     assert card["recipient_name"] == "李四"
     assert card["recipient_phone_masked"] == "139****0002"
-    assert card["note"] == "聚餐"
+    # 备注不再按关键词从原话里猜，未填写时使用默认备注。
+    assert card["note"] == "转账"
     assert card["note_source"] == "automatic"
 
 

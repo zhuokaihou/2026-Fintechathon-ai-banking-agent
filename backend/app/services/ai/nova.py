@@ -30,7 +30,6 @@ from ..shop_reads import ShopReadError
 from ...integrations.wealth_authorization import WealthPolicyError
 from ...security.injection_detector import detect_injection
 from ...security.agent_guard import safe_history, strict_json, MAX_ARGUMENT_BYTES
-from .parameter_grounding import validate_tool_parameters
 from .semantic_bindings import bind_tool_reference
 from .capability_catalog import describe_capabilities
 
@@ -205,8 +204,6 @@ async def execute_tool(call: dict, context: ToolContext | None = None) -> dict:
                 # Preserve field presence: omitted filters inherit page context;
                 # explicit null clears it. Revalidating defaults would erase it.
                 arguments=tool['arguments'].model_validate({**arguments.model_dump(exclude_unset=True),**changes})
-        validate_tool_parameters(name, arguments.model_dump(mode='json'), context.original_message if context else None,
-                                 context.current_tool_results if context else None)
     except ValueError as error:
         if str(error).startswith('REFERENCE_'):
             return {'error':'MISSING_SELECTION','message':'所指对象不唯一、已过期或与当前列表不一致，请重新查看列表并选择具体对象。'}

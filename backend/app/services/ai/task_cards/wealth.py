@@ -29,6 +29,8 @@ def _backtrack_alone(changes: BaseModel) -> None:
 
 class PurchaseChanges(BaseModel):
     model_config = STRICT
+    search_mode: Literal["category", "name"] | None = Field(default=None, description=(
+        "卡上“匹配方式”下拉框：category 按类别、name 按名称或代码。只切换方式、还没有类别或名称时也可单独填写"))
     category: tools.CATEGORY | None = tools.PurchaseTaskArguments.model_fields["category"]
     name_query: str | None = tools.PurchaseTaskArguments.model_fields["name_query"]
     items: list[tools.PurchaseItem] = tools.PurchaseTaskArguments.model_fields["items"]
@@ -54,7 +56,10 @@ class PlanningChanges(BaseModel):
     products: list[tools.ProductRef] = tools.PlanningTaskArguments.model_fields["products"]
     selection: Literal["add", "replace", "remove"] = Field(default="add", description="products 与卡上已选产品的关系")
     advance: Literal["none", "next_step", "preview", "next_batch"] = Field(default="none", description=(
-        "本人明确要求推进时填写：next_step 下一步，preview 生成核对预览，next_batch 换一批候选"))
+        "本人明确要求推进时填写：next_step 下一步（在规划资金步骤即按已选产品和规划资金生成配置方案），preview 生成核对预览，"
+        "next_batch 换一批候选"))
+    batch_bucket: Literal["cash_management", "stable", "growth"] | None = Field(default=None, description=(
+        "advance=next_batch 时要换一批的候选池；不填时换当前步骤所在的候选池"))
     back_to_step: tools.PLANNING_STEPS | None = Field(default=None, description="本人明确要求回到已完成的步骤时填写")
 
     @model_validator(mode="after")
@@ -132,11 +137,38 @@ class ViewChanges(BaseModel):
 
 # --------------------------------------------------------------------------- 卡片视图
 
+POOL_NAMES = {"cash_management": "活钱候选池", "stable": "稳健候选池", "growth": "进取候选池"}
+
+
+def _shares(item: dict) -> list[dict]:
+    return [{"product_id": share["product_id"], "share_class": share.get("share_class")} for share in item.get("shares") or []]
+
+
 def _products(items, amounts: dict | None = None) -> list[dict]:
     amounts = amounts or {}
     return [{"option_id": item.get("product_id"), "label": item.get("name"), "bucket": item.get("bucket"),
+             **({"share_class": next((share.get("share_class") for share in item.get("shares") or []
+                                      if share["product_id"] == item.get("product_id")), None)} if item.get("shares") else {}),
              **({"amount_yuan": amounts[item["product_id"]]} if item.get("product_id") in amounts else {})}
             for item in items or []]
+
+
+def _candidates(visible: list[dict], selected: list[dict]) -> list[dict]:
+    """卡上的候选卡片：一只基金一项，candidate_index 按卡上显示顺序，bucket_index 是在所属候选池里的序号；
+    shares 列出这只基金可切换的份额，已选时 selected_share 是已选的那一种。"""
+    chosen = {item.get("family_id") or item["product_id"]: item["product_id"] for item in selected}
+    per_bucket: dict = {}
+    result = []
+    for index, item in enumerate(visible or [], 1):
+        bucket = item.get("bucket")
+        per_bucket[bucket] = per_bucket.get(bucket, 0) + 1
+        key = item.get("family_id") or item["product_id"]
+        share_ids = {share["product_id"] for share in item.get("shares") or []} or {item["product_id"]}
+        picked = chosen.get(key) if key in chosen else next((pid for pid in chosen.values() if pid in share_ids), None)
+        result.append({"candidate_index": index, "bucket_index": per_bucket[bucket], "option_id": item["product_id"],
+                       "label": item.get("name"), "bucket": bucket, "shares": _shares(item),
+                       "selected": picked is not None, **({"selected_share": picked} if picked else {})})
+    return result
 
 
 def card_view(card: dict) -> dict:
@@ -153,26 +185,45 @@ def card_view(card: dict) -> dict:
     fields = {"kind": kind, "stage": tools._current_stage(card) if not card.get("parent_task_id") else None,
               "completed_stages": view.get("completed_stages", []), "selected_products": _products(selected, amounts),
               "execution_submitted": bool(card.get("execution_submitted"))}
+    missing: list[str] = []
+    notice = None
     if kind == "planning":
         fields.update(cash_field=view.get("cash_field") or command.get("cash_field"),
                       cash_yuan=view.get("cash_yuan") or command.get("cash_yuan"))
+        from ..wealth_form import card_extras
+        extras = card_extras(card)
+        # 有服务端规划基准时按卡上表单计算提示；否则沿用卡片保存的提示。
+        hint = (extras.get("selection_hint") if (card.get("form") or {}).get("baseline") else None) \
+            or view.get("selection_hint") or {}
+        if extras.get("allocation"):
+            view = {**view, "allocation": extras["allocation"]}
+        if hint:
+            # 与卡上候选池提示一致：还没选的候选池就是缺失项，警告文字作为提示。
+            fields["selection_hint"] = hint.get("description")
+            missing = [f"{POOL_NAMES[bucket]}至少选择一只产品" for bucket in hint.get("missing", [])]
+            notice = hint.get("warning") or None
+        if view.get("allocation"):
+            fields["allocation"] = view["allocation"]
     if kind in {"positions", "redeem"}:
         fields.update(redemption_input=command.get("redemption_input"), redemption_value=command.get("redemption_value"),
                       redemption_mode=command.get("redemption_mode"))
     if kind == "returns":
         fields["period"] = command.get("period")
     if kind in {"recommend", "purchase", "clarify"}:
-        fields.update(category=view.get("search_category") or command.get("category"),
-                      name_query=view.get("name_query") or command.get("name_query"))
+        name_query = view.get("name_query") or command.get("name_query")
+        fields.update(search_mode=view.get("search_mode") or ("name" if name_query else "category"),
+                      category=view.get("search_category") or command.get("category"), name_query=name_query)
+        if (card.get("form") or {}).get("error"):
+            notice = card["form"]["error"]
     open_card = not card.get("closed")
     return {
         "card_id": card["task_id"], "card_type": KIND_TYPES.get(kind, "wealth_purchase"), "version": card.get("version", 0),
         "status": status, "fields": fields,
-        "options": {"candidates": [{"candidate_index": index, **item}
-                                   for index, item in enumerate(_products(view.get("visible_products")), 1)]},
+        "options": {"candidates": _candidates(view.get("visible_products") or [], selected)},
         "parent_card_id": card.get("parent_task_id"),
         "pending_backtrack": card.get("pending_backtrack"),
-        "missing_fields": [],
+        "missing_fields": missing if open_card else [],
+        "notice": notice,
         "awaiting_user": ["等待本人在卡片上核对并确认交易"] if card.get("execution_plan_id") and open_card else [],
         "editable": open_card and not card.get("paused"), "cancellable": open_card,
         "agent_released": False,
@@ -213,18 +264,28 @@ def make_handler(card_type: str, label: str, changes_model: type[BaseModel], cal
 
     async def apply_changes(context: CardContext, *, card_id: str | None, expected_version: int | None,
                             changes: BaseModel) -> dict:
+        from .. import wealth_form
+        if context.actor == "user" and card_type in {"wealth_purchase", "wealth_planning"} and card_id is not None:
+            return await wealth_form.apply_user(context, card_type, card_id, expected_version, changes)
         ctx = _tool_context(context)
+        form_only = {key: getattr(changes, key) for key in ("search_mode", "batch_bucket") if getattr(changes, key, None)}
+        if form_only:
+            changes = changes.model_copy(update={key: None for key in form_only})
         before = {item["task_id"] for item in await _cards(context)}
         if card_id is not None and expected_version is not None:
             card = next((item for item in await _cards(context) if item["task_id"] == card_id), None)
             if card is not None and card.get("version") != expected_version:
                 raise TaskCardError("任务卡已被更新，请按最新内容核对后再修改", "STALE_CARD_VERSION", 409)
         try:
-            result = await call(ctx, card_id, changes)
+            result = await call(ctx, card_id, changes) if card_id is None or not changes.empty() else {}
         except ValidationError as error:
             raise TaskCardError("理财参数组合不合法：" + str(error.errors()[0].get("msg", "")).removeprefix("Value error, "),
                                 "INVALID_ARGUMENTS", 422) from error
-        return await _finish(context, before, result, card_id)
+        if result.get("error"):
+            raise TaskCardError(result.get("message") or "理财任务卡未能修改", result["error"], 409)
+        # 模型写入后，按卡上表单补做检索、换一批或生成方案，结果写回卡片（与本人修改后相同）。
+        await wealth_form.after_agent_write(context, card_id, form_only, before)
+        return await _finish(context, before, {**result, "wealth_cards": None}, card_id)
 
     async def cancel(context: CardContext, *, card_id: str, expected_version: int | None) -> dict:
         ctx = _tool_context(context)
@@ -263,11 +324,13 @@ def _action(card_id):
 
 
 async def _purchase(ctx, card_id, changes: PurchaseChanges):
-    return await tools.purchase_task(tools.PurchaseTaskArguments(**_action(card_id), **dict(changes)), ctx)
+    values = {key: value for key, value in dict(changes).items() if key != "search_mode"}
+    return await tools.purchase_task(tools.PurchaseTaskArguments(**_action(card_id), **values), ctx)
 
 
 async def _planning(ctx, card_id, changes: PlanningChanges):
-    return await tools.planning_task(tools.PlanningTaskArguments(**_action(card_id), **dict(changes)), ctx)
+    values = {key: value for key, value in dict(changes).items() if key != "batch_bucket"}
+    return await tools.planning_task(tools.PlanningTaskArguments(**_action(card_id), **values), ctx)
 
 
 async def _redemption(ctx, card_id, changes: RedemptionChanges):

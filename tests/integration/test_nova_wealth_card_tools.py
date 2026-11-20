@@ -109,11 +109,6 @@ async def test_product_code_from_this_turns_read_tool_is_accepted(store, bank):
         command = card_of(result)['command']
         assert command['kind'] == 'recommend'
         assert command['products'][0]['product_id'] == 'B017' and command['amounts_yuan'] == ['2000']
-        # Without the trusted read result the same code is not grounded and becomes a clarification.
-        bare = await call(context(db), 'wealth_purchase',
-                          {'action': 'create', 'items': [{'product_id': 'B017', 'amount_fen': 200000}]},
-                          '就买第一只，2000元', 'r-bare')
-        assert card_of(bare)['command']['kind'] == 'clarify'
 
 
 @pytest.mark.asyncio
@@ -233,3 +228,48 @@ async def test_recommendation_card_cannot_be_updated_as_a_planning_card(store, b
                             {'action': 'update', 'card_id': 'NW-recommend', 'budget_field': 'invest', 'budget_fen': 100000},
                             '本次投资1000元', 'r-budget-mismatch')
         assert result['error'] == 'WEALTH_TASK_KIND_MISMATCH' and 'wealth_purchase' in result['message']
+
+
+SHARE_A = {'product_id': 'F01A', 'product_version': 1, 'share_class': 'A'}
+SHARE_C = {'product_id': 'F01C', 'product_version': 1, 'share_class': 'C'}
+FAMILY = {'product_id': 'F01A', 'product_version': 1, 'name': '测试债基', 'bucket': 'stable', 'family_id': 'FAM-1',
+          'shares': [SHARE_A, SHARE_C]}
+CASH = {'product_id': 'B017', 'product_version': 1, 'name': '测试活钱', 'bucket': 'cash_management', 'family_id': 'FAM-0',
+        'shares': [{'product_id': 'B017', 'product_version': 1, 'share_class': None}]}
+
+
+def test_planning_card_view_matches_what_the_user_sees():
+    from backend.app.routers.nova import WealthViewContext
+    from backend.app.services.ai.task_cards.wealth import card_view
+    view = WealthViewContext(version=1, visible_products=[CASH, FAMILY],
+        selected_products=[{**FAMILY, 'product_id': 'F01C'}],
+        selection_hint={'description': '请从进取候选池中至少选择一只产品。', 'warning': '请在进取候选池中至少选择一只产品。',
+                        'required': ['growth'], 'missing': ['growth']}).model_dump(exclude={'version'})
+    card = card_view({'task_id': 'NW-plan', 'version': 1, 'request_id': 'r', 'closed': False,
+                      'command': {'kind': 'planning', 'products': []}, 'view_context': view})
+    candidates = card['options']['candidates']
+    # 一张候选卡片即一只基金：A/C 两类份额不再占两个序号；池内序号与卡上分组一致。
+    assert [(c['candidate_index'], c['bucket'], c['bucket_index']) for c in candidates] == [
+        (1, 'cash_management', 1), (2, 'stable', 1)]
+    assert candidates[1]['shares'] == [{'product_id': 'F01A', 'share_class': 'A'}, {'product_id': 'F01C', 'share_class': 'C'}]
+    assert candidates[1]['selected'] and candidates[1]['selected_share'] == 'F01C' and not candidates[0]['selected']
+    assert card['missing_fields'] == ['进取候选池至少选择一只产品']
+    assert card['notice'] == '请在进取候选池中至少选择一只产品。'
+    assert card['fields']['selection_hint'].startswith('请从进取候选池')
+
+
+@pytest.mark.asyncio
+async def test_choosing_another_share_replaces_the_selected_share_of_the_same_fund(store, bank, monkeypatch):
+    monkeypatch.setattr(agent, 'HttpWealthBankApi', lambda: SimpleNamespace(
+        assets=AsyncMock(return_value={'context_id': 'test', 'cash': [], 'asset_summary': {}, 'lots': []}),
+        call=AsyncMock(return_value=[{'product_id': code, 'version': 1, 'name': name}
+                                     for code, name in (('B017', '测试活钱'), ('F01A', '测试债基A'), ('F01C', '测试债基C'))])))
+    async with store() as db:
+        await conversation(db)
+        add_card(db, 'NW-share', 'planning', visible_products=[CASH, FAMILY], selected_products=[CASH, FAMILY])
+        await db.commit()
+        result = await call(context(db), 'wealth_planning',
+                            {'action': 'update', 'card_id': 'NW-share', 'products': [{'product_id': 'F01C'}]},
+                            '测试债基换成C类', 'r-share')
+        selected = card_of(result, 'NW-share')['view_context']['selected_products']
+        assert sorted(item['product_id'] for item in selected) == ['B017', 'F01C']

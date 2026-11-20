@@ -274,40 +274,26 @@ async def _business_values(cc: CardContext, values: TransferFieldValues) -> dict
 # --------------------------------------------------------------------------- 模型依据核验
 
 async def ground_agent_changes(cc: CardContext, changes: TransferChanges) -> tuple[TransferChanges, list[str]]:
-    """模型给出的姓名、号码、备注须有本轮原文或可信查询结果依据；不通过的字段单独丢弃。"""
+    """把模型的号码引用（本轮原话中第几个手机号/卡号）换成完整号码；不对原话做关键词或文字比对核验。"""
     values = changes.set
     message = cc.original_message or ""
     phone_candidates = [m.group() for m in re.finditer(r"(?<!\d)" + PHONE + r"(?!\d)", message)]
     card_candidates = [m.group() for m in re.finditer(r"(?<!\d)" + CARD_NUMBER + r"(?!\d)", message)]
-    references = json.dumps(cc.reference_results or [], ensure_ascii=False)
     rejected: list[str] = []
     recipient = values.recipient
-    if recipient and recipient not in message and recipient not in references:
-        rejected.append("收款人姓名")
-        recipient = None
-    known = await known_recipients(cc.db, cc.user_id, recipient) if recipient else []
     phone = values.recipient_phone
     if values.recipient_phone_ref is not None:
         index = values.recipient_phone_ref - 1
         phone = phone_candidates[index] if index < len(phone_candidates) else None
         if phone is None:
             rejected.append("收款手机号引用")
-    if phone and phone not in message and not any(item["phone"] == phone for item in known):
-        rejected.append("收款手机号")
-        phone = None
     card = values.recipient_card
     if values.recipient_card_ref is not None:
         index = values.recipient_card_ref - 1
         card = card_candidates[index] if index < len(card_candidates) else None
         if card is None:
             rejected.append("收款银行卡引用")
-    if card and card not in message and not any(item["card"] == card for item in known):
-        rejected.append("收款银行卡")
-        card = None
     note = values.note
-    if note and note not in message:
-        rejected.append("备注")
-        note = None
     grounded = values.model_copy(update={"recipient": recipient, "recipient_phone": phone,
                                          "recipient_phone_ref": None, "recipient_card": card,
                                          "recipient_card_ref": None, "note": note})

@@ -15,7 +15,7 @@
 
 | 情况 | card_type | 说明 |
 |---|---|---|
-| 申请虚拟卡 | `card_virtual` | 选关联的本人借记账户 `account_id`（`options.accounts`） |
+| 申请虚拟卡 | `card_virtual` | 选关联的本人借记账户 `account_id`（`options.accounts`）；只说要申请时只打开并填好卡片，本人明确要求生成确认信息时才 `submit=true` |
 | 要办理某项操作，但没说清是哪张卡 | `card_select` | 选卡卡：不猜卡，把原本要办的事填进 `set`，由本人选卡 |
 | 已确定是哪张卡 | `card_operation` | 综合卡：绑定一张卡，可同时记录多项修改，一次生成确认信息 |
 

@@ -7,11 +7,11 @@ import StructuredActionPanel from './StructuredActionPanel';
 import './styles.css';
 import './wealthPage.css';
 import {competitionEnvironment,type WealthContexts} from '../../utils/wealthEnvironment';
-interface Props {accounts:Account[];revision:number;onActivity:()=>void;userId:string;developmentManual?:boolean;agentCommand?:NovaWealthCommand;agentContext?:string;agentTaskId?:string;agentRequestId?:string;agentSelection?:NovaWealthView['selected_products'];onSwitchWorkflow?:(target:'planning'|'recommend')=>void;agentReassess?:boolean;agentRiskAnswers?:Record<string,number>;onView?:(view:Partial<NovaWealthView>)=>void;onPrepared?:(id:string)=>Promise<void>}
+interface Props {accounts:Account[];revision:number;onActivity:()=>void;userId:string;developmentManual?:boolean;agentCommand?:NovaWealthCommand;agentContext?:string;agentTaskId?:string;agentRequestId?:string;agentSelection?:NovaWealthView['selected_products'];onSwitchWorkflow?:(target:'planning'|'recommend')=>void;agentCard?:import('../../services/nova').NovaWealthCard;onCardChange?:(changes:Record<string,unknown>)=>Promise<void>;agentReassess?:boolean;agentRiskAnswers?:Record<string,number>;onView?:(view:Partial<NovaWealthView>)=>void;onPrepared?:(id:string)=>Promise<void>}
 type Contexts=WealthContexts;
 const explain=(e:unknown)=>(e as {response?:{data?:{detail?:{message?:string}}}})?.response?.data?.detail?.message||(e instanceof Error?e.message:'读取未完成，请刷新后重试。');
 /** Formal manual wealth entry. No research tool shell or separate chat workspace. */
-export default function Wealth({revision,onActivity,userId,agentCommand,agentContext,agentTaskId,agentRequestId,agentSelection,onSwitchWorkflow,agentReassess,agentRiskAnswers,onView,onPrepared}:Props){
+export default function Wealth({revision,onActivity,userId,agentCommand,agentContext,agentTaskId,agentRequestId,agentSelection,onSwitchWorkflow,agentCard,onCardChange,agentReassess,agentRiskAnswers,onView,onPrepared}:Props){
  const [assessment,setAssessment]=useState<w.Assessment|null>(null),[questionnaire,setQuestionnaire]=useState<w.Questionnaire|null>(null);
  const [contexts,setContexts]=useState<Contexts|null>(null),[answers,setAnswers]=useState<Record<string,number>>(agentRiskAnswers??{});
  useEffect(()=>{if(agentRiskAnswers)setAnswers(agentRiskAnswers);},[agentRequestId,agentRiskAnswers]);
@@ -43,6 +43,6 @@ export default function Wealth({revision,onActivity,userId,agentCommand,agentCon
     <button disabled={busy||!adult||Object.keys(answers).length!==9} onClick={()=>void act(async()=>{setAssessment(await w.post<w.Assessment>('/assessments',{questionnaire_version:questionnaire?.version,profile_version:questionnaire?.profile_version,adult,full_capacity:adult,answers}));})}>提交本人答案</button>
    </details>{assessment&&!assessment.confirmed&&<button disabled={busy} onClick={()=>void act(async()=>{await w.post(`/assessments/${assessment.assessment_id}/confirm`,{});setReassess(false);changed();})}>本人确认上述评估结果并继续原需求</button>}
   </details>
-  {contexts&&(!agentCommand||assessmentReady)&&<StructuredActionPanel agentCommand={agentCommand} agentContext={agentContext} agentTaskId={agentTaskId} agentRequestId={agentRequestId} agentSelection={agentSelection} onSwitchWorkflow={onSwitchWorkflow} onView={onView} onPrepared={onPrepared} key={`${userId}:${contexts.selected}`} userId={userId} revision={revision+localRevision} onActivity={changed}/>}
+  {contexts&&(!agentCommand||assessmentReady)&&<StructuredActionPanel agentCommand={agentCommand} agentContext={agentContext} agentTaskId={agentTaskId} agentRequestId={agentRequestId} agentSelection={agentSelection} onSwitchWorkflow={onSwitchWorkflow} agentCard={agentCard} onCardChange={onCardChange} onView={onView} onPrepared={onPrepared} key={`${userId}:${contexts.selected}`} userId={userId} revision={revision+localRevision} onActivity={changed}/>}
  </section>;
 }

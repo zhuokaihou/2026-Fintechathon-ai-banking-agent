@@ -13,8 +13,7 @@ from ...domain.time import utc_now
 from .skill_registry import load_skill
 from .llm import llm
 from ..bank.nova_conversations import redact
-from .parameter_grounding import require_value, require_cash_role
-from .semantic_bindings import card_frame, object_mentioned
+from .semantic_bindings import canonical_field, card_frame
 from ...schemas.wealth_agent import AssessmentGateIntent, IntentBatch, WealthIntent, WealthPlanningArguments, WealthPlanningDiscussionArguments, WealthPositionsArguments, WealthReturnsArguments, WealthRiskArguments
 from .wealth_cards import cards, owner, reject, task_records
 from .wealth_risk import manage_risk
@@ -204,21 +203,11 @@ def _serial_step_error(turn, intents):
 
 
 def _ground_parameters(turn, intents):
-    """金额、份额和序号必须在本轮原话中有依据；任何一项没有依据时抛出 ValueError。"""
-    message = turn.context.original_message
+    """沿用卡片上正在填写的规划资金含义；不再用关键词或原文比对核验金额、份额和序号。"""
     for intent in intents:
-        require_value(intent.cash_yuan, message)
         focused = turn.card(intent.task_id) or {}
         frame = card_frame(focused) if focused else None
-        intent.cash_field = require_cash_role(intent.cash_field, intent.cash_yuan, message,
-                                              frame.focused_field if frame else None)
-        if any(not object_mentioned(message, ordinal=i) for i in intent.candidate_indices):
-            raise ValueError('REFERENCE_NOT_GROUNDED')
-        for value in intent.amounts_yuan:
-            require_value(value, message)
-        unit = ('money' if intent.redemption_input == 'market_value' else
-                'percent' if intent.redemption_input == 'holding_ratio' else 'units')
-        require_value(intent.redemption_value, message, unit=unit)
+        intent.cash_field = canonical_field(intent.cash_field or (frame.focused_field if frame else None))
         # 自由问题不能作为事实正文进入可信任务卡。
         intent.question = '请补充具体产品、金额或要处理的任务，或在卡片中选择。'
 
@@ -263,11 +252,7 @@ async def manage(arguments, context):
     error = _serial_step_error(turn, intents)
     if error:
         return error
-    try:
-        _ground_parameters(turn, intents)
-    except ValueError:
-        return {'error': 'PARAMETER_NOT_GROUNDED', 'message': '金额或份额缺少本轮原文依据，请明确产品、数值和单位。',
-                'wealth_cards': current}
+    _ground_parameters(turn, intents)
     await _read_bank(turn, intents)
     await _lock_session(turn)
     if await _replay(db, request_key, request_digest):
