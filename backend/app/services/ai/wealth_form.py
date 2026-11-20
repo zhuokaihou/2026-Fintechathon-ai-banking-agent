@@ -136,11 +136,11 @@ def _selected_families(groups: list[dict], form: dict, selected: list[dict]) -> 
 
 
 def _refreshable(kind: str, group: dict) -> bool:
-    """这一组候选能否换一批。有分页游标时按游标换；规划卡的候选组由规划方案生成、没有分页会话，
-    按排除已展示和已选产品的方式换批；活钱池按设计不提供换批。"""
-    if group.get('next_cursor'):
-        return True
-    return kind == 'planning' and group.get('bucket') not in (None, 'cash_management') and bool(group.get('items'))
+    """这一组候选能否换一批。规划卡按排除已展示和已选产品的方式换批（活钱池按设计不提供换批）；
+    其他卡按分页游标换。"""
+    if kind == 'planning':
+        return group.get('bucket') not in (None, 'cash_management') and bool(group.get('items'))
+    return bool(group.get('next_cursor'))
 
 
 def _replace_group(groups: list[dict], group: dict) -> list[dict]:
@@ -314,6 +314,8 @@ async def sync(db, user_id: str, task_id: str, bank=None) -> None:
     view, form = data.get('view_context') or {}, dict(data.get('form') or {})
     groups = list(form.get('candidate_groups') or [])
     kind = _kind(data)
+    # 换批或重新检索会替换候选：先存下已选产品的资料，之后它们不在候选里也仍计入已选。
+    form['selected_families'] = _selected_families(groups, form, view.get('selected_products') or [])
 
     async def act(action: str, params: dict) -> dict | None:
         try:
@@ -371,7 +373,8 @@ async def sync(db, user_id: str, task_id: str, bank=None) -> None:
             families = [s.get('family_id') for s in enrich_selection(_with_selected(groups, form), selected)
                         if s.get('family_id')]
             params = {'filter': group['filter'], 'selected_family_ids': families}
-            if group.get('next_cursor'):
+            # 规划卡只按排除法换批：分页会话只存在推荐服务内存里，重启后游标失效，不能依赖它。
+            if group.get('next_cursor') and kind != 'planning':
                 params['cursor'] = group['next_cursor']
             if kind == 'planning':
                 # 排除已选和本组正在展示的产品，从池中剩余产品里取新的一批（与理财工作台的换批一致）。
