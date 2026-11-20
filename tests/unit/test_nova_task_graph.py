@@ -1315,6 +1315,11 @@ async def test_confirmed_card_continues_remaining_nodes_without_a_user_message(c
     assert continuation is not None
     assert continuation.context.request_id.startswith('resume-')
     assert '已记录的请求' in continuation.messages[1]['content']
+    # 刚完成的卡片以实时结果交给模型，不只依赖上一轮“待补充”的回复。
+    status = json.loads(continuation.messages[1]['content'])['system_status']
+    assert [card['id'] for card in status['finished_cards']] == ['T1']
+    assert status['finished_cards'][0]['state'] == 'done'
+    assert 'finished_cards' in continuation.messages[2]['content']
 
     # 同一次卡片变化在执行期间再次触发，不会被重复认领。
     assert await task_graph_resume.prepare(context, await _history(context)) is None
@@ -1370,3 +1375,22 @@ def test_continuation_request_id_is_stable_per_card_transition():
     assert (task_graph_resume.request_id_for('u1', 's', marks)
             == task_graph_resume.request_id_for('u1', 's', task_graph_resume.plan(space, done)[2]))
     assert task_graph_resume.plan(space, {'T1': {'type': 'execute', 'state': 'waiting_user'}})[1] == []
+
+
+@pytest.mark.asyncio
+async def test_node_sees_live_results_of_cards_linked_to_its_prerequisites(monkeypatch):
+    from backend.app.services.ai import graph_runner
+    seen = []
+
+    async def fake_results(_context, ids):
+        seen.append(ids)
+        return [{'id': card, 'state': 'done', 'status': 'SUCCEEDED'} for card in ids]
+
+    monkeypatch.setattr(graph_runner, 'card_results', fake_results)
+    graph = {'graph_id': 'G', 'nodes': [
+        {'id': 'n1', 'kind': 'prepare', 'depends_on': [], 'task_ids': ['T1']},
+        {'id': 'n2', 'kind': 'await_user', 'depends_on': ['n1'], 'task_ids': ['T1']},
+        {'id': 'n3', 'kind': 'answer', 'depends_on': ['n2'], 'task_ids': []}]}
+    message = await graph_runner._related_cards_message(None, graph, graph['nodes'][2])
+    assert seen == [['T1', 'T1']] and 'SUCCEEDED' in message['content'] and '以此为准' in message['content']
+    assert await graph_runner._related_cards_message(None, graph, graph['nodes'][0]) is None

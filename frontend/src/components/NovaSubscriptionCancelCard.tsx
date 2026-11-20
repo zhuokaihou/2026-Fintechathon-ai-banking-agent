@@ -1,7 +1,8 @@
 import {requestFeedback} from '../utils/requestFeedback';
 import { useEffect, useState } from 'react';
 import * as bank from '../services/bank';
-import { cancelNovaTaskCard, changeNovaTaskCard, type NovaChatSubscriptionTask } from '../services/nova';
+import { cancelNovaTaskCard, changeNovaTaskCard, getNovaTaskSession, type NovaChatSubscriptionTask } from '../services/nova';
+import { useTaskCompletion } from './NovaTaskPresentation';
 import { beijingTime } from '../utils/time';
 import { formatFen } from '../utils/money';
 
@@ -15,6 +16,7 @@ export default function NovaSubscriptionCancelCard({ task, sessionId, disabled, 
   task: NovaChatSubscriptionTask; sessionId: string; disabled: boolean;
   onUpdated: (tasks: NovaChatSubscriptionTask[]) => void; onActivity?: () => void;
 }) {
+  const finishTask = useTaskCompletion();
   const [subscription, setSubscription] = useState<bank.Subscription | null>(task.subscription ?? null);
   const [choice, setChoice] = useState('');
   const [preview, setPreview] = useState<bank.SubscriptionCancellationPreview | null>(null);
@@ -45,6 +47,12 @@ export default function NovaSubscriptionCancelCard({ task, sessionId, disabled, 
     try {
       const updated = await bank.cancelSubscription(preview!.subscription, preview!.confirmation_token);
       setSubscription(updated); setPreview(null); onActivity?.();
+      // 取消已生效：刷新聊天中的任务数据，外层任务卡随之显示为已完成，不再提供“结束任务”。
+      if (updated.status === 'CANCELLED') {
+        finishTask?.();
+        try { onUpdated((await getNovaTaskSession(sessionId)).subscription_tasks ?? []); }
+        catch { setError('订阅已取消，但任务卡状态刷新失败；请重新打开对话核对。'); }
+      }
     } catch (err) { setPreview(null); throw err; }
   });
 

@@ -153,6 +153,33 @@ def _node_marker(graph: dict, node: dict) -> dict:
             '只依据已获得的可信事实填写字段，不要用文字向用户提问。完成后调用 finish_node。'}
 
 
+async def card_results(context: ToolContext, card_ids: list[str]) -> list[dict]:
+    """这些任务卡的最新实时结果（状态、是否完成、卡上内容），来自卡片存储，不来自之前的回复。"""
+    if not card_ids:
+        return []
+    from . import task_adapters
+    wanted = list(dict.fromkeys(card_ids))
+    records = {record["id"]: record for record in await task_adapters.collect_records(context)}
+    states = await task_graph_status.card_states(context)
+    return [{"id": card_id, "type": records[card_id]["type"], "status": records[card_id]["status"],
+             "completed": records[card_id]["completed"], "state": states.get(card_id, {}).get("state"),
+             "description": records[card_id]["description"]}
+            if card_id in records else {"id": card_id, "state": states.get(card_id, {}).get("state", "cancelled")}
+            for card_id in wanted]
+
+
+async def _related_cards_message(context: ToolContext, graph: dict, node: dict) -> dict | None:
+    """前置节点关联的任务卡在本节点开始时的实时结果；以它为准，早先回复里的“待补充、尚未执行”可能已过时。"""
+    by_id = {item['id']: item for item in graph['nodes']}
+    ids = [card for ancestor in task_graph_status._ancestors(graph['nodes'], node['id'])
+           for card in by_id[ancestor].get('task_ids', [])]
+    results = await card_results(context, ids)
+    if not results:
+        return None
+    return {'role': 'system', 'content': '前置步骤关联任务卡的最新实时结果（以此为准，之前回复中关于这些卡片的状态可能已过时）：'
+            + json.dumps(results, ensure_ascii=False, default=str)}
+
+
 async def run(context: ToolContext, client, space: dict, catalog: dict, allowed: set[str],
               messages: list[dict], on_event=None) -> dict:
     """Run the touched graphs as one conversation; the server holds the node cursor.
@@ -285,6 +312,9 @@ class _Run:
                 from . import nova_runtime as runtime
                 runtime.append_tool_skills(self.messages, tools, self.loaded_skills, set(node['domains']))
                 self.messages.append(_node_marker(graph, node))
+                related = await _related_cards_message(self.context, graph, node)
+                if related:
+                    self.messages.append(related)
                 await self.tool_node(graph, node, tools, self.messages, self.context) #node 类型为prepare/query会进入
         await self.save()
         self.active = []
@@ -293,8 +323,10 @@ class _Run:
         instruction = ('回答当前节点的目标，只依据本轮可信工具结果。' if node['kind'] == 'answer' else
                        '针对当前节点提出一个明确的澄清问题，不声称已办理业务。')
         marker = _node_marker(graph, node)
+        related = await _related_cards_message(self.context, graph, node)
         try:
             response = await self.client.generate_text(messages=[*_flatten(self.messages), marker,
+                *([related] if related else []),
                 {'role': 'system', 'content': instruction}], max_tokens=MAX_REPLY_TOKENS)
         except LLMError as error:
             # 只有这个文字节点失败；前置节点的结果已保存，图中其他节点照常推进。

@@ -17,6 +17,8 @@ from . import graph_runner, task_graph, task_graph_status
 from .nova_tools import ToolContext
 
 CONTINUATION_NOTE = ('本轮不是新的用户消息：本人已在任务卡上完成操作，各卡片的结果以任务图节点状态和卡片实时状态为准。'
+                     'system_status.finished_cards 是本人刚完成或结束的任务卡的最新实时结果（状态、金额、对象等），以它为准；'
+                     '最近对话里关于这些卡片“待补充、尚未执行”之类的说法已经过时。'
                      '按原任务图继续执行尚未完成的节点，不要重新规划或追问原需求；'
                      '前置的确认被取消或失败时，不要执行依赖它的业务，如实说明哪些步骤未执行。')
 
@@ -105,7 +107,12 @@ async def prepare(context: ToolContext, history: list[dict]) -> Continuation | N
                       original_message='\n'.join(origins) or None,
                       conversation_history=[{'role': item['role'], 'content': item['content']} for item in history])
     active_tasks = await runtime.inspect_active_tasks(context)
+    # 本人刚完成的卡片：等待节点所关联卡片的最新结果，未完成任务列表里不会再出现它们。
+    moved = {mark.rsplit(':', 1)[0] for mark in marks}
+    finished_ids = [card for graph in synced['graphs'] for node in graph['nodes']
+                    if f"{graph['graph_id']}/{node['id']}" in moved for card in node.get('task_ids', [])]
     status = {'recent_turns': context.conversation_history[-10:],
+              'finished_cards': await graph_runner.card_results(context, finished_ids),
               'target_execute_task_ids': active_tasks['target_execute_task_ids'],
               'unfinished_execute_tasks': active_tasks['unfinished_execute_tasks']}
     messages = [{'role': 'system', 'content': runtime.GRAPH_SYSTEM_PROMPT},
