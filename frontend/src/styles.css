@@ -161,6 +161,10 @@ button:not(:disabled):hover { transform: translateY(-1px); }
 .nova-message small { color: #526174; }
 .nova-user { background: #e8f0ff; margin-left: 24px; }
 .nova-assistant { margin-right: 0; background: #fff; border: 1px solid #e5e7ed; }
+.nova-speech-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+.nova-speech-controls button { padding: 5px 10px; border: 1px solid #d4def1; border-radius: 8px; background: #f5f8ff; color: #3153ae; font-size: 12px; cursor: pointer; }
+.nova-speech-controls button:hover { background: #e8efff; }
+.nova-speech-controls small { color: #b42318; }
 .nova-message details { margin-top: 8px; font-size: 12px; }
 .nova-error { color: #b42318; }
 .nova-transfer-tasks { margin-top: 18px; display: grid; gap: 10px; }

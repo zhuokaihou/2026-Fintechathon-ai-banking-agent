@@ -13,6 +13,7 @@ from backend.app.middleware.auth import get_current_user
 def app(monkeypatch):
     monkeypatch.setenv('SENSEVOICE_URL', 'http://sensevoice:50000')
     voice.active_users.clear()
+    voice.speech_users.clear()
     application = FastAPI()
     application.include_router(voice.router)
     return application
@@ -127,3 +128,92 @@ async def test_unconfigured_service_keeps_text_mode_available(app, monkeypatch):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://bank') as client:
         assert (await client.get('/api/v1/nova/voice/status')).json()['ready'] is False
         assert (await client.post('/api/v1/nova/voice/transcriptions')).status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_speech_requires_login(app, monkeypatch):
+    monkeypatch.setenv('DASHSCOPE_API_KEY', 'test-key')
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://bank') as client:
+        response = await client.post('/api/v1/nova/voice/speech', json={'text': '你好'})
+    assert response.status_code == 401
+    assert not voice.speech_users
+
+
+@pytest.mark.asyncio
+async def test_speech_is_proxied_without_exposing_key_or_signed_url(app, monkeypatch):
+    monkeypatch.setenv('DASHSCOPE_API_KEY', 'test-key')
+    audio_url = 'https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/reply.wav?Signature=private'
+    def upstream(request):
+        if request.method == 'POST':
+            assert str(request.url) == voice.TTS_URL
+            assert request.headers['Authorization'] == 'Bearer test-key'
+            assert request.content.find(b'qwen3-tts-flash') >= 0
+            return httpx.Response(200, json={'output': {'audio': {'url': audio_url}}})
+        assert str(request.url) == audio_url
+        assert 'authorization' not in request.headers
+        return httpx.Response(200, content=b'RIFF-test-WAVE', headers={'Content-Type': 'audio/wav'})
+    async with proxy_client(app, monkeypatch, upstream) as client:
+        response = await client.post('/api/v1/nova/voice/speech', json={'text': '你好'})
+    assert response.status_code == 200
+    assert response.content == b'RIFF-test-WAVE'
+    assert response.headers['content-type'] == 'audio/wav'
+    assert response.headers['cache-control'] == 'no-store'
+    assert b'private' not in response.content
+    assert not voice.speech_users
+
+
+@pytest.mark.asyncio
+async def test_speech_rejects_untrusted_audio_url(app, monkeypatch):
+    monkeypatch.setenv('DASHSCOPE_API_KEY', 'test-key')
+    def upstream(request):
+        if request.method != 'POST':
+            pytest.fail('Untrusted audio URL was fetched')
+        return httpx.Response(200, json={'status_code': 200, 'output': {'audio': {
+            'url': 'http://127.0.0.1:8000/private'}}})
+    async with proxy_client(app, monkeypatch, upstream) as client:
+        response = await client.post('/api/v1/nova/voice/speech', json={'text': '你好'})
+    assert response.status_code == 503
+    assert '127.0.0.1' not in response.text
+    assert not voice.speech_users
+
+
+@pytest.mark.asyncio
+async def test_speech_unconfigured_or_too_long_never_reaches_provider(app, monkeypatch):
+    monkeypatch.delenv('DASHSCOPE_API_KEY', raising=False)
+    async with proxy_client(app, monkeypatch, lambda _: pytest.fail('Unexpected provider call')) as client:
+        assert (await client.post('/api/v1/nova/voice/speech', json={'text': '你好'})).status_code == 503
+        assert (await client.post('/api/v1/nova/voice/speech', json={'text': '甲'*601})).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_stream_speech_relays_pcm_without_audio_url(app, monkeypatch):
+    monkeypatch.setenv('DASHSCOPE_API_KEY', 'test-key')
+    def upstream(request):
+        assert request.method == 'POST'
+        assert request.headers['X-DashScope-SSE'] == 'enable'
+        assert request.headers['Authorization'] == 'Bearer test-key'
+        first='data: {"output":{"audio":{"data":"AAABAA==","url":""}}}\n\n'
+        last='data: {"output":{"audio":{"data":"","url":"http://private-signed-url"},"finish_reason":"stop"}}\n\n'
+        return httpx.Response(200,content=(first+last).encode(),headers={'Content-Type':'text/event-stream'})
+    async with proxy_client(app, monkeypatch, upstream) as client:
+        response=await client.post('/api/v1/nova/voice/speech/stream',json={'text':'你好'})
+    assert response.status_code == 200
+    assert response.headers['content-type'].startswith('text/event-stream')
+    assert response.headers['X-Accel-Buffering'] == 'no'
+    assert '"type":"audio"' in response.text
+    assert '"type":"done"' in response.text
+    assert 'private-signed-url' not in response.text
+    assert not voice.speech_users
+
+
+@pytest.mark.asyncio
+async def test_stream_speech_sanitizes_provider_error(app, monkeypatch):
+    monkeypatch.setenv('DASHSCOPE_API_KEY', 'test-key')
+    def upstream(_):
+        return httpx.Response(200,content=b'data: {"code":"BadRequest","message":"private provider message"}\n\n',
+                              headers={'Content-Type':'text/event-stream'})
+    async with proxy_client(app, monkeypatch, upstream) as client:
+        response=await client.post('/api/v1/nova/voice/speech/stream',json={'text':'你好'})
+    assert '"type":"error"' in response.text
+    assert 'private provider message' not in response.text
+    assert not voice.speech_users

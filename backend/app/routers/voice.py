@@ -1,9 +1,12 @@
-"""Authenticated audio-to-text only; never invokes NOVA or any bank action."""
+"""Authenticated speech input and reply playback; neither invokes bank actions."""
 import os
+import json
 from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 
 from ..middleware.auth import get_current_user
 
@@ -11,6 +14,136 @@ router = APIRouter(prefix='/api/v1/nova/voice', tags=['voice'])
 MAX_BYTES = 4 * 1024 * 1024
 AUDIO_TYPES = {'audio/webm', 'audio/ogg', 'audio/mp4', 'audio/wav', 'audio/x-wav', 'audio/mpeg'}
 active_users: set[str] = set()
+speech_users: set[str] = set()
+TTS_URL = 'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation'
+TTS_AUDIO_HOST = 'dashscope-result-bj.oss-cn-beijing.aliyuncs.com'
+MAX_SPEECH_BYTES = 8 * 1024 * 1024
+
+
+class SpeechRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=600)
+
+
+@router.post('/speech/stream')
+async def stream_speech(body: SpeechRequest, user: dict = Depends(get_current_user)):
+    """Relay only generated PCM chunks; cloud credentials and signed URLs stay server-side."""
+    key = os.getenv('DASHSCOPE_API_KEY', '').strip()
+    if not key:
+        raise HTTPException(503, detail={'code': 'TTS_UNAVAILABLE', 'message': '朗读服务未配置，请联系管理员。'})
+    if not body.text.strip():
+        raise HTTPException(422, detail={'code': 'TTS_TEXT_EMPTY', 'message': '没有可朗读的文字。'})
+    owner = user['user_id']
+    if owner in speech_users or len(speech_users) >= 2:
+        raise HTTPException(429, detail={'code': 'TTS_BUSY', 'message': '朗读服务繁忙，请稍后重试。'})
+    speech_users.add(owner)
+
+    async def events():
+        def event(kind: str, **fields):
+            return 'data: ' + json.dumps({'type': kind, **fields}, separators=(',', ':')) + '\n\n'
+
+        sent_bytes = 0
+        completed = False
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(60, connect=5), trust_env=False,
+                                         follow_redirects=False) as client:
+                async with client.stream('POST', TTS_URL,
+                    headers={'Authorization': f'Bearer {key}', 'X-DashScope-SSE': 'enable'},
+                    json={'model': 'qwen3-tts-flash', 'input': {
+                        'text': body.text.strip(), 'voice': 'Cherry', 'language_type': 'Chinese'}}) as upstream:
+                    upstream.raise_for_status()
+                    if 'text/event-stream' not in upstream.headers.get('content-type', ''):
+                        raise ValueError('TTS did not stream')
+                    data_lines = []
+                    async for line in upstream.aiter_lines():
+                        if line.startswith('data:'):
+                            data_lines.append(line[5:].strip())
+                            continue
+                        if line or not data_lines:
+                            continue
+                        payload = json.loads('\n'.join(data_lines))
+                        data_lines.clear()
+                        if not isinstance(payload, dict) or payload.get('code') or payload.get('status_code', 200) != 200:
+                            raise ValueError('TTS stream error')
+                        output = payload.get('output')
+                        audio = output.get('audio') if isinstance(output, dict) else None
+                        if not isinstance(audio, dict):
+                            raise ValueError('TTS audio missing')
+                        chunk = audio.get('data') or ''
+                        if not isinstance(chunk, str):
+                            raise ValueError('TTS audio invalid')
+                        if chunk:
+                            sent_bytes += len(chunk)
+                            if sent_bytes > MAX_SPEECH_BYTES * 2:
+                                raise ValueError('TTS audio too large')
+                            yield event('audio', data=chunk)
+                        if output.get('finish_reason') == 'stop' or audio.get('url'):
+                            completed = True
+                            yield event('done')
+                            break
+            if not completed:
+                yield event('error', message='朗读生成中断，请重试。')
+        except httpx.TimeoutException:
+            yield event('error', message='朗读生成超时，请稍后重试。')
+        except (httpx.HTTPError, ValueError, TypeError, KeyError):
+            yield event('error', message='朗读服务暂不可用，请稍后重试。')
+        finally:
+            speech_users.discard(owner)
+
+    return StreamingResponse(events(), media_type='text/event-stream',
+                             headers={'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'})
+
+
+@router.post('/speech')
+async def synthesize_speech(body: SpeechRequest, user: dict = Depends(get_current_user)):
+    """Turn one bounded reply segment into audio without exposing the cloud key or URL."""
+    key = os.getenv('DASHSCOPE_API_KEY', '').strip()
+    if not key:
+        raise HTTPException(503, detail={'code': 'TTS_UNAVAILABLE', 'message': '朗读服务未配置，请联系管理员。'})
+    if not body.text.strip():
+        raise HTTPException(422, detail={'code': 'TTS_TEXT_EMPTY', 'message': '没有可朗读的文字。'})
+    owner = user['user_id']
+    if owner in speech_users or len(speech_users) >= 2:
+        raise HTTPException(429, detail={'code': 'TTS_BUSY', 'message': '朗读服务繁忙，请稍后重试。'})
+    speech_users.add(owner)
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(45, connect=5), trust_env=False,
+                                     follow_redirects=False) as client:
+            result = await client.post(TTS_URL, headers={'Authorization': f'Bearer {key}'}, json={
+                'model': 'qwen3-tts-flash',
+                'input': {'text': body.text.strip(), 'voice': 'Cherry', 'language_type': 'Chinese'},
+            })
+            result.raise_for_status()
+            payload = result.json()
+            if not isinstance(payload, dict) or payload.get('status_code', 200) != 200 or payload.get('code'):
+                raise ValueError('TTS upstream error')
+            output = payload.get('output')
+            audio = output.get('audio') if isinstance(output, dict) else None
+            if not isinstance(audio, dict):
+                raise ValueError('TTS audio missing')
+            url = audio.get('url')
+            if not isinstance(url, str):
+                raise ValueError('TTS audio URL missing')
+            parts = urlsplit(url)
+            if (parts.scheme not in {'http', 'https'} or parts.hostname != TTS_AUDIO_HOST
+                    or parts.username or parts.password or parts.port or parts.fragment):
+                raise ValueError('TTS audio URL rejected')
+            async with client.stream('GET', url) as download:
+                download.raise_for_status()
+                data_buffer = bytearray()
+                async for chunk in download.aiter_bytes():
+                    data_buffer.extend(chunk)
+                    if len(data_buffer) > MAX_SPEECH_BYTES:
+                        raise ValueError('TTS audio too large')
+                data = bytes(data_buffer)
+            if not data or len(data) > MAX_SPEECH_BYTES:
+                raise ValueError('TTS audio invalid')
+        return Response(content=data, media_type='audio/wav', headers={'Cache-Control': 'no-store'})
+    except httpx.TimeoutException:
+        raise HTTPException(504, detail={'code': 'TTS_TIMEOUT', 'message': '朗读生成超时，请稍后重试。'}) from None
+    except (httpx.HTTPError, ValueError, TypeError, KeyError):
+        raise HTTPException(503, detail={'code': 'TTS_UNAVAILABLE', 'message': '朗读服务暂不可用，请稍后重试。'}) from None
+    finally:
+        speech_users.discard(owner)
 
 
 def service_url():

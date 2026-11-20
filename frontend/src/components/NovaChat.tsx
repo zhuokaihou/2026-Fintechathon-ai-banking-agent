@@ -4,6 +4,7 @@ import {NovaTaskSlot,useNovaPresentation,type TaskMeta} from './NovaTaskPresenta
 import {apiClient} from '../services/api';
 import './Wealth/novaWealth.css';
 import NovaVoiceInput from './NovaVoiceInput';
+import {useNovaSpeech} from './useNovaSpeech';
 import { NovaMascotTarget as NovaMascot, type NovaMascotState } from './NovaMascot';
 import {appendVoiceText} from '../utils/voiceInput';
 import {getNovaExecutionQueue,advanceNovaExecutionQueue,stopNovaExecutionQueue,type NovaExecutionQueue} from '../services/nova';
@@ -221,6 +222,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
   const [voiceBusy,setVoiceBusy]=useState(false);
   const [conversations, setConversations] = useState<NovaConversation[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const speech=useNovaSpeech(`${userId}:${activeConversationId??''}:${open}`);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [showHelp, setShowHelp] = useState(false);
@@ -646,6 +648,12 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
             {entry.role === 'assistant' ? (entry.content ? (billResults.some(card=>card.request_id===entry.request_id)&&billResults.filter(card=>card.request_id===entry.request_id).every(card=>card.compact_reply)&&(!entry.details||entry.details.grounding?.status==='grounded')&&!entry.streaming
               ? <details className="nova-result-evidence"><summary>查看完整分析与依据</summary><NovaMarkdown content={entry.content}/></details>
               : <NovaMarkdown content={entry.content} disabled={busy||loadingConversation||!!entry.streaming} onStartPlanning={()=>{void send('我确认进入理财规划，请开始新的理财规划任务');}} onConversation={id=>{if(id===activeConversationId)body.current?.scrollTo({top:0,behavior:'smooth'});else void selectConversation(id);}} />) : null) : <p>{entry.content}</p>}
+            {entry.role==='assistant'&&entry.content&&!entry.streaming&&<div className="nova-speech-controls">
+              <button type="button" onClick={()=>void speech.toggle(index,entry.content)} aria-label={speech.active===index?'停止朗读 NOVA 回复':'朗读 NOVA 回复'} aria-pressed={speech.active===index}>
+                {speech.active===index?'■ 停止朗读':'▶ 朗读回复'}
+              </button>
+              {speech.error?.index===index&&<small role="alert">{speech.error.message}</small>}
+            </div>}
             {entry.streaming && <p className="hint" role="status">{entry.status ? `${entry.status}…` : entry.content ? '▍' : '正在理解你的需求…'}</p>}
             {entry.details && <small>{entry.details.mode === 'offline' ? '离线规则' : '模型回答'}{visibleToolCalls(entry.details).length > 0 && ` · 处理记录 ${visibleToolCalls(entry.details).length} 项`}</small>}
             {entry.details?.grounding && <small className="hint">{({
