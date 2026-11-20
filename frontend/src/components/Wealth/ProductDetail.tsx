@@ -13,8 +13,10 @@ export interface ProductDetailData {
 }
 export type ProductDetailLoader = (productId: string, period: string, productVersion?:number) => Promise<ProductDetailData>;
 const bankDetail: ProductDetailLoader = (productId, period, version) => w.get<ProductDetailData>(`/products/${encodeURIComponent(productId)}/detail?period=${period}${version?`&product_version=${version}`:''}`);
-export default function ProductDetail({productId,productVersion,onClose,loadDetail=bankDetail}:{productId:string;productVersion?:number;onClose:()=>void;loadDetail?:ProductDetailLoader}) {
-  const [period,setPeriod]=useState('1y');const [detail,setDetail]=useState<ProductDetailData|null>(null);const [error,setError]=useState('');
+/** chartPeriod/onChartPeriod：聊天产品详情卡的观察范围存在卡片里，模型与本人改的是同一项。 */
+export default function ProductDetail({productId,productVersion,onClose,loadDetail=bankDetail,chartPeriod,onChartPeriod}:{productId:string;productVersion?:number;onClose:()=>void;loadDetail?:ProductDetailLoader;chartPeriod?:string;onChartPeriod?:(period:string)=>void}) {
+  const [localPeriod,setLocalPeriod]=useState('1y');
+  const period=chartPeriod??localPeriod;const setPeriod=(next:string)=>{if(onChartPeriod)onChartPeriod(next);else setLocalPeriod(next);};const [detail,setDetail]=useState<ProductDetailData|null>(null);const [error,setError]=useState('');
   useEffect(()=>{let active=true;setDetail(null);setError('');
     loadDetail(productId,'1y',productVersion).then(value=>{if(active){setDetail(value);}})
       .catch(()=>{if(active)setError('暂时无法读取该版本详情，请关闭后重试。');});return()=>{active=false;};},[productId,productVersion,loadDetail]);

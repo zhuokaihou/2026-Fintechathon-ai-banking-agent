@@ -15,6 +15,8 @@ from uuid import uuid4
 from ...models.wealth import WealthConversationORM
 
 FORM_KINDS = {'recommend', 'purchase', 'planning'}
+REDEEM_KINDS = {'redeem', 'positions'}
+EDITABLE_KINDS = FORM_KINDS | REDEEM_KINDS
 POOL_STAGES = ('cash_management', 'stable', 'growth')
 POOL_NAMES = {'cash_management': '活钱候选池', 'stable': '稳健候选池', 'growth': '进取候选池'}
 
@@ -236,6 +238,8 @@ def pending_tasks(data: dict) -> dict:
     """卡片当前需要服务端执行的动作。"""
     kind, view, form = _kind(data), data.get('view_context') or {}, data.get('form') or {}
     tasks: dict = {}
+    if kind in REDEEM_KINDS and not data.get('closed') and not data.get('execution_plan_id'):
+        return {'positions': True} if not form.get('positions_page') else {}
     if kind not in FORM_KINDS or data.get('closed') or data.get('execution_plan_id'):
         return tasks
     if kind == 'planning':
@@ -273,6 +277,9 @@ async def sync(db, user_id: str, task_id: str, bank=None) -> None:
         return
     tasks = pending_tasks(row.data)
     if not tasks:
+        return
+    if _kind(row.data) in REDEEM_KINDS:
+        await _sync_positions(db, user_id, task_id, bank)
         return
     errors: list[str] = []
     updates: dict = {}
@@ -467,6 +474,8 @@ def edit_selection(view: dict, refs: list[dict], operation: str) -> list[dict]:
 def apply_form_edits(data: dict, card_type: str, changes, actor: str) -> list[str]:
     """把一次修改写进卡片表单；返回未能写入的项目。本人提交的不合格值直接拒绝，模型的按字段降级。"""
     from .task_cards.base import TaskCardError
+    if card_type == 'wealth_redemption':
+        return _redemption_edits(data, changes, actor)
     view = data.setdefault('view_context', {'visible_products': [], 'selected_products': []})
     form = data.setdefault('form', {})
     rejected: list[str] = []
@@ -530,7 +539,7 @@ async def apply_user(cc, card_type: str, task_id: str, expected_version: int | N
         raise TaskCardError(error.message, error.code, getattr(error, 'status_code', 409)) from error
     if row.data.get('nova_session_id') != cc.session_id:
         raise TaskCardError('理财任务不属于当前会话', 'TASK_CARD_NOT_FOUND', 404)
-    if KIND_TYPES.get(_kind(row.data)) != card_type or _kind(row.data) not in FORM_KINDS:
+    if KIND_TYPES.get(_kind(row.data)) != card_type or _kind(row.data) not in EDITABLE_KINDS:
         raise TaskCardError('这张理财卡不能这样修改', 'WEALTH_CARD_TYPE_MISMATCH', 409)
     if expected_version is not None and row.version != expected_version:
         raise TaskCardError('任务卡已被更新，请按最新内容核对后再修改', 'STALE_CARD_VERSION', 409)
@@ -546,7 +555,7 @@ async def apply_user(cc, card_type: str, task_id: str, expected_version: int | N
         if row.data.get('execution_plan_id'):
             raise TaskCardError('已生成交易方案；要修改请点进度条回到之前的步骤', 'WEALTH_PLAN_PREPARED', 409)
         data = deepcopy(row.data)
-        apply_form_edits(data, card_type, changes, 'user')
+        rejected = apply_form_edits(data, card_type, changes, cc.actor)
         row.data = data
         row.version += 1
         await db.commit()
@@ -554,7 +563,7 @@ async def apply_user(cc, card_type: str, task_id: str, expected_version: int | N
     all_cards = await cards(db, user, cc.session_id)
     target = next((item for item in all_cards if item['task_id'] == task_id), None)
     return {'card_id': task_id, 'card': card_view(target) if target else None, 'wealth_cards': all_cards,
-            'changed': ['理财卡'], 'rejected': []}
+            'changed': ['理财卡'], 'rejected': locals().get('rejected', [])}
 
 
 async def after_agent_write(cc, card_id: str | None, form_only: dict, before: set[str]) -> None:
@@ -583,3 +592,155 @@ async def after_agent_write(cc, card_id: str | None, form_only: dict, before: se
     for item in current:
         if pending_tasks(item):
             await sync(db, user, item['task_id'])
+
+
+# --------------------------------------------------------------------------- 赎回卡：持仓列表、勾选与逐只输入
+
+def holding_rows(form: dict) -> list[dict]:
+    return ((form.get('positions_page') or {}).get('table_data') or {}).get('rows') or []
+
+
+def holding_view(row: dict) -> dict:
+    return {'product_id': row['product_id'], 'product_version': row['product_version'], 'name': row.get('product_name'),
+            'position_key': row['position_key'], 'units': str(row.get('units')), 'redeemable_units': str(row.get('redeemable_units'))}
+
+
+async def _sync_positions(db, user_id: str, task_id: str, bank) -> None:
+    """服务端读取本人持仓写进赎回卡，卡上列出的持仓与模型读到的一致。"""
+    from ...integrations.wealth_authorization import lock_profile
+    error = None
+    page = None
+    try:
+        result = await run_action(db, user_id, task_id, 'list_positions', {'page': 1, 'page_size': 100}, bank)
+        page = result.get('data') if result.get('status') == 'ok' else None
+        if page is None:
+            error = result.get('message') or '持仓暂时无法读取'
+    except Exception as exc:  # 银行或配置服务拒绝：原因写在卡上
+        if not (isinstance(getattr(exc, 'message', None), str) and getattr(exc, 'code', None)):
+            raise
+        error = exc.message
+    await lock_profile(db, user_id)
+    row = await db.get(WealthConversationORM, task_id, populate_existing=True)
+    data = deepcopy(row.data)
+    form = dict(data.get('form') or {})
+    view = data.setdefault('view_context', {'visible_products': [], 'selected_products': []})
+    if page is not None:
+        form['positions_page'] = page
+        rows = holding_rows(form)
+        view['visible_products'] = [holding_view(item) for item in rows][:60]
+        # 模型新建赎回卡时按产品指定的持仓，补上持仓编号（同一产品只有一笔持仓时）。
+        selected = []
+        for item in view.get('selected_products') or []:
+            if item.get('position_key'):
+                selected.append(item)
+                continue
+            matches = [r for r in rows if r['product_id'] == item['product_id']]
+            if len(matches) == 1:
+                selected.append(holding_view(matches[0]))
+        view['selected_products'] = selected
+    form['error'] = error
+    data['form'] = form
+    row.data = data
+    row.version += 1
+    await db.commit()
+
+
+def _redemption_edits(data: dict, changes, actor: str) -> list[str]:
+    """勾选持仓、逐只填写赎回方式与数量；本人不合格的引用直接拒绝，模型的按项降级。"""
+    from .task_cards.base import TaskCardError
+    view = data.setdefault('view_context', {'visible_products': [], 'selected_products': []})
+    form = data.setdefault('form', {})
+    rows = {row['position_key']: row for row in holding_rows(form)}
+    visible = view.get('visible_products') or []
+    rejected: list[str] = []
+    keys = [item['position_key'] for item in view.get('selected_products') or [] if item.get('position_key')]
+    inputs = dict(view.get('redemption_inputs') or {})
+    touched = []
+    for item in changes.holdings:
+        key = None
+        if item.position_key:
+            key = item.position_key if item.position_key in rows else None
+        elif item.candidate_index:
+            entry = visible[item.candidate_index - 1] if 0 < item.candidate_index <= len(visible) else None
+            key = entry.get('position_key') if entry else None
+        elif item.product_id:
+            matches = [k for k, r in rows.items() if r['product_id'] == item.product_id]
+            key = matches[0] if len(matches) == 1 else None
+        if key is None:
+            if actor == 'user':
+                raise TaskCardError('所选持仓不在卡上或不唯一，请重新选择', 'WEALTH_HOLDING_NOT_ON_CARD', 422)
+            rejected.append('持仓')
+            continue
+        touched.append(key)
+        values = {name: getattr(item, field) for name, field in (('mode', 'input_mode'), ('value', 'value'),
+                                                                   ('redemption', 'redemption_mode'))
+                  if getattr(item, field) is not None}
+        if values:
+            row = rows[key]
+            inputs[key] = {**{'mode': 'units', 'value': '', 'redemption': 'standard'}, **inputs.get(key, {}),
+                           'product_id': row['product_id'], 'name': row.get('product_name') or '', **values}
+    before = list(keys)
+    if changes.selection == 'remove':
+        keys = [key for key in keys if key not in touched]
+    elif changes.selection == 'replace':
+        keys = list(dict.fromkeys(touched))
+    else:
+        keys = list(dict.fromkeys([*keys, *touched]))
+    view['selected_products'] = [holding_view(rows[key]) for key in keys if key in rows]
+    view['redemption_inputs'] = {key: value for key, value in inputs.items() if key in keys}
+    stages = list(view.get('completed_stages') or [])
+    if keys != before and 'holdings' in stages:
+        # 改了勾选：填写数量和核对要按新的勾选重新进行（尚未生成交易方案，不需要回退确认）。
+        stages = [s for s in stages if s not in {'holdings', 'redemption_input', 'trade'}]
+    if changes.advance == 'next_step' and 'holdings' not in stages:
+        if keys:
+            stages.append('holdings')
+        elif actor == 'user':
+            raise TaskCardError('请先勾选要赎回的持仓', 'WEALTH_HOLDING_REQUIRED', 422)
+    elif changes.advance in {'next_step', 'preview'}:
+        data['instruction'] = {'id': uuid4().hex, 'action': 'prepare', 'stage': 'redemption_input'}
+    view['completed_stages'] = stages
+    return rejected
+
+
+
+async def apply_display(cc, card_type: str, task_id: str, expected_version: int | None, changes) -> dict:
+    """收益卡切换统计周期、产品详情卡切换净值观察范围；本人与模型写的是同一张卡。"""
+    from .task_cards.base import TaskCardError
+    from .wealth_cards import cards, require_card
+    from .task_cards.wealth import KIND_TYPES, card_view
+    from ...integrations.wealth_authorization import WealthPolicyError, lock_profile
+    from ...integrations.wealth_bank_api import HttpWealthBankApi
+    db, user = cc.db, cc.user_id
+    try:
+        await lock_profile(db, user)
+        row = await require_card(db, user, task_id)
+    except WealthPolicyError as error:
+        raise TaskCardError(error.message, error.code, getattr(error, 'status_code', 409)) from error
+    if row.data.get('nova_session_id') != cc.session_id or KIND_TYPES.get(_kind(row.data)) != card_type:
+        raise TaskCardError('理财任务不属于当前会话', 'TASK_CARD_NOT_FOUND', 404)
+    if expected_version is not None and row.version != expected_version:
+        raise TaskCardError('任务卡已被更新，请按最新内容核对后再修改', 'STALE_CARD_VERSION', 409)
+    data = deepcopy(row.data)
+    if card_type == 'wealth_returns':
+        try:
+            result = await HttpWealthBankApi().call('POST', '/returns', {
+                'subject_user_id': user, 'scope': 'all', 'period': changes.period, 'overview': True})
+        except Exception as error:
+            if not isinstance(getattr(error, 'message', None), str):
+                raise
+            raise TaskCardError(error.message, getattr(error, 'code', 'WEALTH_RETURNS_UNAVAILABLE'), 409) from error
+        data['command'] = {**data['command'], 'period': changes.period}
+        data['read_result'] = result.get('performance') or {}
+    else:
+        if changes.chart_period is None or _kind(data) != 'detail':
+            raise TaskCardError('只能切换产品详情卡的净值观察范围', 'WEALTH_VIEW_FIELD_UNSUPPORTED', 422)
+        data.setdefault('view_context', {'visible_products': [], 'selected_products': []})['chart_period'] = changes.chart_period
+    row = await db.get(WealthConversationORM, task_id, populate_existing=True)
+    row.data = data
+    row.version += 1
+    await db.commit()
+    all_cards = await cards(db, user, cc.session_id)
+    target = next((item for item in all_cards if item['task_id'] == task_id), None)
+    return {'card_id': task_id, 'card': card_view(target) if target else None, 'wealth_cards': all_cards,
+            'changed': ['理财卡'], 'rejected': []}

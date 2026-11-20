@@ -97,6 +97,9 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentC
   const filterRef=useRef({category,nameQuery});filterRef.current={category,nameQuery};
   // 聊天中的推荐申购卡与规划卡由服务端持有表单：本组件按卡片渲染，控件改动发到统一修改接口。
   const serverForm=!!agentCard&&!!onCardChange&&['recommend','purchase','planning'].includes(agentCard.command.kind);
+  // 赎回卡、收益卡、产品详情卡同样由卡片持有表单状态：持仓列表、勾选、逐只输入、统计周期、观察范围。
+  const redeemForm=!!agentCard&&!!onCardChange&&['positions','redeem'].includes(agentCard.command.kind);
+  const displayForm=!!agentCard&&!!onCardChange&&['returns','detail'].includes(agentCard.command.kind);
   const cashTyping=useRef(false);const cashTimer=useRef<number|null>(null);
   useEffect(()=>{
     if(!serverForm||!agentCard||!ready)return;
@@ -116,6 +119,29 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentC
     client.current.adopt(agentCard.action_session);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   },[serverForm,agentCard?.task_id,agentCard?.version,ready,contextId]);
+  useEffect(()=>{
+    if(!redeemForm||!agentCard)return;
+    const page=agentCard.form?.positions_page;
+    // 卡片上的持仓表按银行查询结果的完整结构给出，渲染查询结果时用到的字段都要齐全。
+    if(page)setResults(current=>({...current,positions:{schema_version:'wealth-action-result-v1',request_id:agentCard.request_id,
+      context_id:agentCard.context_id,session_id:agentCard.action_session?.session_id??'',session_version:agentCard.action_session?.version??0,
+      action:'list_positions',status:'ok',message:agentCard.form?.error??'',data:page,required_fields:[],allowed_actions:[]}}));
+    // 勾选状态要带上持仓表的范围编号，否则表格会把它当作别的范围而显示为未勾选。
+    const tableScope=page?JSON.stringify([userId,contextId,(page as {table_data?:{scope_key?:string}}).table_data?.scope_key]):null;
+    setPositionState(current=>({...current,...(tableScope?{scope:tableScope}:{}),
+      selected:(agentCard.view_context?.selected_products??[]).map(item=>item.position_key).filter((key):key is string=>!!key)}));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[redeemForm,agentCard?.task_id,agentCard?.version,contextId]);
+  /** 持仓勾选变化转成与模型相同的修改：勾选用 add，取消勾选用 remove。 */
+  const holdingsChange=(next:{selected:string[]})=>{
+    const before=new Set(positionState.selected),after=new Set(next.selected);
+    const added=[...after].filter(key=>!before.has(key)).map(key=>({position_key:key}));
+    const removed=[...before].filter(key=>!after.has(key)).map(key=>({position_key:key}));
+    void (async()=>{
+      if(removed.length)await onCardChange!({holdings:removed.slice(0,20),selection:'remove'});
+      if(added.length)await onCardChange!({holdings:added.slice(0,20),selection:'add'});
+    })();
+  };
   const change=(changes:Record<string,unknown>)=>{void onCardChange?.(changes);};
   /** 勾选变化转成与模型相同的修改：加入或换份额用 add，取消勾选用 remove。 */
   const selectionChange=(next:ProductSelectionState)=>{
@@ -166,7 +192,7 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentC
   // eslint-disable-next-line react-hooks/exhaustive-deps
   },[candidateGroups,candidateSelection,onView,cashDraft,mode,nameQuery,category,agentRequestId,workflow,hintKey,portfolio,reviewing]);
   const [positionState,setPositionState]=shared('positionTable');
-  useEffect(()=>{const result=results.positions;if(!onView||result?.status!=='ok'||result.action!=='list_positions')return;
+  useEffect(()=>{const result=results.positions;if(!onView||redeemForm||result?.status!=='ok'||result.action!=='list_positions')return;
     const page=result.data as Page;onView(holdingsSelection(page.table_data.rows as w.PositionRow[],positionState.selected));
   },[results.positions,positionState.selected,onView]);
   const returnsRef=useRef<HTMLFieldSetElement>(null);
@@ -252,7 +278,7 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentC
   },[ready,reading,workflow]);
   useEffect(()=>{
     if(!agentCommand||!ready||reading)return;
-    if(serverForm)return;  // 服务端已按卡片表单完成检索与选择
+    if(serverForm||redeemForm)return;  // 服务端已按卡片表单完成检索、持仓读取与选择
     const commandKey=agentCommandKey(agentTaskId,agentRequestId);
     if(commandApplied.current===commandKey)return;
     commandApplied.current=commandKey;
@@ -318,7 +344,7 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentC
         if(cmd.kind==='redeem'&&response?.status==='ok'){
           const rows=(response.data as Page).table_data.rows as w.PositionRow[];
           const selected=cmd.products.length?rows.filter(r=>cmd.products.some(p=>p.product_id===r.product_id&&p.product_version===r.product_version)):[];
-          if(selected.length){setPositionState(current=>({...current,selected:selected.map(r=>r.position_key)}));setRedemptionRows(selected);}
+          if(selected.length)setPositionState(current=>({...current,selected:selected.map(r=>r.position_key)}));  // 只勾选，由本人点“继续”进入填写
         }
         return;
       }
@@ -350,6 +376,16 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentC
     setActionErrors(current=>({...current,planning:''}));
   };
   const list=()=>void run('list_positions',{page:1,page_size:5});
+  // 聊天任务卡：“勾选持仓”这一步完成后，才为已勾选的持仓展开“填写赎回数量”；回到勾选步骤时收起。
+  const holdingsDone=!!agentCommand&&!!steps?.completed.includes('holdings');
+  useEffect(()=>{
+    if(!agentCommand)return;
+    const result=results.positions;
+    if(result?.status!=='ok'||result.action!=='list_positions'){setRedemptionRows(null);return;}
+    const rows=(result.data as Page).table_data.rows as w.PositionRow[];
+    setRedemptionRows(holdingsDone?rows.filter(row=>positionState.selected.includes(row.position_key)):null);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[holdingsDone,positionState.selected,results.positions]);
   const selectRedeem=(rows:w.PositionRow[])=>{
     setPositionState(current=>({...current,selected:rows.map(row=>row.position_key)}));setValue('');
     const result=results.positions;
@@ -396,7 +432,7 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentC
 
     return <section className="action-result" aria-label={resultTitles[slot]} aria-live="polite" aria-busy={pending===slot}><h3>{resultTitles[slot]}</h3>{pending===slot&&<p role="status">正在查询 / 核对…</p>}{actionError&&<p role="alert" className="action-error">{wealthFeedback(actionError)}</p>}{result&&<><p className="action-result-message">{wealthFeedback(result.message)}</p>{(pending===slot||actionErrors[slot])&&<p className="consumer-note">下方保留上次结果，请以本次完成后的反馈为准。</p>}{result.status==='blocked'&&<p className="consumer-note">本次操作未执行；可继续查询本人持仓与收益，操作限制见上述原因。</p>}
       {result.required_fields.map(field=><div key={field.field}><p>{field.reason}</p>{field.options&&field.options.length>0&&<label>补充选择<select defaultValue="" onChange={e=>{if(field.field==='redemption.position_key'){setPositionState(current=>({...current,selected:[e.target.value]}));}else if(field.field==='product_id'){setTarget(e.target.value);}}}><option value="">请选择</option>{field.options.map(x=><option value={x.id} key={x.id}>{x.label}</option>)}</select></label>}</div>)}
-      {page&&page.table_data.object_type==='positions'&&<PositionTable data={{...page.table_data,scope_key:JSON.stringify([userId,contextId,page.table_data.scope_key])}} control={{state:positionState,onChange:next=>{setPositionState(next);if(onView)onView(holdingsSelection(page.table_data.rows as w.PositionRow[],next.selected));}}} loadDetail={loadDetail} blockedAccounts={blockedAccounts} onRedeem={selectRedeem} onReturns={openReturns}/>}
+      {page&&page.table_data.object_type==='positions'&&<AgentStepCard stage="holdings" title="勾选要赎回的持仓" canContinue={positionState.selected.length>0}><PositionTable stepped={!!agentCommand} data={{...page.table_data,scope_key:JSON.stringify([userId,contextId,page.table_data.scope_key])}} control={{state:positionState,onChange:next=>{setPositionState(next);if(redeemForm){if(next.selected.join('|')!==positionState.selected.join('|'))holdingsChange(next);}else if(onView)onView(holdingsSelection(page.table_data.rows as w.PositionRow[],next.selected));}}} loadDetail={loadDetail} blockedAccounts={blockedAccounts} onRedeem={agentCommand?undefined:selectRedeem} onReturns={agentCommand?undefined:openReturns}/></AgentStepCard>}
       {converted&&<><p>赎回{converted.resolved_units}份 · 比例{(Number(converted.holding_ratio)*100).toFixed(4)}% · 市值{w.money(converted.estimated_market_value_fen)}</p><p>预计费用{w.money(converted.estimated_fee_fen)} · 预计到账{w.money(converted.estimated_net_cash_fen)}</p><p>{converted.notice}</p><button onClick={()=>setConfirm(converted)}>继续本人确认与验证</button></>}
       {detail&&<article><h4>{detail.name} · {detail.product_id}</h4><p>风险等级 {detail.risk_level??'尚未核实'} · 最新净值 {detail.latest_nav?.nav??'缺少资料'}（{detail.latest_nav?.date??'未知'}）</p><p>{detail.chart?.notice??'暂无行情'} · 已读取{detail.chart?.points.length??0}个行情点。可继续打开下方完整详情查看图表。</p><details><summary>起购、持有与到账规则</summary><p>起购 {w.money(detail.rules?.min_amount_fen)} · 持有期 {detail.rules?.holding_days??'未核实'}天 · 普通到账 {detail.rules?.cash_business_days??'未核实'}个营业日</p><p>资料时点（北京时间）：{beijingTime(detail.as_of)}</p></details><button className="secondary" onClick={()=>{const p=ready?.products.find(p=>p.product_id===detail.product_id);if(p)setDetailView({id:p.product_id,version:p.version});}}>打开完整产品详情</button></article>}
       {compared&&<><p>已比较{compared.length}只产品：{compared.map(p=>p.name).join('、')}。</p><button className="secondary" onClick={()=>setCompareView(true)}>重新选择并查看比较</button></>}
@@ -435,11 +471,14 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentC
     </fieldset>
     <fieldset hidden={!!agentCommand&&!['positions','redeem'].includes(agentCommand.kind)} disabled={busy||!ready}><legend>持仓查询</legend><button onClick={()=>list()}>查询我的持仓</button>{renderResult('positions')}</fieldset>
     <fieldset aria-label="整体理财收益" hidden={!!agentCommand&&agentCommand.kind!=='returns'} ref={returnsRef} disabled={reading||!ready}>
-      {ready&&(!agentCommand||agentCommand.kind==='returns')&&<ReturnsView key={agentCommand?.period??'overall'} source={returnsSource} initialPeriod={agentCommand?.kind==='returns'?agentCommand.period:'day'}/>}
+      {ready&&(!agentCommand||agentCommand.kind==='returns')&&<ReturnsView key={agentCommand?.period??'overall'} source={returnsSource} initialPeriod={agentCommand?.kind==='returns'?agentCommand.period:'day'} onPeriodChange={displayForm?period=>change({period}):undefined}/>}
     </fieldset>
-    {detailView&&<ProductDetail productId={detailView.id} productVersion={detailView.version} loadDetail={loadDetail} onClose={()=>setDetailView(null)}/>}
+    {detailView&&<ProductDetail productId={detailView.id} productVersion={detailView.version} loadDetail={loadDetail} onClose={()=>setDetailView(null)}
+      chartPeriod={displayForm?agentCard?.view_context?.chart_period??'1y':undefined} onChartPeriod={displayForm?period=>change({chart_period:period}):undefined}/>}
     {compareView&&ready&&<ProductComparison products={agentCommand?.kind==='compare'&&agentCommand.products.length>=2?agentCommand.products:candidateSelection.items.length>=2&&candidateSelection.items.length<=4?candidateSelection.items.map(r=>({product_id:r.share.product_id,name:r.candidate.name})):ready.products} loadComparison={loadComparison} onClose={()=>setCompareView(false)}/>}
     {confirm&&<SingleTradePreview preview={confirm.preview} redemption={confirm} onClose={()=>setConfirm(null)} onActivity={onActivity} onCompleted={setActivityNotice}/>}
-    {redemptionRows&&<RedemptionDialog novaTaskId={agentTaskId} inline={!!agentCommand} onPrepared={onPrepared} initialInput={agentCommand?.redemption_value?{mode:agentCommand.redemption_input,value:agentCommand.redemption_value,redemption:agentCommand.redemption_mode}:undefined} rows={redemptionRows} contextId={contextId} fixtureOnly={false} blockedAccounts={blockedAccounts} onClose={()=>setRedemptionRows(null)} onCompleted={message=>{setActivityNotice(message);setRedemptionRows(null);}} onActivity={onActivity}/>}
+    {redemptionRows&&<RedemptionDialog serverInputs={redeemForm?agentCard?.view_context?.redemption_inputs??{}:undefined}
+      onInputCommit={redeemForm?(key,input)=>change({holdings:[{position_key:key,input_mode:input.mode,...(input.value?{value:input.value}:{}),redemption_mode:input.redemption}]}):undefined}
+      novaTaskId={agentTaskId} inline={!!agentCommand} onPrepared={onPrepared} initialInput={agentCommand?.redemption_value?{mode:agentCommand.redemption_input,value:agentCommand.redemption_value,redemption:agentCommand.redemption_mode}:undefined} rows={redemptionRows} contextId={contextId} fixtureOnly={false} blockedAccounts={blockedAccounts} onClose={()=>setRedemptionRows(null)} onCompleted={message=>{setActivityNotice(message);setRedemptionRows(null);}} onActivity={onActivity}/>}
   </section>;
 }

@@ -168,7 +168,7 @@ async def save_state(db, user, session, task_id, version, state):
         await db.commit()
         return await cards(db,user,session)
     if state.reset_draft:
-        await propose_backtrack(db,user,row,'match' if data['command']['kind']!='redeem' else 'redemption_input')
+        await propose_backtrack(db,user,row,'match' if data['command']['kind']!='redeem' else 'holdings')
         await db.commit()
         return await cards(db,user,session)
     # Only references and non-authorizing display inputs. Never accept proof/consent.

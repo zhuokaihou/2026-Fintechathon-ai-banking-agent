@@ -29,7 +29,10 @@
 - 规划卡的 missing_fields 与卡上的候选池提示一致（如“进取候选池至少选择一只产品”），notice 是卡上的警告；进入配置核对后 fields.allocation 是卡上显示的各板块目标金额与比例、各产品当前与目标金额。配置比例由资产配置模型给出，模型不改比例；本人要调整时请其修改规划资金或所选产品。
 - 多只产品时，每个金额只给它对应的产品，不能把一个未指明对象的金额分给多只。卡上只有一只已选产品时，只改金额可以只填 amount_fen。
 - 规划金额 budget_fen 要配合 budget_field 说明含义：reserve 保留现金、invest 本次新增投资、total 总投资。用户没说明含义时 budget_field 留空，服务端沿用卡上的设置。不猜预算，不调配置比例。
-- 赎回数量 quantity：units 按份额，market_value 按市值（整数分），holding_ratio 按持仓比例（百分数）。用户没指定持仓时不填 product_id，持仓卡会让本人勾选。
+- 赎回卡的表单由服务端持有，与本人在卡上看到的一致：options.candidates 是本人的持仓（含 position_key、持有与可赎份额），fields.selected_holdings 是已勾选的持仓，fields.holding_inputs 是“填写赎回数量”页上每只持仓的输入方式、数值和赎回方式。
+- 用 holdings 一次勾选并填写多只持仓：每项写 position_key（或显示序号、唯一的产品代码），可同时给 input_mode（units 按份额、market_value 按市值元、holding_ratio 按本只持仓比例%）、value 和 redemption_mode（standard 普通、quick 快速）。“全部赎回”“赎回100%”用 input_mode=holding_ratio、value=100。selection=add 时已勾选的持仓只更新输入，不改勾选，不会触发回退；selection=remove 取消勾选。用户没指定持仓时不填，由本人在卡上勾选。
+- 收益卡：update 填 period 切换“收益统计”周期，fields.returns 是卡上显示的收益数字。产品详情卡：update 填 chart_period（1m/3m/1y）切换净值观察范围。
+- 风险评估卡：fields.questions 是九道题、选项和本人已选的答案，fields.adult_declared_on_card 表示本人是否已在卡上勾选成年声明；按本人在对话中明确的回答用 step=answer 写入，提交与确认仍须本人明确表示。
 
 ## 推进、回退与授权边界
 - 用户明确说“下一步”“继续核对”时 advance=next_step；说“生成预览”时 advance=preview；说“换一批”时 advance=next_batch。纯询问、否定或假设不算推进。

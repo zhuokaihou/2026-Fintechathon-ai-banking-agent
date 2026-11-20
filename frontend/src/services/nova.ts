@@ -424,7 +424,7 @@ export interface NovaWealthCard {
  reopen_stage?:string;
  reassess_open?:boolean;
  /** 服务端表单：候选卡片、规划基准与配置方案；本人与 NOVA 改的是同一份，卡片按它渲染。 */
- form?:{candidate_groups?:unknown[];baseline?:unknown;portfolio?:unknown;error?:string|null};
+ form?:{candidate_groups?:unknown[];baseline?:unknown;portfolio?:unknown;positions_page?:unknown;error?:string|null};
  /** 卡片的银行动作会话；后续核对与准备交易沿用它。 */
  action_session?:{session_id:string;version:number};
  /** 本人改变办理方式后，原卡关闭并指向新开的另一种卡。 */
@@ -439,12 +439,14 @@ export const updateNovaWealthCard=(card:NovaWealthCard,change:{execution_plan_id
 
 /** 卡上一张候选卡片（一只基金）：product_id 为当前显示的份额，shares 为可切换的全部份额。 */
 export type NovaWealthViewProduct={product_id:string;product_version:number;name:string;bucket?:'cash_management'|'stable'|'growth'|null;family_id?:string;
-  shares?:{product_id:string;product_version:number;share_class:'A'|'C'|null}[]};
+  shares?:{product_id:string;product_version:number;share_class:'A'|'C'|null}[];
+  /** 赎回卡上的一行持仓。 */
+  position_key?:string;units?:string;redeemable_units?:string};
 /** 规划卡上本人看到的候选池选择提示与配置建议，模型读到的是同一份。 */
 export type NovaWealthSelectionHint={description:string;warning:string;required:string[];missing:string[]};
 export type NovaWealthAllocation={cash_residual_fen:number;buckets:{bucket:string;current_fen:number|null;target_fen:number;target_ratio:string}[];
   positions:{product_id:string;name:string;bucket:string;current_fen:number;target_fen:number;role:string}[]};
-export type NovaWealthView={search_mode?:'name'|'category';name_query?:string;search_category?:string;search_request_id?:string;selection_kind?:'positions'|'products';completed_stages?:string[];risk_answers?:Record<string,number>;cash_field?:'reserve'|'investment'|'total';cash_yuan?:string;amounts_yuan?:Record<string,string>;visible_products:NovaWealthViewProduct[];selected_products:NovaWealthViewProduct[];selection_hint?:NovaWealthSelectionHint|null;allocation?:NovaWealthAllocation|null};
+export type NovaWealthView={search_mode?:'name'|'category';name_query?:string;search_category?:string;search_request_id?:string;selection_kind?:'positions'|'products';completed_stages?:string[];risk_answers?:Record<string,number>;cash_field?:'reserve'|'investment'|'total';cash_yuan?:string;amounts_yuan?:Record<string,string>;visible_products:NovaWealthViewProduct[];selected_products:NovaWealthViewProduct[];selection_hint?:NovaWealthSelectionHint|null;redemption_inputs?:Record<string,Record<string,string>>;risk_adult?:boolean;chart_period?:'1m'|'3m'|'1y';allocation?:NovaWealthAllocation|null};
 const pendingWealthViews=new Map<string,Promise<unknown>>();
 export function saveNovaWealthView(card:NovaWealthCard,view:NovaWealthView){
  const previous=pendingWealthViews.get(card.task_id);

@@ -73,13 +73,37 @@ class PlanningChanges(BaseModel):
         return not self.model_dump(exclude_defaults=True)
 
 
+class HoldingChange(BaseModel):
+    """赎回卡上的一行持仓：勾选它，并可同时填写这只持仓的输入方式、数值和赎回方式（与“填写赎回数量”页一致）。"""
+    model_config = STRICT
+    position_key: str | None = Field(default=None, min_length=1, max_length=200, description=(
+        "卡片 options.candidates 中的 position_key（首选）"))
+    candidate_index: int | None = Field(default=None, ge=1, le=60, description="或卡上持仓的显示序号，从1开始")
+    product_id: str | None = Field(default=None, min_length=1, max_length=120, description=(
+        "或产品代码（同一产品只有一笔持仓时可用）"))
+    input_mode: Literal["units", "market_value", "holding_ratio"] | None = Field(default=None, description=(
+        "输入方式：units 按份额，market_value 按持仓市值（元），holding_ratio 按本只持仓比例（%）；"
+        "“全部赎回”“赎回100%”用 holding_ratio 且 value=100"))
+    value: str | None = Field(default=None, pattern=r"^\d+(\.\d{1,6})?$", description=(
+        "与 input_mode 对应的数值：份额、元或百分比数字（100 表示 100%）"))
+    redemption_mode: Literal["standard", "quick"] | None = Field(default=None, description=(
+        "赎回方式：standard 普通赎回，quick 快速赎回（须符合银行合同）"))
+
+    @model_validator(mode="after")
+    def one_reference(self):
+        if sum(value is not None for value in (self.position_key, self.candidate_index, self.product_id)) != 1:
+            raise ValueError("position_key、candidate_index、product_id 须且只能填写一个")
+        return self
+
+
 class RedemptionChanges(BaseModel):
     model_config = STRICT
-    product: tools.ProductRef | None = tools.RedemptionTaskArguments.model_fields["product"]
-    quantity: tools.RedemptionQuantity | None = tools.RedemptionTaskArguments.model_fields["quantity"]
-    mode: Literal["standard", "quick"] = tools.RedemptionTaskArguments.model_fields["mode"]
+    holdings: list[HoldingChange] = Field(default_factory=list, max_length=20, description=(
+        "要勾选或填写的持仓；一次可写多只，每只可同时给出输入方式、数值和赎回方式。只填数值不会改动其他已勾选的持仓"))
+    selection: Literal["add", "replace", "remove"] = Field(default="add", description=(
+        "holdings 与已勾选持仓的关系：add 加入（已勾选的只更新输入），replace 只保留这些，remove 取消勾选"))
     advance: Literal["none", "next_step", "preview"] = Field(default="none", description=(
-        "本人明确要求推进时填写：next_step 下一步，preview 生成核对预览"))
+        "本人明确要求推进时填写：在勾选持仓步骤 next_step 进入填写赎回数量；在填写步骤 next_step/preview 生成核对预览"))
     back_to_step: tools.REDEMPTION_STEPS | None = Field(default=None, description="本人明确要求回到已完成的步骤时填写")
 
     @model_validator(mode="after")
@@ -107,7 +131,8 @@ class RiskChanges(BaseModel):
 
 class ReturnsChanges(BaseModel):
     model_config = STRICT
-    period: Literal["day", "month", "year", "cumulative"] = tools.ReturnsCardArguments.model_fields["period"]
+    period: Literal["day", "month", "year", "cumulative"] = Field(default="day", description=(
+        "卡上“收益统计”下拉框：day 昨日、month 近一月、year 近一年、cumulative 累计；update 时切换已有收益卡的周期"))
 
     def empty(self) -> bool:
         return False
@@ -120,9 +145,13 @@ class ViewChanges(BaseModel):
         "从某张选品或持仓卡上查看时填写那张卡的 card_id，查看卡挂在原卡下，不影响原卡的选择"))
     products: list[tools.ProductRef] = Field(default_factory=list, max_length=4, description=(
         "要查看的产品；省略时使用 from_card_id 所指卡片上已选的产品"))
+    chart_period: Literal["1m", "3m", "1y"] | None = Field(default=None, description=(
+        "产品详情卡上的“净值观察范围”：1m 近一月、3m 近三月、1y 近一年；update 时只填这一项即可切换"))
 
     @model_validator(mode="after")
     def consistent(self):
+        if self.chart_period is not None and not self.products and not self.from_card_id:
+            return self  # update 只切换观察范围
         if any(item.candidate_index is not None for item in self.products) and not self.from_card_id:
             raise ValueError("candidate_index 需要同时指定 from_card_id")
         if not self.products and not self.from_card_id:
@@ -156,18 +185,20 @@ def _products(items, amounts: dict | None = None) -> list[dict]:
 def _candidates(visible: list[dict], selected: list[dict]) -> list[dict]:
     """卡上的候选卡片：一只基金一项，candidate_index 按卡上显示顺序，bucket_index 是在所属候选池里的序号；
     shares 列出这只基金可切换的份额，已选时 selected_share 是已选的那一种。"""
-    chosen = {item.get("family_id") or item["product_id"]: item["product_id"] for item in selected}
+    chosen = {item.get("position_key") or item.get("family_id") or item["product_id"]: item["product_id"] for item in selected}
     per_bucket: dict = {}
     result = []
     for index, item in enumerate(visible or [], 1):
         bucket = item.get("bucket")
         per_bucket[bucket] = per_bucket.get(bucket, 0) + 1
-        key = item.get("family_id") or item["product_id"]
+        key = item.get("position_key") or item.get("family_id") or item["product_id"]
         share_ids = {share["product_id"] for share in item.get("shares") or []} or {item["product_id"]}
         picked = chosen.get(key) if key in chosen else next((pid for pid in chosen.values() if pid in share_ids), None)
         result.append({"candidate_index": index, "bucket_index": per_bucket[bucket], "option_id": item["product_id"],
                        "label": item.get("name"), "bucket": bucket, "shares": _shares(item),
-                       "selected": picked is not None, **({"selected_share": picked} if picked else {})})
+                       "selected": picked is not None, **({"selected_share": picked} if picked else {}),
+                       # 赎回卡上的一行持仓：持仓编号、持有与可赎份额。
+                       **{key: item[key] for key in ("position_key", "units", "redeemable_units") if item.get(key)}})
     return result
 
 
@@ -207,8 +238,23 @@ def card_view(card: dict) -> dict:
     if kind in {"positions", "redeem"}:
         fields.update(redemption_input=command.get("redemption_input"), redemption_value=command.get("redemption_value"),
                       redemption_mode=command.get("redemption_mode"))
+        # “填写赎回数量”页上本人看到的各只持仓输入（输入方式、数值、赎回方式），与卡上一致。
+        fields["holding_inputs"] = [{"position_key": key, **value} for key, value in (view.get("redemption_inputs") or {}).items()]
+        fields["selected_holdings"] = [item.get("position_key") for item in selected if item.get("position_key")]
     if kind == "returns":
-        fields["period"] = command.get("period")
+        # 卡上“收益统计”下拉框与显示的收益数字。
+        performance = card.get("read_result") or {}
+        fields.update(period=command.get("period"), returns={key: performance.get(key) for key in (
+            "start_date", "end_date", "amount_fen", "rate_percent", "notice") if key in performance})
+    if kind == "detail":
+        fields["chart_period"] = view.get("chart_period") or "1y"
+    if kind == "assessment":
+        # 问卷题目、选项与本人已选的答案，以及成年声明是否已勾选；提交、确认仍须本人明确表示。
+        from ....domain.wealth_risk import QUESTIONS
+        answers = view.get("risk_answers") or {}
+        fields.update(risk_answers=answers, adult_declared_on_card=bool(view.get("risk_adult")),
+                      questions=[{"id": qid, "title": title, "options": list(options), "answer": answers.get(qid)}
+                                 for qid, title, options in QUESTIONS])
     if kind in {"recommend", "purchase", "clarify"}:
         name_query = view.get("name_query") or command.get("name_query")
         fields.update(search_mode=view.get("search_mode") or ("name" if name_query else "category"),
@@ -265,8 +311,12 @@ def make_handler(card_type: str, label: str, changes_model: type[BaseModel], cal
     async def apply_changes(context: CardContext, *, card_id: str | None, expected_version: int | None,
                             changes: BaseModel) -> dict:
         from .. import wealth_form
-        if context.actor == "user" and card_type in {"wealth_purchase", "wealth_planning"} and card_id is not None:
+        if card_id is not None and (card_type == "wealth_redemption"
+                                    or context.actor == "user" and card_type in {"wealth_purchase", "wealth_planning"}):
+            # 赎回卡的勾选与逐只输入，本人与模型都直接改卡片表单。
             return await wealth_form.apply_user(context, card_type, card_id, expected_version, changes)
+        if card_id is not None and card_type in {"wealth_returns", "wealth_view"}:
+            return await wealth_form.apply_display(context, card_type, card_id, expected_version, changes)
         ctx = _tool_context(context)
         form_only = {key: getattr(changes, key) for key in ("search_mode", "batch_bucket") if getattr(changes, key, None)}
         if form_only:
@@ -285,6 +335,11 @@ def make_handler(card_type: str, label: str, changes_model: type[BaseModel], cal
             raise TaskCardError(result.get("message") or "理财任务卡未能修改", result["error"], 409)
         # 模型写入后，按卡上表单补做检索、换一批或生成方案，结果写回卡片（与本人修改后相同）。
         await wealth_form.after_agent_write(context, card_id, form_only, before)
+        if card_id is None and card_type == "wealth_redemption" and (changes.holdings or changes.advance != "none"):
+            created = next((item["task_id"] for item in reversed(await _cards(context)) if item["task_id"] not in before), None)
+            if created:
+                card = next(item for item in await _cards(context) if item["task_id"] == created)
+                return await wealth_form.apply_user(context, card_type, created, card.get("version"), changes)
         return await _finish(context, before, {**result, "wealth_cards": None}, card_id)
 
     async def cancel(context: CardContext, *, card_id: str, expected_version: int | None) -> dict:
@@ -334,7 +389,8 @@ async def _planning(ctx, card_id, changes: PlanningChanges):
 
 
 async def _redemption(ctx, card_id, changes: RedemptionChanges):
-    return await tools.redemption_task(tools.RedemptionTaskArguments(**_action(card_id), **dict(changes)), ctx)
+    """新建赎回卡；勾选与数量随后写进卡片表单（见 make_handler）。"""
+    return await tools.redemption_task(tools.RedemptionTaskArguments(action="create"), ctx)
 
 
 async def _risk(ctx, card_id, changes: RiskChanges):

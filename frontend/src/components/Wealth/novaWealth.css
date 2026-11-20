@@ -19,7 +19,6 @@
 .nova-wealth-card .structured-actions>fieldset{border:0;padding:0;margin:0}.nova-wealth-card .structured-actions>fieldset>legend{display:none}
 .nova-wealth-card .product-picker{border:0;padding:0}.nova-wealth-card .picker-group,.nova-wealth-card .picker-selection{border:0;padding:0;margin:0}
 .nova-wealth-card .picker-group>.consumer-card-head h3{display:none}.nova-wealth-card .picker-cards{grid-template-columns:1fr}
-.nova-wealth-card .nova-wealth-more{border:0;margin:4px 0;font-size:12px}
 .nova-history-item{display:flex;align-items:center;min-width:0;gap:4px}.nova-history-item>button:first-child{flex:1;min-width:0}.nova-history-item .nova-history-remove{flex:0 0 28px;width:28px;min-width:28px;padding:0;font-size:18px}
 .agent-panel{isolation:isolate}
 .agent-panel:has(.nova-delete-backdrop){z-index:30}

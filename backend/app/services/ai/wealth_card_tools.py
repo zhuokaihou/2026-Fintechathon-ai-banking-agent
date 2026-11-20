@@ -16,7 +16,7 @@ ADVANCE = {'none': 'none', 'next_step': 'continue', 'preview': 'prepare', 'next_
 
 PURCHASE_STEPS = Literal['match', 'candidates', 'selected', 'amounts', 'purchase_review']
 PLANNING_STEPS = Literal['match', 'cash_management', 'stable', 'growth', 'selected', 'budget', 'allocation', 'details']
-REDEMPTION_STEPS = Literal['redemption_input']
+REDEMPTION_STEPS = Literal['holdings', 'redemption_input']
 
 # 卡片的 command.kind（按卡片实际工作流）→ 负责该卡片的统一任务卡类型
 TOOL_FOR_KIND = {'recommend': 'card_type=wealth_purchase', 'purchase': 'card_type=wealth_purchase',

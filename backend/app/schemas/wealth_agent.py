@@ -44,7 +44,7 @@ class WealthIntent(EmptyArguments):
         description='推进已有卡片时根据本轮表述及该卡片已保存状态选择当前步骤，如 match、candidates、cash_management、selected、budget、allocation、details、redemption_input；无法确定时留空。')
     selection_operation: Literal['keep','add','replace','remove'] = 'keep'
     edit_kind: Literal['correction','backtrack'] = 'correction'
-    target_stage: Literal['match','cash_management','stable','growth','candidates','selected','budget','amounts','purchase_review','allocation','details','redemption_input','trade'] | None = None
+    target_stage: Literal['match','cash_management','stable','growth','candidates','selected','budget','amounts','purchase_review','allocation','details','holdings','redemption_input','trade'] | None = None
 
     @model_validator(mode='after')
     def search_is_not_selection(self):

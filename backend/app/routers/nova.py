@@ -532,7 +532,7 @@ class WealthCardState(BaseModel):
     closed: bool = False
     paused: bool | None = None
     reset_draft: bool = False
-    backtrack_stage: Literal['match','cash_management','stable','growth','candidates','selected','budget','amounts','purchase_review','allocation','details','redemption_input','trade'] | None = None
+    backtrack_stage: Literal['match','cash_management','stable','growth','candidates','selected','budget','amounts','purchase_review','allocation','details','holdings','redemption_input','trade'] | None = None
     backtrack_token: str | None = Field(default=None,min_length=1,max_length=64)
     accept_backtrack: bool = False
     switch_to: Literal['planning','recommend'] | None = Field(default=None, description='改为另一种办理方式：关闭本卡并新开整体规划卡或目标产品推荐卡')
@@ -625,6 +625,10 @@ class WealthViewProduct(BaseModel):
     bucket: Literal['cash_management','stable','growth'] | None = None
     family_id: str | None = Field(default=None,max_length=120)
     shares: list[WealthViewShare] = Field(default_factory=list,max_length=6)
+    # 赎回卡上的一行持仓：持仓编号、持有与可赎份额。
+    position_key: str | None = Field(default=None,max_length=200)
+    units: str | None = Field(default=None,max_length=40)
+    redeemable_units: str | None = Field(default=None,max_length=40)
 
 
 Bucket = Literal['cash_management','stable','growth']
@@ -680,8 +684,13 @@ class WealthViewContext(BaseModel):
     cash_yuan: str = Field(default='',max_length=24,pattern=r'^(?:\d+(?:\.\d{0,2})?)?$')
     amounts_yuan: dict[str,str] = Field(default_factory=dict,max_length=160)
     selection_hint: WealthSelectionHint | None = None
+    # 赎回卡“填写赎回数量”页上每只持仓的输入：持仓 position_key → {mode 输入方式, value 数值, redemption 赎回方式}。
+    redemption_inputs: dict[str, dict[str, str]] = Field(default_factory=dict, max_length=60)
+    # 风险评估卡上本人是否勾选了“成年、完全民事行为能力”声明；产品查看卡的净值观察范围；收益卡的统计周期。
+    risk_adult: bool | None = None
+    chart_period: Literal['1m','3m','1y'] | None = None
     allocation: WealthAllocationView | None = None
-    completed_stages: list[Literal['match','cash_management','stable','growth','candidates','selected','budget','amounts','purchase_review','allocation','details','redemption_input','trade']] = Field(default_factory=list,max_length=16)
+    completed_stages: list[Literal['match','cash_management','stable','growth','candidates','selected','budget','amounts','purchase_review','allocation','details','holdings','redemption_input','trade']] = Field(default_factory=list,max_length=16)
 
     @field_validator('amounts_yuan')
     @classmethod

@@ -136,3 +136,75 @@ async def test_planning_form_generates_baseline_and_plan_on_the_server(store, mo
         result = await change(db, result['card']['version'], {'budget_fen': 300000}, 'wealth_planning', 'NW-plan')
         stored = next(item for item in result['wealth_cards'] if item['task_id'] == 'NW-plan')
         assert 'portfolio' not in stored['form'] and 'budget' not in stored['view_context']['completed_stages']
+
+
+def agent(db):
+    return CardContext(db=db, bank=None, user_id='U1', session_id='NOVA-test-session', request_id='REQ-agent', actor='agent')
+
+
+POSITIONS = {'table_data': {'rows': [
+    {'position_key': 'P1', 'product_id': '000003', 'product_version': 1, 'product_name': '中海可转债债券A',
+     'units': '1013.2084', 'redeemable_units': '1013.2084'},
+    {'position_key': 'P2', 'product_id': '000004', 'product_version': 1, 'product_name': '中海可转债债券C',
+     'units': '833.8828', 'redeemable_units': '833.8828'}]}}
+
+
+@pytest.mark.asyncio
+async def test_redemption_form_selects_and_fills_several_holdings_in_one_change(store, monkeypatch):
+    async def fake(db, user_id, task_id, action, params, bank):
+        assert action == 'list_positions'
+        return {'status': 'ok', 'data': POSITIONS}
+    monkeypatch.setattr(wealth_form, 'run_action', fake)
+    async with store() as db:
+        await conversation(db)
+        await card(db, 'NW-redeem', 'redeem')
+        await wealth_form.sync(db, 'U1', 'NW-redeem')
+        # 模型一次勾选两只并都按持仓比例 100% 赎回。
+        result = await user_change(agent(db), 'wealth_redemption', 'NW-redeem', None, {'holdings': [
+            {'position_key': 'P1', 'input_mode': 'holding_ratio', 'value': '100'},
+            {'position_key': 'P2', 'input_mode': 'holding_ratio', 'value': '100', 'redemption_mode': 'standard'}]})
+        card_view = result['card']
+        assert [c['position_key'] for c in card_view['options']['candidates']] == ['P1', 'P2']
+        assert card_view['fields']['selected_holdings'] == ['P1', 'P2']
+        assert {(i['position_key'], i['mode'], i['value']) for i in card_view['fields']['holding_inputs']} == {
+            ('P1', 'holding_ratio', '100'), ('P2', 'holding_ratio', '100')}
+        # 进入填写步骤后，只改数值不改勾选，不会触发回退。
+        result = await user_change(user(db), 'wealth_redemption', 'NW-redeem', result['card']['version'], {'advance': 'next_step'})
+        assert 'holdings' in result['card']['fields']['completed_stages']
+        result = await user_change(agent(db), 'wealth_redemption', 'NW-redeem', None,
+                                   {'holdings': [{'position_key': 'P1', 'input_mode': 'units', 'value': '500'}]})
+        assert 'holdings' in result['card']['fields']['completed_stages'] and not result['card']['pending_backtrack']
+        assert {i['position_key']: i['value'] for i in result['card']['fields']['holding_inputs']} == {'P1': '500', 'P2': '100'}
+        # 取消勾选：勾选步骤要重新完成，这只持仓的输入随之清除。
+        result = await user_change(user(db), 'wealth_redemption', 'NW-redeem', result['card']['version'],
+                                   {'holdings': [{'position_key': 'P2'}], 'selection': 'remove'})
+        assert result['card']['fields']['selected_holdings'] == ['P1']
+        assert 'holdings' not in result['card']['fields']['completed_stages']
+        assert [i['position_key'] for i in result['card']['fields']['holding_inputs']] == ['P1']
+
+
+@pytest.mark.asyncio
+async def test_returns_period_and_detail_range_are_card_fields(store, monkeypatch):
+    class Bank:
+        async def call(self, method, path, body):
+            return {'performance': {'start_date': '2026-10-20', 'end_date': '2026-11-19', 'amount_fen': 1013,
+                                    'rate_percent': '0.10', 'period': body['period']}}
+    monkeypatch.setattr('backend.app.integrations.wealth_bank_api.HttpWealthBankApi', Bank)
+    async with store() as db:
+        await conversation(db)
+        await card(db, 'NW-returns', 'returns')
+        result = await user_change(agent(db), 'wealth_returns', 'NW-returns', None, {'period': 'month'})
+        assert result['card']['fields']['period'] == 'month'
+        assert result['card']['fields']['returns']['amount_fen'] == 1013
+        await card(db, 'NW-detail', 'detail')
+        result = await user_change(user(db), 'wealth_view', 'NW-detail', 1, {'chart_period': '3m'})
+        assert result['card']['fields']['chart_period'] == '3m'
+
+
+def test_risk_card_shows_questions_and_answers_to_the_model():
+    from backend.app.services.ai.task_cards.wealth import card_view
+    card = card_view({'task_id': 'NW-risk', 'version': 1, 'closed': False, 'command': {'kind': 'assessment', 'products': []},
+                      'view_context': {'risk_answers': {'payment': 2}, 'risk_adult': True}})
+    questions = {q['id']: q for q in card['fields']['questions']}
+    assert len(questions) == 9 and questions['payment']['answer'] == 2 and questions['income']['answer'] is None
+    assert card['fields']['adult_declared_on_card'] is True

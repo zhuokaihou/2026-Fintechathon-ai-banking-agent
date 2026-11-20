@@ -322,7 +322,7 @@ async def apply_intent(turn, index, intent):
         edit_stage = wealth_steps.parameter_stage(prior, command, edit_stage)
     if prior and (prior.get('execution_plan_id') or edit_stage in (prior.get('view_context') or {}).get('completed_stages', [])):
         row = await require_card(turn.db, turn.user, prior['task_id'])
-        await propose_backtrack(turn.db, turn.user, row, edit_stage or ('match' if intent.kind != 'redeem' else 'redemption_input'), command)
+        await propose_backtrack(turn.db, turn.user, row, edit_stage or ('match' if intent.kind != 'redeem' else 'holdings'), command)
         turn.replies.append('此修正影响已完成步骤，请在卡片确认回退；相关后续输入和旧确认将失效。')
         return
     # 不再因参数齐全就自动核对或生成方案；推进只在本人明确要求（advance）时发生。

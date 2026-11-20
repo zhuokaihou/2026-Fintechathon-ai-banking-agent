@@ -106,7 +106,8 @@ export default function NovaWealthCard({card,userId,disabled,onUpdated,onActivit
  };
  // 银行操作返回后重新读取卡片，让“方案已提交”等服务端状态立即反映到卡上。
  // 推荐申购卡与规划卡的表单由服务端持有：卡上每个控件的改动都走统一修改接口，与 NOVA 的写入是同一张卡。
- const cardType=card.command.kind==='planning'?'wealth_planning':['recommend','purchase'].includes(card.command.kind)?'wealth_purchase':null;
+ const cardType=({planning:'wealth_planning',recommend:'wealth_purchase',purchase:'wealth_purchase',positions:'wealth_redemption',
+   redeem:'wealth_redemption',returns:'wealth_returns',detail:'wealth_view'} as Record<string,string>)[card.command.kind]??null;
  const changeCard=useCallback(async(changes:Record<string,unknown>)=>{
   if(!cardType)return;
   setError('');
@@ -130,7 +131,8 @@ export default function NovaWealthCard({card,userId,disabled,onUpdated,onActivit
  return <WealthStepContext.Provider value={{taskId:card.task_id,instruction:card.instruction?.id===restoredInstruction.current?undefined:card.instruction,draft:saveDraft,completed,active,register,complete,invalidate,backtrack,reopenedStage:card.reopen_stage,shown}}><section ref={root} id={`nova-wealth-${card.task_id}`} className="nova-wealth-card wealth-page" aria-label={taskTitle}>
   <div className="nova-wealth-task-head"><div><h3>{taskTitle}</h3><small>{card.paused?'已暂停':card.closed?'草稿已放弃':readOnly?'比赛模拟 · 查询结果':completed.includes('trade')?'比赛模拟 · 已完成':card.execution_submitted?'比赛模拟 · 已提交，待核对结果':'比赛模拟 · 待本人核对'}</small></div><button className="secondary" onClick={()=>setExpanded(v=>!v)}>{expanded?'折叠':'展开'}</button>{!card.closed&&!card.execution_plan_id&&<button className="nova-card-remove" aria-label="移除理财草稿" disabled={disabled} onClick={async()=>{if(await confirm('移除理财草稿？','移除这个未提交的理财草稿，不会删除已有成交。','确认移除'))void updateNovaWealthCard(current.current,{closed:true}).then(onUpdated).catch(e=>setError(wealthRequestFailure(e)));}}>×</button>}</div>
   {/* 回到之前的步骤统一点进度条上已完成的节点（会先确认回退，未提交的方案随之失效），卡上不再单独提供“修改未提交方案”。 */}
-  <details className="nova-wealth-more"><summary>更多操作</summary>{!card.closed&&<button className="secondary" disabled={disabled} onClick={()=>void updateNovaWealthCard(current.current,{paused:!card.paused}).then(onUpdated).catch(e=>setError(wealthRequestFailure(e)))}>{card.paused?'恢复并重新核对':'暂停后续步骤'}</button>}</details>
+  {/* 不再提供“更多操作”菜单；已暂停的旧卡片仍可在这里恢复，避免卡住。 */}
+  {!card.closed&&card.paused&&<button className="secondary" disabled={disabled} onClick={()=>void updateNovaWealthCard(current.current,{paused:false}).then(onUpdated).catch(e=>setError(wealthRequestFailure(e)))}>恢复并重新核对</button>}
   {error&&<p role="alert">{error}</p>}
   {!card.closed&&!card.paused&&registered.length>0&&<ol className="nova-wealth-progress" aria-label="办理进度">{nodes.map((node,index)=><li key={node.stage} className={`is-${node.state}`} aria-current={node.state==='current'?'step':undefined}>
    <button type="button" disabled={node.state!=='done'||disabled||!!card.pending_backtrack} title={node.state==='done'?`回到“${node.label}”重新填写，之后的步骤需要重新填写`:node.state==='todo'?'请先完成当前步骤':undefined} onClick={()=>backtrack(node.stage)}><span className="nova-wealth-progress-dot">{node.state==='done'?'✓':index+1}</span><span className="nova-wealth-progress-label">{node.label}</span></button>

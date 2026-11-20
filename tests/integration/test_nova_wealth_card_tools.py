@@ -145,21 +145,6 @@ async def test_planning_budget_advance_and_cancel(store, bank):
 
 
 @pytest.mark.asyncio
-async def test_redemption_from_visible_holding_with_market_value(store, bank):
-    async with store() as db:
-        await conversation(db)
-        add_card(db, 'NW-hold', 'positions', selection_kind='positions')
-        await db.commit()
-        result = await call(context(db), 'wealth_redemption',
-                            {'action': 'update', 'card_id': 'NW-hold', 'product': {'candidate_index': 1},
-                             'quantity': {'type': 'market_value', 'market_value_fen': 10000}},
-                            '赎回第一个持仓，赎回100元')
-        command = card_of(result, 'NW-hold')['command']
-        assert command['kind'] == 'redeem' and command['products'][0]['product_id'] == 'B017'
-        assert command['redemption_input'] == 'market_value' and command['redemption_value'] == '100'
-
-
-@pytest.mark.asyncio
 async def test_returns_card_only_takes_a_period(store, bank, monkeypatch):
     async with store() as db:
         await conversation(db)
@@ -173,8 +158,9 @@ async def test_returns_card_only_takes_a_period(store, bank, monkeypatch):
         monkeypatch.setattr(agent, 'manage', capture)
         await call(context(db), 'wealth_returns', {'period': 'year'}, '打开近一年收益卡片')
         assert seen[0].kind == 'returns' and seen[0].period == 'year'
+        # 已有收益卡可以切换周期；不存在的卡片照常报错。
         assert (await call(context(db), 'wealth_returns', {'action': 'update', 'card_id': 'x', 'period': 'year'},
-                           '打开收益'))['error'] == 'WEALTH_RETURNS_CREATE_ONLY'
+                           '打开收益'))['error'] == 'NOT_FOUND'
         monkeypatch.setattr(agent, 'manage', original)
 
 

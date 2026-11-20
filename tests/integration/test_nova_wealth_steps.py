@@ -169,3 +169,24 @@ async def test_card_reports_whether_its_execution_plan_was_submitted(store):
         cards={card['task_id']:card for card in await agent_wealth_cards.cards(db,'U1','NOVA-test-session')}
         assert cards['NW-draft']['execution_submitted'] is False
         assert cards['NW-paid']['execution_submitted'] is True
+
+
+def test_redemption_has_separate_holdings_and_quantity_steps():
+    from backend.app.services.ai.task_cards.wealth import card_view
+    assert wealth_steps.sequence('redeem') == ['holdings', 'redemption_input', 'trade']
+    value = {'nova_session_id': 'NOVA-test-session', 'closed': False,
+             'command': {'kind': 'redeem', 'products': [{'product_id': 'B017', 'product_version': 1, 'name': '测试'}]},
+             'view_context': {'completed_stages': ['holdings', 'redemption_input'],
+                              'selected_products': [{'product_id': 'B017', 'product_version': 1, 'name': '测试'}],
+                              'redemption_inputs': {'P1': {'product_id': 'B017', 'name': '测试', 'mode': 'units',
+                                                           'value': '10', 'redemption': 'standard'}}}}
+    view = WealthViewContext(version=1, redemption_inputs=value['view_context']['redemption_inputs'])
+    assert view.redemption_inputs['P1']['value'] == '10'
+    card = card_view({'task_id': 'NW-r', 'version': 1, **value})
+    # 模型读到“填写赎回数量”页上的输入；查看持仓详情只是界面按钮，不在卡片状态里。
+    assert card['fields']['holding_inputs'] == [{'position_key': 'P1', **value['view_context']['redemption_inputs']['P1']}]
+    assert '详情' not in str(card['options'])
+    # 回到“勾选持仓”：已选持仓和赎回输入都重新填写。
+    result = wealth_steps.reset_data(value, 'holdings')
+    assert result['view_context']['selected_products'] == [] and result['view_context']['redemption_inputs'] == {}
+    assert result['view_context']['completed_stages'] == []

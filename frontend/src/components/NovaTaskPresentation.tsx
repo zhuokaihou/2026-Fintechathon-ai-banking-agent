@@ -1,5 +1,5 @@
 import Modal from './Modal';
-import {createContext,useContext,useState,useRef,useLayoutEffect,useEffect,useCallback,useMemo,cloneElement,isValidElement,Suspense,type ReactNode,type ReactElement,type Dispatch,type SetStateAction} from 'react';
+import {createContext,useContext,useState,useRef,useLayoutEffect,useEffect,useCallback,useMemo,cloneElement,isValidElement,Suspense,Component,type ReactNode,type ReactElement,type Dispatch,type SetStateAction} from 'react';
 import {createPortal} from 'react-dom';
 import {apiClient} from '../services/api';
 import {flushNovaWealthView} from '../services/nova';
@@ -8,6 +8,13 @@ import {offerManualPrefill,clearManualPrefill} from '../services/manualPrefill';
 import {agentDrafts,manualDrafts} from '../services/wealthManualDraft';
 import './novaTaskPresentation.css';
 
+/** 一张任务卡渲染出错时只影响这张卡，不让整个聊天页面变成白屏。 */
+class TaskErrorBoundary extends Component<{children:ReactNode},{error:boolean}>{
+ state={error:false};
+ static getDerivedStateFromError(){return {error:true};}
+ componentDidCatch(error:unknown){console.error('任务卡渲染失败',error);}
+ render(){return this.state.error?<p role="alert">这张任务卡暂时无法显示，请刷新页面后重试；卡片上的内容已保存，不会丢失。</p>:this.props.children;}
+}
 export type TaskMeta={key:string;session:string;label:string;destination:string;ready?:boolean;blocked?:boolean;service?:'flower'|'cake';finished?:boolean;summary?:string;released?:{mode:string;message:string;draft?:Record<string,unknown>;handoff?:Record<string,unknown>}|null};
 type RecordItem={meta:TaskMeta;node:ReactNode;host:HTMLDivElement;anchor:HTMLElement;collapsed?:boolean;completed?:boolean;handedOff?:boolean;handoff?:Record<string,unknown>;ended?:boolean;uncertain?:boolean;uncertainMode?:'manual'|'cancel';receipt?:string;draft:Record<string,unknown>};
 const TaskCompletionContext=createContext<(()=>void)|null>(null);
@@ -54,7 +61,7 @@ function LiveTask({item,onToggle,onComplete,onCancel,onFocus,onRecover,onResume,
   }}>
   <header className="nova-task-header"><div><h3>{item.meta.label}</h3><small>{item.completed?'已完成':item.meta.summary??(finished?'已完成':'待本人办理')}</small></div><div className="nova-task-controls"><button type="button" className="secondary" aria-expanded={!collapsed} onClick={onToggle}>{collapsed?'展开':'折叠'}</button>{!finished&&<button type="button" disabled={item.uncertain||item.meta.ready===false} aria-label={`结束${item.meta.label}`} onClick={onCancel}>×</button>}</div></header>
   {item.uncertain&&<p role="alert">接管状态尚未核实，请先核对，暂不重复办理。<button onClick={onRecover}>核对接管状态</button></p>}
-  <div hidden={collapsed}><TaskCompletionContext.Provider value={onComplete}><DraftContext.Provider value={item.draft}><Suspense fallback={<p>正在恢复任务表单…</p>}>{node}</Suspense></DraftContext.Provider></TaskCompletionContext.Provider></div>
+  <div hidden={collapsed}><TaskCompletionContext.Provider value={onComplete}><DraftContext.Provider value={item.draft}><TaskErrorBoundary key={item.meta.key}><Suspense fallback={<p>正在恢复任务表单…</p>}>{node}</Suspense></TaskErrorBoundary></DraftContext.Provider></TaskCompletionContext.Provider></div>
   {draftSync&&<small role="status">{draftSync==='saving'?'正在同步填写内容…':draftSync==='saved'?'填写内容已同步':'填写内容同步失败，请重试'}</small>}
  </section>;
 }

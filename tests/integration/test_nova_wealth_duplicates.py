@@ -43,4 +43,4 @@ def test_category_repair_does_not_change_real_names_or_purchase_requests():
     for query,kind in [('某某债券基金A','recommend'),('债券基金','purchase')]:
         intent=wealth_schemas.WealthIntent(kind=kind,product_queries=[query])
         assert agent.category_intent(intent)==intent
-    assert wealth_steps.sequence('positions')==['redemption_input','trade']
+    assert wealth_steps.sequence('positions')==['holdings','redemption_input','trade']
