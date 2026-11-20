@@ -219,3 +219,14 @@ def test_risk_card_shows_questions_and_answers_to_the_model():
     questions = {q['id']: q for q in card['fields']['questions']}
     assert len(questions) == 9 and questions['payment']['answer'] == 2 and questions['income']['answer'] is None
     assert card['fields']['adult_declared_on_card'] is True
+
+
+def test_planning_pools_refresh_by_exclusion_without_cursor():
+    """规划卡的候选组没有分页游标，稳健、进取按排除已展示产品换批；活钱不换批；其他卡仍需游标。"""
+    stable = {'bucket': 'stable', 'items': [BOND], 'next_cursor': None}
+    cash = {'bucket': 'cash_management', 'items': [OTHER], 'next_cursor': None}
+    assert wealth_form._refreshable('planning', stable)
+    assert not wealth_form._refreshable('planning', cash)
+    assert not wealth_form._refreshable('planning', {**stable, 'items': []})
+    assert not wealth_form._refreshable('recommend', {'bucket': None, 'items': [BOND], 'next_cursor': None})
+    assert wealth_form._refreshable('recommend', {'bucket': None, 'items': [BOND], 'next_cursor': 'cursor-1'})

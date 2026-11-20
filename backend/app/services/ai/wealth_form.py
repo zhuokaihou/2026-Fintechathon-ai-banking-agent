@@ -117,6 +117,14 @@ def enrich_selection(groups: list[dict], selected_products: list[dict]) -> list[
     return list(result.values())
 
 
+def _refreshable(kind: str, group: dict) -> bool:
+    """这一组候选能否换一批。有分页游标时按游标换；规划卡的候选组由规划方案生成、没有分页会话，
+    按排除已展示和已选产品的方式换批；活钱池按设计不提供换批。"""
+    if group.get('next_cursor'):
+        return True
+    return kind == 'planning' and group.get('bucket') not in (None, 'cash_management') and bool(group.get('items'))
+
+
 def _replace_group(groups: list[dict], group: dict) -> list[dict]:
     index = next((i for i, g in enumerate(groups) if g.get('bucket') == group.get('bucket')
                   and g.get('filter') == group.get('filter')), None)
@@ -340,18 +348,23 @@ async def sync(db, user_id: str, task_id: str, bank=None) -> None:
                 groups = [*groups, group]
     if 'next_batch' in tasks:
         bucket = tasks['next_batch']
-        group = next((g for g in groups if g.get('next_cursor') and (bucket is None or g.get('bucket') == bucket)), None)
+        group = next((g for g in groups if _refreshable(kind, g) and (bucket is None or g.get('bucket') == bucket)), None)
         if group is None:
             errors.append('这一组候选没有更多产品可以换了')
         else:
             families = [s.get('family_id') for s in enrich_selection(groups, selected) if s.get('family_id')]
-            params = {'filter': group['filter'], 'cursor': group['next_cursor'], 'selected_family_ids': families}
+            params = {'filter': group['filter'], 'selected_family_ids': families}
+            if group.get('next_cursor'):
+                params['cursor'] = group['next_cursor']
             if kind == 'planning':
+                # 排除已选和本组正在展示的产品，从池中剩余产品里取新的一批（与理财工作台的换批一致）。
                 params['selected_family_ids'] = list(dict.fromkeys([*families, *(f['family_id'] for f in group.get('items') or [])]))
                 params['selected'] = [_share_ref(groups, item) for item in selected if _share_ref(groups, item)]
             fresh = await act('recommend_products', params)
-            if fresh:
+            if fresh and fresh.get('items'):
                 groups = _replace_group(groups, fresh)
+            else:
+                errors.append('这一组候选没有更多产品可以换了')  # 保留当前这批候选
         data.pop('instruction', None)
     selected = enrich_selection(groups, selected)
     if tasks.get('plan'):
