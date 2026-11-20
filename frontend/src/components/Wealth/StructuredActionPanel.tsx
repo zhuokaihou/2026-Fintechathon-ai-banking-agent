@@ -620,7 +620,7 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentV
     {compareView&&ready&&<ProductComparison products={agentCommand?.kind==='compare'&&agentCommand.products.length>=2?agentCommand.products:handoffComparison?.length?handoffComparison:candidateSelection.items.length>=2&&candidateSelection.items.length<=4?candidateSelection.items.map(r=>({product_id:r.share.product_id,name:r.candidate.name})):ready.products} loadComparison={loadComparison} onClose={()=>setCompareView(false)}/>}
     {confirm&&<SingleTradePreview preview={confirm.preview} redemption={confirm} onClose={()=>setConfirm(null)} onActivity={onActivity} onCompleted={setActivityNotice}/>}
     {redemptionRows&&<RedemptionDialog serverInputs={redeemForm?agentCard?.view_context?.redemption_inputs??{}:undefined}
-      onInputCommit={redeemForm?(key,input)=>change({holdings:[{position_key:key,input_mode:input.mode,value:input.value||null,redemption_mode:input.redemption}]}):undefined}
+      onInputCommit={redeemForm?(key,input)=>change({holdings:[{position_key:key,input_mode:input.mode,value:input.value||null}]}):undefined}
       novaTaskId={agentTaskId} inline={!!agentCommand} onPrepared={onPrepared} initialInput={agentCommand?.redemption_value?{mode:agentCommand.redemption_input,value:agentCommand.redemption_value,redemption:agentCommand.redemption_mode}:undefined} rows={redemptionRows} contextId={contextId} fixtureOnly={false} blockedAccounts={blockedAccounts} onClose={()=>setRedemptionRows(null)} onCompleted={message=>{setActivityNotice(message);setRedemptionRows(null);}} onActivity={onActivity}/>}
   </section>;
 }

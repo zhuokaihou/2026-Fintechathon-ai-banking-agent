@@ -15,7 +15,7 @@ export default function RedemptionDialog({rows,contextId,fixtureOnly,blockedAcco
 }){
   // 输入方式的选项与模型写卡字段 input_mode 同源（统一选项定义）。
   const inputMethods=useWealthChoices('input_mode');
-  const fromServer=()=>Object.fromEntries(Object.entries(serverInputs??{}).map(([key,value])=>[key,{mode:value.mode??'units',value:value.value??'',redemption:value.redemption??'standard'}]));
+  const fromServer=()=>Object.fromEntries(Object.entries(serverInputs??{}).map(([key,value])=>[key,{mode:value.mode??'units',value:value.value??'',redemption:'standard'}]));
   const [inputs,setInputs]=useState<Record<string,HoldingInput>>(()=>serverInputs?fromServer():initialInput?Object.fromEntries(rows.map(r=>[r.position_key,{...initialInput}])):{});
   const editing=useRef<string|null>(null);
   const serverKey=JSON.stringify(serverInputs??null);
@@ -42,7 +42,6 @@ export default function RedemptionDialog({rows,contextId,fixtureOnly,blockedAcco
     if(!/^\d+(\.\d+)?$/.test(input.value)||Number(input.value)<=0)throw new Error(`${row.product_name}：请填写大于零的数字。`);
     const params:Record<string,unknown>={schema_version:'wealth-redemption-request-v1',context_id:contextId,
       position_key:row.position_key,input_mode:input.mode};
-    if(input.redemption==='quick')params.redemption_mode='quick';
     if(input.mode==='market_value'){
       if(!/^\d+(\.\d{1,2})?$/.test(input.value))throw new Error('金额最多保留两位小数。');
       const [yuan,fraction='']=input.value.split('.');const fen=BigInt(yuan)*100n+BigInt(fraction.padEnd(2,'0'));

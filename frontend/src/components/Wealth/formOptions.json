@@ -88,19 +88,6 @@
       }
     ]
   },
-  "redemption_mode": {
-    "label": "赎回方式",
-    "choices": [
-      {
-        "value": "standard",
-        "label": "普通赎回"
-      },
-      {
-        "value": "quick",
-        "label": "快速赎回（须符合银行合同）"
-      }
-    ]
-  },
   "period": {
     "label": "收益统计",
     "choices": [

@@ -20,7 +20,6 @@ SEARCH_MODE = form.literal("search_mode")
 BUDGET_FIELD = form.literal("budget_field")
 POOL = form.literal("pool")
 INPUT_MODE = form.literal("input_mode")
-REDEMPTION_MODE = form.literal("redemption_mode")
 RETURN_PERIOD = form.literal("period")
 CHART_PERIOD = form.literal("chart_period")
 
@@ -84,7 +83,7 @@ class PlanningChanges(BaseModel):
 
 
 class HoldingChange(BaseModel):
-    """赎回卡上的一行持仓：勾选它，并可同时填写这只持仓的输入方式、数值和赎回方式（与“填写赎回数量”页一致）。"""
+    """赎回卡上的一行持仓：勾选它，并可同时填写这只持仓的输入方式和数值（与“填写赎回数量”页一致）；赎回一律普通赎回。"""
     model_config = STRICT
     position_key: str | None = Field(default=None, min_length=1, max_length=200, description=(
         "卡片 options.candidates 中的 position_key（首选）"))
@@ -96,8 +95,6 @@ class HoldingChange(BaseModel):
         "“全部赎回”“赎回100%”用 holding_ratio 且 value=100"))
     value: str | None = Field(default=None, pattern=r"^\d+(\.\d{1,6})?$", description=(
         "与 input_mode 对应的数值：份额、元或百分比数字（100 表示 100%）"))
-    redemption_mode: REDEMPTION_MODE | None = Field(default=None, description=(
-        "卡上“赎回方式”：" + form.describe("redemption_mode")))
 
     @model_validator(mode="after")
     def one_reference(self):
@@ -248,10 +245,10 @@ def card_view(card: dict) -> dict:
         if view.get("allocation"):
             fields["allocation"] = view["allocation"]
     if kind in {"positions", "redeem"}:
-        fields.update(redemption_input=command.get("redemption_input"), redemption_value=command.get("redemption_value"),
-                      redemption_mode=command.get("redemption_mode"))
-        # “填写赎回数量”页上本人看到的各只持仓输入（输入方式、数值、赎回方式），与卡上一致。
-        fields["holding_inputs"] = [{"position_key": key, **value} for key, value in (view.get("redemption_inputs") or {}).items()]
+        fields.update(redemption_input=command.get("redemption_input"), redemption_value=command.get("redemption_value"))
+        # “填写赎回数量”页上本人看到的各只持仓输入（输入方式、数值），与卡上一致；赎回方式已不在卡上。
+        fields["holding_inputs"] = [{"position_key": key, **{k: v for k, v in value.items() if k != "redemption"}}
+                                    for key, value in (view.get("redemption_inputs") or {}).items()]
         fields["selected_holdings"] = [item.get("position_key") for item in selected if item.get("position_key")]
     if kind == "returns":
         # 卡上“收益统计”下拉框与显示的收益数字。

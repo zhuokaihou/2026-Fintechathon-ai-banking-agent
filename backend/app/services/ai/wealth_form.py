@@ -672,15 +672,16 @@ def _redemption_edits(data: dict, changes, actor: str) -> list[str]:
             rejected.append('持仓')
             continue
         touched.append(key)
-        values = {name: getattr(item, field) for name, field in (('mode', 'input_mode'), ('value', 'value'),
-                                                                   ('redemption', 'redemption_mode'))
+        # 赎回一律普通赎回：卡上与模型都不再填写赎回方式，保存的输入固定为 standard。
+        values = {name: getattr(item, field) for name, field in (('mode', 'input_mode'), ('value', 'value'))
                   if getattr(item, field) is not None}
         if actor == 'user' and 'value' in item.model_fields_set and item.value is None:
             values['value'] = ''
         if values:
             row = rows[key]
             inputs[key] = {**{'mode': 'units', 'value': '', 'redemption': 'standard'}, **inputs.get(key, {}),
-                           'product_id': row['product_id'], 'name': row.get('product_name') or '', **values}
+                           'product_id': row['product_id'], 'name': row.get('product_name') or '', **values,
+                           'redemption': 'standard'}
     before = list(keys)
     if changes.selection == 'remove':
         keys = [key for key in keys if key not in touched]

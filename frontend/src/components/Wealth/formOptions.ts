@@ -4,7 +4,7 @@ import defaults from './formOptions.json';
 /** 理财卡上下拉框、切换按钮与候选池分组的可选项。
  * 唯一定义在后端 domain/wealth_card_form.py：聊天卡从卡片数据的 form_options 读取（与模型读卡时的 options 相同），
  * formOptions.json 是聊天卡以外页面使用的同内容副本，由后端单元测试核对。 */
-export type WealthControl='search_mode'|'category'|'budget_field'|'pool'|'input_mode'|'redemption_mode'|'period'|'chart_period';
+export type WealthControl='search_mode'|'category'|'budget_field'|'pool'|'input_mode'|'period'|'chart_period';
 export interface WealthChoice {value:string;label:string}
 export type WealthFormOptions=Partial<Record<WealthControl,{label:string;choices:WealthChoice[]}>>;
 

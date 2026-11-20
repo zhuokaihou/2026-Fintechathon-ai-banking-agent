@@ -19,13 +19,11 @@ WRITE_FIELDS = [
     (card.PlanningChanges, "budget_field", "budget_field"),
     (card.PlanningChanges, "batch_bucket", "pool"),
     (card.HoldingChange, "input_mode", "input_mode"),
-    (card.HoldingChange, "redemption_mode", "redemption_mode"),
     (card.ReturnsChanges, "period", "period"),
     (card.ViewChanges, "chart_period", "chart_period"),
     (wealth_card_tools.PurchaseTaskArguments, "category", "category"),
     (wealth_card_tools.PlanningTaskArguments, "budget_field", "budget_field"),
     (wealth_card_tools.RedemptionQuantity, "type", "input_mode"),
-    (wealth_card_tools.RedemptionTaskArguments, "mode", "redemption_mode"),
     (wealth_card_tools.ReturnsCardArguments, "period", "period"),
     (wealth_read_tools.ProductSearchArguments, "category", "category"),
     (wealth_read_tools.ProductDetailArguments, "period", "chart_period"),
@@ -84,3 +82,14 @@ def test_nodes_without_card_writes_get_the_read_only_card_tool():
     properties = READ_ONLY_SCHEMA["function"]["parameters"]["properties"]
     assert properties["action"].get("const", properties["action"].get("enum", [None])[0]) == "read"
     assert not any(name.startswith("wealth_") for name in properties)
+
+
+def test_redemption_mode_is_neither_on_the_card_nor_writable():
+    """赎回卡上没有“赎回方式”，模型也不能填写或读到它。"""
+    assert "redemption_mode" not in form.CONTROLS
+    assert "redemption_mode" not in card.HoldingChange.model_fields
+    assert "mode" not in wealth_card_tools.RedemptionTaskArguments.model_fields
+    view = card.card_view({"task_id": "NW-test", "command": {"kind": "redeem", "redemption_mode": "quick"},
+                           "view_context": {"redemption_inputs": {"P1": {"mode": "units", "value": "1", "redemption": "quick"}}}})
+    assert "redemption_mode" not in view["options"] and "redemption_mode" not in view["fields"]
+    assert all("redemption" not in item for item in view["fields"]["holding_inputs"])

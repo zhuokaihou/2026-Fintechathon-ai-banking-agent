@@ -14,7 +14,6 @@ CONTROLS: dict[str, tuple[str, dict[str, str]]] = {
     "budget_field": ("规划资金填写项", {"reserve": "保留现金金额", "invest": "本次投资金额", "total": "总投资金额"}),
     "pool": ("候选池", {"cash_management": "活钱", "stable": "稳健", "growth": "进取"}),
     "input_mode": ("输入方式", {"units": "按份额", "market_value": "按持仓市值（元）", "holding_ratio": "按持仓比例（%）"}),
-    "redemption_mode": ("赎回方式", {"standard": "普通赎回", "quick": "快速赎回（须符合银行合同）"}),
     "period": ("收益统计", {"day": "昨日收益", "month": "近一月收益", "year": "近一年收益", "cumulative": "累计收益"}),
     "chart_period": ("净值观察范围", {"1m": "近一月", "3m": "近三月", "1y": "近一年"}),
 }
@@ -25,8 +24,9 @@ KIND_CONTROLS: dict[str, tuple[str, ...]] = {
     "purchase": ("search_mode", "category"),
     "clarify": ("search_mode", "category"),
     "planning": ("budget_field", "pool"),
-    "positions": ("input_mode", "redemption_mode"),
-    "redeem": ("input_mode", "redemption_mode"),
+    # 赎回卡上不再提供“赎回方式”，一律普通赎回，模型也不能填写。
+    "positions": ("input_mode",),
+    "redeem": ("input_mode",),
     "returns": ("period",),
     "detail": ("chart_period",),
 }

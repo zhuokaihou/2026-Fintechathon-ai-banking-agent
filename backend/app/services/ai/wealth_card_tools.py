@@ -144,13 +144,12 @@ class RedemptionTaskArguments(_TaskAction):
     product: ProductRef | None = Field(default=None, description=(
         '要赎回的持仓：持仓查询结果或卡片中的产品代码，或持仓卡上的显示序号；未指定时由本人在持仓卡勾选'))
     quantity: RedemptionQuantity | None = Field(default=None, description='用户本轮明确给出的赎回数量；未给出时留空')
-    mode: form.literal('redemption_mode') = Field(default='standard', description='卡上“赎回方式”：' + form.describe('redemption_mode'))
     advance: Literal['none', 'next_step', 'preview'] = 'none'
     back_to_step: REDEMPTION_STEPS | None = None
 
     @model_validator(mode='after')
     def consistent(self):
-        self._check_action(('product', 'quantity', 'mode', 'advance', 'back_to_step'))
+        self._check_action(('product', 'quantity', 'advance', 'back_to_step'))
         return self
 
 
@@ -322,7 +321,7 @@ async def redemption_task(arguments: RedemptionTaskArguments, context) -> dict:
     intent = {'kind': 'redeem', 'task_id': arguments.task_id,
               'product_queries': codes, 'candidate_indices': indices,
               'redemption_input': quantity.type if quantity else 'units', 'redemption_value': value,
-              'redemption_mode': arguments.mode, 'advance': ADVANCE[arguments.advance]}
+              'redemption_mode': 'standard', 'advance': ADVANCE[arguments.advance]}  # 赎回卡不再提供快速赎回
     if card is not None and arguments.advance != 'none':
         intent['stage'] = _current_stage(card)
     return await _apply(intent, context)
