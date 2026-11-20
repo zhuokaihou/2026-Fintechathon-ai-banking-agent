@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..schemas.nova import PageContext
 from ..services.ai.nova_tools import ToolContext
 from ..services.ai import nova
+from ..services.ai import history_scope
 from ..services.ai import debug_trace
 from ..services.ai.llm import LLMError
 from ..services.ai.nlu import UnderstandingError
@@ -116,11 +117,12 @@ async def _prepare(
     else:
         created = await bank_conversations.create(db, user_id)
         conversation = {**created, "messages": []}
+    # 带上 request_id，供 history_scope 判断每条消息属于哪个任务图。
     full_history = [
-        {"role": item["role"], "content": item["content"]}
+        {"role": item["role"], "content": item["content"], "request_id": item.get("request_id")}
         for item in conversation["messages"]
     ]
-    history = full_history[-12:]
+    history = [{"role": item["role"], "content": item["content"]} for item in full_history[-12:]]
     # 已开始的自定义定时任务首条消息所在对话，可支用该任务锁定的资金。
     from ..services.ai.scheduled_funding import bind_dispatch_session
     await bind_dispatch_session(db, user_id, request.request_id, conversation["session_id"])
@@ -144,7 +146,7 @@ async def _attach_state(user_id: str, db: AsyncSession, session_id: str, request
     queue=await execution_queue.load(ToolContext(user_id,db,page_context,session_id=session_id))
     if queue:reply={**reply,'execution_queue':execution_queue.public(queue)}
     from ..services.bank import nova_reference_context
-    await nova_reference_context.save(db,user_id,session_id,reply.get('tool_calls',[]))
+    await nova_reference_context.save(db,user_id,session_id,reply.get('tool_calls',[]),request_id)
     from ..services.ai.wealth_cards import cards
     wealth_cards = await cards(db, user_id, session_id)
     if wealth_cards:
@@ -356,17 +358,18 @@ async def chat(request: ChatRequest, current_user: dict = Depends(get_current_us
         request, history, full_history = await _prepare(request, current_user["user_id"], db)
         with debug_trace.capture(current_user['user_id'], request.request_id, request.debug, request.session_id):
             debug_trace.record('user_request', {'message': request.message, 'page_context': request.page_context.model_dump(), 'history': history})
-            reply = await nova.chat(bank_conversations.redact(request.message), history,
-                                context=ToolContext(
-                                    current_user["user_id"], db, request.page_context,
-                                    original_message=request.message,
-                                    request_id=request.request_id,
-                                    session_id=request.session_id,
-                                    session_version=request.session_version,
-                                    reference_results=await nova_reference_context.load(db,current_user['user_id'],request.session_id),
-                                    bank_api=get_bank_api(),
-                                    conversation_history=full_history,
-                                ))
+            context = ToolContext(
+                current_user["user_id"], db, request.page_context,
+                original_message=request.message,
+                request_id=request.request_id,
+                session_id=request.session_id,
+                session_version=request.session_version,
+                reference_results=await nova_reference_context.load(db,current_user['user_id'],request.session_id),
+                bank_api=get_bank_api(),
+            )
+            history, context = await history_scope.apply(context, full_history)
+            debug_trace.record('history_scope', {'history': history, 'closed_task_index': context.history_index})
+            reply = await nova.chat(bank_conversations.redact(request.message), history, context=context)
             reply = await _finish(request, current_user["user_id"], db, reply)
             debug_trace.record('final_response', reply)
             return reply
@@ -405,15 +408,18 @@ async def chat_stream(request: ChatRequest, current_user: dict = Depends(get_cur
         session_version=request.session_version,
         reference_results=await nova_reference_context.load(db,current_user['user_id'],request.session_id),
         bank_api=get_bank_api(),
-        conversation_history=full_history,
     )
 
     async def run() -> None:
         try:
             with debug_trace.capture(current_user['user_id'], request.request_id, request.debug, request.session_id):
                 debug_trace.record('user_request', {'message': request.message, 'page_context': request.page_context.model_dump(), 'history': history})
+                # 默认上下文只含未结束任务图的对话；已结束的任务留索引，由 read_task_history 按需读取
+                scoped_history, scoped = await history_scope.apply(context, full_history)
+                debug_trace.record('history_scope', {'history': scoped_history,
+                                                     'closed_task_index': scoped.history_index})
                 # 送进对话
-                result = await nova.chat(bank_conversations.redact(request.message), history, context=context, on_event=queue.put)
+                result = await nova.chat(bank_conversations.redact(request.message), scoped_history, context=scoped, on_event=queue.put)
                 result = await _finish(request, current_user["user_id"], db, result)
                 debug_trace.record('final_response', result)
             await queue.put({"type": "done", **jsonable_encoder(result)})

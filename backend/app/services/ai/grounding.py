@@ -418,8 +418,8 @@ def evidence_for(index: int, item: dict) -> Evidence | None:
     if item.get('internal'):
         return None
     name, result = item['name'], item['result']
-    # 内部调度步骤不作为用户可见的业务证据。
-    if name in {'declare_goal_plan',
+    # 内部调度步骤与历史记录读取不作为用户可见的业务证据。
+    if name in {'declare_goal_plan', 'read_task_history',
                 'inspect_active_tasks', 'inject_agent_tools', 'llm_finish_tool'}:
         return None
     title = TOOL_LABELS.get(name, '工具查询')

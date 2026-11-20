@@ -13,7 +13,7 @@ import json
 from copy import deepcopy
 from dataclasses import dataclass, replace
 
-from . import graph_runner, task_graph, task_graph_status
+from . import graph_runner, history_scope, task_graph, task_graph_status
 from .nova_tools import ToolContext
 
 CONTINUATION_NOTE = ('本轮不是新的用户消息：本人已在任务卡上完成操作，各卡片的结果以任务图节点状态和卡片实时状态为准。'
@@ -104,8 +104,9 @@ async def prepare(context: ToolContext, history: list[dict]) -> Continuation | N
     except ManagerError:
         session_version = 0
     context = replace(context, request_id=request_id, session_version=session_version,
-                      original_message='\n'.join(origins) or None,
-                      conversation_history=[{'role': item['role'], 'content': item['content']} for item in history])
+                      original_message='\n'.join(origins) or None)
+    # 与对话轮次一样：只带未结束任务图的对话，已结束的任务留索引
+    _, context = await history_scope.apply(context, history)
     active_tasks = await runtime.inspect_active_tasks(context)
     # 本人刚完成的卡片：等待节点所关联卡片的最新结果，未完成任务列表里不会再出现它们。
     moved = {mark.rsplit(':', 1)[0] for mark in marks}
@@ -115,6 +116,8 @@ async def prepare(context: ToolContext, history: list[dict]) -> Continuation | N
               'finished_cards': await graph_runner.card_results(context, finished_ids),
               'target_execute_task_ids': active_tasks['target_execute_task_ids'],
               'unfinished_execute_tasks': active_tasks['unfinished_execute_tasks']}
+    if context.history_index:
+        status['closed_task_index'] = context.history_index
     messages = [{'role': 'system', 'content': runtime.GRAPH_SYSTEM_PROMPT},
                 {'role': 'user', 'content': json.dumps({
                     'system_status': status, 'message': '\n'.join(origins),
@@ -133,7 +136,7 @@ async def execute(continuation: Continuation, *, model=None, on_event=None) -> d
     messages = [*continuation.messages,
                 {'role': 'system', 'content': '业务能力目录：' + json.dumps(catalog, ensure_ascii=False)}]
     result = await graph_runner.run(continuation.context, model or llm, continuation.space, catalog,
-                                    business_tools | {'describe_bank_capabilities'}, messages, on_event)
+                                    business_tools | {'describe_bank_capabilities', 'read_task_history'}, messages, on_event)
     if not result.pop('_reply_streamed', False):
         await _stream_reply(on_event, result)
     return result

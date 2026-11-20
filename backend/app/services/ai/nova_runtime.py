@@ -67,7 +67,9 @@ GRAPH_SYSTEM_PROMPT = (
     "整个对话共享一个任务空间，每一轮都是对它的增量更新：继续已有任务图、更新已有节点、在旧图中新增节点或新建任务图；目标不明确时追问。"
     "继续旧任务时保留原图和已执行结果，只运行尚未完成的节点。"
     "每个节点只使用该节点允许的工具，读取真实工具结果后再决定下一步；本人确认、验证和付款只能由用户完成。"
-    "未完成任务卡可以同时保留，包括同一业务的多张卡；引用旧卡时依据可信任务状态确认目标。")
+    "未完成任务卡可以同时保留，包括同一业务的多张卡；引用旧卡时依据可信任务状态确认目标。"
+    "上下文默认只有未结束的任务和最近几条对话；已结束的任务在 system_status.closed_task_index 中各留一行索引。"
+    "用户提到不在当前任务里的过去事项、需要其中细节时，调用 read_task_history 读取，不凭记忆或索引猜测。")
 
 
 def _phase_tools(registry: dict) -> set[str]:
@@ -187,7 +189,7 @@ async def chat(message: str, history: list[dict], *, model=None,
         return result
     client = model or llm
     business_tools = _phase_tools(TOOL_REGISTRY)
-    allowed = business_tools | {"describe_bank_capabilities"}
+    allowed = business_tools | {"describe_bank_capabilities", "read_task_history"}
     # 面向用户，回答“你能做什么”这类问题的目录
     catalog = describe_capabilities(business_tools)
     trace.append({"name": "describe_bank_capabilities", "result": catalog, "internal": True})
@@ -196,6 +198,8 @@ async def chat(message: str, history: list[dict], *, model=None,
     status = {"recent_turns": history[-10:],
               "target_execute_task_ids": active_tasks["target_execute_task_ids"],
               "unfinished_execute_tasks": active_tasks["unfinished_execute_tasks"]}
+    if context.history_index:
+        status["closed_task_index"] = context.history_index
     messages = [{"role": "system", "content": GRAPH_SYSTEM_PROMPT if task_graph.enabled() else SYSTEM_PROMPT},
                 {"role": "user", "content": json.dumps({"system_status": status,
                     "message": message, "page_context": context.page.model_dump(mode="json", exclude_none=True)}, ensure_ascii=False)}]
@@ -217,7 +221,8 @@ async def chat(message: str, history: list[dict], *, model=None,
                     # 读取上一轮存的space
                     space = await nova_task_graphs.space(context.db, context.user_id, context.session_id)
                     # 读取所有任务卡的状态
-                    live_states = await task_graph_status.card_states(context) if space['graphs'] else {}
+                    live_states = ((context.card_states_cache if context.card_states_cache is not None
+                                    else await task_graph_status.card_states(context)) if space['graphs'] else {})
 
                     view = {**space, 'graphs': []}
                     for item in space['graphs']:

@@ -24,7 +24,7 @@ async def load(db,user,session):
     return result
 
 
-async def save(db,user,session,trace):
+async def save(db,user,session,trace,request_id=None):
     old=await load(db,user,session)
     retained={item['name']:item for item in old}
     changed=False
@@ -38,7 +38,8 @@ async def save(db,user,session,trace):
         rows=[{k:v for k,v in row.items() if k in FIELDS and isinstance(v,(str,int))}
               for row in raw[:10] if isinstance(row,dict)] if isinstance(raw,list) else []
         retained.pop(name,None)
-        retained[name]={'name':name,'saved_at':datetime.now(timezone.utc).isoformat(),
+        # request_id 让已结束任务的列表不再进入默认上下文（见 history_scope）
+        retained[name]={'name':name,'saved_at':datetime.now(timezone.utc).isoformat(),'request_id':request_id,
             'result':{'error':result.get('error'), 'shop':result.get('shop'),
                       'data':{'items':rows}}}
         changed=True

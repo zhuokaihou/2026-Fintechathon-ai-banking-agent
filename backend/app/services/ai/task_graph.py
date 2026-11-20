@@ -20,7 +20,6 @@ from . import debug_trace
 logger = logging.getLogger(__name__)
 MAX_NODES = 8          # nodes one turn may add
 MAX_GRAPH_NODES = 16   # nodes one graph may hold after several turns
-CONTEXT_CLOSED_GRAPHS = 5
 
 
 class TaskNode(BaseModel):
@@ -96,7 +95,10 @@ SPACE_PROMPT = (
     "用户需要本人确认、验证或付款的步骤用 await_user 单独成节点，NOVA 不能代为完成。"
     "根据某一步的结果直接回答属于该步本身，不要另拆回答节点；只有需要综合多个节点的结果时才使用 answer 节点。"
     "domains 只能取能力目录中的 domain。简单请求只需一个节点。"
-    "已因取消而结束的任务图不能续接；用户要再次办理时应新建任务图。不要仅凭业务类型相同就加入旧图。")
+    "已因取消而结束的任务图不能续接；用户要再次办理时应新建任务图。不要仅凭业务类型相同就加入旧图。\n"
+    "上下文只包含未结束的任务图及其对话；已结束的任务只在 system_status.closed_task_index 中各留一行索引，"
+    "它们只是历史，不影响本轮规划。用户提到过去办过的事并需要其中的细节（对象、金额、产品等）时，"
+    "新建任务图，在 query 或 prepare 节点中用 read_task_history 按 graph_id 读取，不要凭索引猜测细节。")
 
 
 def enabled() -> bool:
@@ -409,19 +411,21 @@ def _graph_context(graph: dict) -> dict:
 
 
 def space_context(space: dict) -> list[dict]:
-    """Open graphs in full plus a few recent closed ones, as trusted planning context."""
-    graphs = list(reversed(space['graphs']))  # most recent first
-    open_graphs = [graph for graph in graphs if resumable(graph)]
-    closed = [graph for graph in graphs if not resumable(graph)][:CONTEXT_CLOSED_GRAPHS]
-    return [_graph_context(graph) for graph in [*open_graphs, *closed]]
+    """Open graphs in full, most recent first, as trusted planning context.
+
+    Closed graphs stay out of the planning context; system_status.closed_task_index lists them
+    in one line each and read_task_history returns their full record.
+    """
+    return [_graph_context(graph) for graph in reversed(space['graphs']) if resumable(graph)]
 
 
 async def update(client, messages: list[dict], catalog: dict, space: dict,
                  request_id: str | None) -> tuple[dict | None, str | None]:
     """One structured delta call plus one repair round. Returns (space, clarification)."""
     prompt = [*messages, {"role": "system", "content": SPACE_PROMPT + (
-        "任务空间（可信执行状态，最近的在前）：" + json.dumps(space_context(space), ensure_ascii=False)
-        if space['graphs'] else "任务空间目前为空，本轮只能新建任务图。")}]
+        "未结束的任务图（可信执行状态，最近的在前）：" + json.dumps(open_graphs, ensure_ascii=False)
+        if (open_graphs := space_context(space)) else
+        "目前没有未结束的任务图，本轮通常新建任务图。")}]
     for attempt in range(2):
         try:
             # 调用模型，输出如何修改当前的space

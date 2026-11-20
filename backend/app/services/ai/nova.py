@@ -29,6 +29,7 @@ from .card_subscription_tools import CardTaskError
 from ..shop_reads import ShopReadError
 from ...integrations.wealth_authorization import WealthPolicyError
 from ...security.injection_detector import detect_injection
+from .history_scope import history_tools
 from ...security.agent_guard import safe_history, strict_json, MAX_ARGUMENT_BYTES
 from .semantic_bindings import bind_tool_reference
 from .capability_catalog import describe_capabilities
@@ -163,6 +164,7 @@ def build_tool_registry() -> dict:
         if duplicate_names:
             raise ValueError(f"重复注册工具：{', '.join(sorted(duplicate_names))}")
         registry.update(group)
+    registry.update(history_tools())
     registry["describe_bank_capabilities"] = {
         "schema": {"type": "function", "function": {
             "name": "describe_bank_capabilities",

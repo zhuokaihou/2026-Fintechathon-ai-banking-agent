@@ -31,11 +31,16 @@ NODE_RULES = {
 }
 
 
+# 每个查询、办理节点都可以读取已结束任务的记录。
+COMMON_TOOLS = {'read_task_history'}
+
+
 def _tools_for(node: dict, catalog: dict, allowed: set[str]) -> set[str]:
-    return ({item['tool'] for business in catalog['businesses']
-             if business['domain'] in node['domains']
-             for item in (business['queries'] if node['kind'] == 'query' else
-                          [*business['queries'], *business['operations']])} & allowed)
+    tools = ({item['tool'] for business in catalog['businesses']
+              if business['domain'] in node['domains']
+              for item in (business['queries'] if node['kind'] == 'query' else
+                           [*business['queries'], *business['operations']])} & allowed)
+    return tools | (COMMON_TOOLS & allowed) if tools else tools
 
 
 def _ready_all(graph: dict) -> list[dict]:
