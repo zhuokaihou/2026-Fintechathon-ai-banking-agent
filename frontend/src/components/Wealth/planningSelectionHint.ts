@@ -22,7 +22,7 @@ export function planningSelectionHint(plan:PortfolioPlan|null,reserve:number|nul
   const required=order.filter((_,i)=>budget.purchases[i]>0);
   const missing=required.filter(bucket=>!selected.includes(bucket));
   const pools=(buckets:Bucket[])=>buckets.map(bucket=>planningPoolNames[bucket]).join('、');
-  const description=required.length?`请从${pools(required)}中${required.length>1?'各':''}至少选择一只产品。${reserve===null?'填写现金安排后，需要选择的候选池会自动更新。':required.length<3?'其他候选池已由保留现金或现有持仓覆盖，无需新增选择。':''}`:'当前保留现金和现有持仓已覆盖各板块配置需求，无需新增选择。';
+  const description=required.length?`${missing.length?`请从${pools(required)}中${required.length>1?'各':''}至少选择一只产品。`:`已在${pools(required)}中选好产品。`}${reserve===null?'填写现金安排后，需要选择的候选池会自动更新。':required.length<3?'其他候选池已由保留现金或现有持仓覆盖，无需新增选择。':''}`:'当前保留现金和现有持仓已覆盖各板块配置需求，无需新增选择。';
   const warning=missing.length?`请在${pools(missing)}中${missing.length>1?'各':''}至少选择一只产品。`:'';
   return {required,missing,description,warning};
 }

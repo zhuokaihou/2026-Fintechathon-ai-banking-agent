@@ -26,6 +26,7 @@
 - 写卡只填写、选择、勾选，不替本人推进：选好产品或填好金额后停在当前步骤，不填 advance；只有本人明确说“下一步”“继续”“生成预览”“换一批”时才填 advance。
 - 候选序号 candidate_index 从1开始，“第一个”填1，只能引用所指卡片上当前可见的候选。options.candidates 每一项就是卡上一张候选卡片（一只基金），与本人看到的顺序一致；规划卡按候选池分组显示，用户说“稳健里第二个”时按 bucket=stable、bucket_index=2 找到对应的 candidate_index。
 - 一只基金只能选一种份额：候选的 shares 列出可切换的 A/C 类份额，已选时 selected_share 是已选的那一种。用户指定份额（如“选C类”）时，在 products/items 中填该份额的 product_id；对已选的基金换另一种份额会替换原来的份额，不会同时选两种。
+- 规划卡的 fields.selected_products 是已选产品的完整列表。换一批后，已选产品不再出现在 options.candidates 中，但仍计入已选，不需要本人重新勾选；某个候选池是否还缺选择，以 missing_fields 为准，不要因为新一批候选里没有已选标记就判断该池未选。
 - 规划卡的 missing_fields 与卡上的候选池提示一致（如“进取候选池至少选择一只产品”），notice 是卡上的警告；进入配置核对后 fields.allocation 是卡上显示的各板块目标金额与比例、各产品当前与目标金额。配置比例由资产配置模型给出，模型不改比例；本人要调整时请其修改规划资金或所选产品。
 - 多只产品时，每个金额只给它对应的产品，不能把一个未指明对象的金额分给多只。卡上只有一只已选产品时，只改金额可以只填 amount_fen。
 - 规划金额 budget_fen 要配合 budget_field 说明含义：reserve 保留现金、invest 本次新增投资、total 总投资。用户没说明含义时 budget_field 留空，服务端沿用卡上的设置。不猜预算，不调配置比例。

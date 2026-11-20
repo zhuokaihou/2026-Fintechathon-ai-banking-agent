@@ -229,7 +229,9 @@ def selection_hint(plan: dict | None, reserve: int | None, selected_buckets: lis
     missing = [bucket for bucket in required if bucket not in selected_buckets]
     pools = lambda buckets: '、'.join(wealth_card_form.pool_name(b) for b in buckets)
     if required:
-        description = f"请从{pools(required)}中{'各' if len(required) > 1 else ''}至少选择一只产品。"
+        # 已选齐时如实说明已选好，避免读到提示的人或模型以为仍需勾选。
+        description = (f"已在{pools(required)}中选好产品。" if not missing else
+                       f"请从{pools(required)}中{'各' if len(required) > 1 else ''}至少选择一只产品。")
         description += ('填写现金安排后，需要选择的候选池会自动更新。' if reserve is None else
                         '其他候选池已由保留现金或现有持仓覆盖，无需新增选择。' if len(required) < 3 else '')
     else:
