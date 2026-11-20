@@ -397,6 +397,49 @@ try{
   assert.ok(await stack.locator('.transfer-task').isVisible());
   assert.equal(await stack.locator('.transfer-compose .transfer-task').count(),1);
   assert.equal(await page.locator('.transfer-ledger').count(),0);
+  const transferForm=page.locator('.transfer-form');
+  const recipientType=transferForm.getByRole('group',{name:'收款账户类型'});
+  const executionTime=transferForm.getByRole('group',{name:'执行时间'});
+  const segmentAppearance=group=>group.evaluate(async element=>{
+    await Promise.allSettled(element.getAnimations({subtree:true}).map(animation=>animation.finished));
+    const row=element.parentElement;
+    const label=row.firstElementChild.getBoundingClientRect();
+    const bounds=element.getBoundingClientRect();
+    const buttons=Array.from(element.querySelectorAll('button'),button=>({
+      pressed:button.getAttribute('aria-pressed'),
+      background:getComputedStyle(button).backgroundColor,
+      color:getComputedStyle(button).color,
+    }));
+    return {
+      sameLine:Math.abs(label.top+label.height/2-bounds.top-bounds.height/2)<2,
+      rightAligned:Math.abs(row.getBoundingClientRect().right-bounds.right)<2,
+      border:getComputedStyle(element).borderWidth,
+      buttons,
+    };
+  });
+  const timingAppearance=await segmentAppearance(executionTime);
+  assert.equal(timingAppearance.sameLine,true);
+  assert.equal(timingAppearance.rightAligned,true);
+  assert.equal(timingAppearance.border,'1px');
+  assert.notEqual(timingAppearance.buttons[0].background,timingAppearance.buttons[1].background);
+  assert.deepEqual(await segmentAppearance(recipientType),timingAppearance);
+  const phone=recipientType.getByRole('button',{name:'手机号'});
+  const cardNumber=recipientType.getByRole('button',{name:'银行卡号'});
+  const phoneInput=transferForm.getByRole('textbox',{name:'手机号',exact:true});
+  const cardInput=transferForm.getByRole('textbox',{name:'银行卡号',exact:true});
+  await phoneInput.fill('13800000002');
+  await cardNumber.focus();
+  await page.keyboard.press('Enter');
+  await cardInput.fill('622200001234');
+  await page.mouse.move(0,0);
+  assert.deepEqual((await segmentAppearance(recipientType)).buttons,[...timingAppearance.buttons].reverse());
+  await phone.click();
+  assert.equal(await phoneInput.inputValue(),'13800000002');
+  await cardNumber.click();
+  assert.equal(await cardInput.inputValue(),'622200001234');
+  await cardInput.fill('');
+  await phone.click();
+  await phoneInput.fill('');
   if (process.env.WORKSPACE_DEV_PREFILL) {
     await page.evaluate(async ({task}) => {
       const {offerManualPrefill} = await import('/src/services/manualPrefill.ts');
@@ -1034,6 +1077,18 @@ try{
     await sub.getByRole('button',{name:'确认模拟扣费',exact:true}).waitFor();
     await page.locator('.bank-sidebar [data-destination="wealth"]').click();
     await page.locator('.wealth-tabs-row .explanation-trigger').waitFor();
+    const compactTabs=page.locator('.wealth-tabs-row [role="tablist"]');
+    const fullyVisible=await compactTabs.evaluate(list=>{
+      const bounds=list.getBoundingClientRect();
+      return list.scrollWidth<=list.clientWidth+1 && [...list.querySelectorAll('[role="tab"]')].every(tab=>{
+        const item=tab.getBoundingClientRect();
+        return item.left>=bounds.left-1 && item.right<=bounds.right+1;
+      });
+    });
+    assert.equal(fullyVisible,true,'The product research tab must be fully visible in the compact workspace');
+    const productTab=compactTabs.getByRole('tab',{name:'产品查询与比较'});
+    await productTab.click();
+    assert.equal(await productTab.getAttribute('aria-selected'),'true');
     await page.screenshot({path:'.deps/workspace-redesign/wealth-compact-1280.png'});
     await page.setViewportSize({width:1000,height:900});
     await page.getByRole('heading',{name:'请放大浏览器窗口'}).waitFor();

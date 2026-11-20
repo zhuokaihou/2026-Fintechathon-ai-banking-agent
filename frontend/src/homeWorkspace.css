@@ -1143,7 +1143,9 @@ html:has(.home-workspace) {scroll-padding-block:96px 24px}
 .wealth-tabs-actions {flex:none}
 .wealth-tabs-actions .wealth-refresh-status {position:absolute;inset:auto 0 100% auto;margin-bottom:2px;white-space:nowrap;font-size:12px;color:#536176;pointer-events:none}
 @container banking-workspace (max-width:660px){
-  .home-workspace .wealth-workspace .wealth-tabs-row .workspace-tabs {flex-wrap:nowrap;gap:0 3px;padding-inline:0;overflow-x:auto;scrollbar-width:thin}
+  .home-workspace .wealth-workspace .wealth-tabs-row {flex-wrap:wrap}
+  .home-workspace .wealth-workspace .wealth-tabs-row .workspace-tabs {flex-basis:max-content;gap:0 3px;padding-inline:0}
+  .home-workspace .wealth-tabs-row .wealth-tabs-actions {margin-inline-start:auto}
   .home-workspace .wealth-tabs-row .workspace-tabs > button[role="tab"] {padding-inline:8px;white-space:nowrap}
 }
 .home-workspace .wealth-disclosures {margin:0 0 12px;font-size:.875rem;color:#46536a}
