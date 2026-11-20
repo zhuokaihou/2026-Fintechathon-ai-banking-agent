@@ -1,64 +1,42 @@
-"""Keep a task graph in step with the task cards its turn produced.
+"""Read live business-card states and derive task-graph presentation states.
 
-Nodes are linked to the cards created in their turn by the catalog domain the model gave
-the node, checked against the server's own card types. Node status is then derived from
-the cards' live state each time the graph is read, so a card cancelled from the chat or
-from the card itself shows up in the graph without another planning call.
+Bound execution graphs link cards when their node runs. Older snapshots retain the
+domain-based link logic below so their saved history can still be displayed.
 """
+import hashlib
+import json
+
+from . import task_adapters, task_graph
 from .nova_tools import ToolContext
 
-WAITING, DONE, CANCELLED, FAILED = "waiting_user", "done", "cancelled", "failed"
-CARD_DOMAINS = {"execute": "transfer", "collection": "collection", "payment_request": "collection",
-                "card": "cards", "subscription": "subscriptions", "calendar": "calendar",
-                "shop": "shops", "wealth": "wealth", "scheduled": "scheduled_tasks", "bill": "bills"}
+WAITING, DONE, CANCELLED, FAILED = task_adapters.WAITING, task_adapters.DONE, task_adapters.CANCELLED, task_adapters.FAILED
+# 定时任务和账单卡片的状态由下方 _scheduled_states / _bill_states 直接给出，不经过任务卡适配器。
+CARD_DOMAINS = {**{adapter.type: adapter.domain for adapter in task_adapters.ADAPTERS},
+                "scheduled": "scheduled_tasks", "bill": "bills"}
 CARD_KINDS = {"prepare", "await_user"}
-
-
-def _record_state(record: dict) -> str:
-    kind, status, completed = record["type"], record["status"], record["completed"]
-    if kind == "collection":
-        return CANCELLED if status == "CANCELLED" else WAITING if status == "DRAFT" else DONE
-    if kind == "card":
-        if status == "COMPLETED":
-            return DONE
-        if status == "FAILED":
-            return FAILED
-        return CANCELLED if completed else WAITING
-    if kind == "subscription":
-        return DONE if status == "CANCELLED" else CANCELLED if completed else WAITING
-    if kind == "calendar":
-        return DONE if status == "COMPLETED" else CANCELLED if completed else WAITING
-    if kind == "shop":
-        if status in {"COMPLETED", "PARTIALLY_REFUNDED"}:
-            return DONE
-        return CANCELLED if completed else WAITING
-    return DONE if completed else WAITING
+_record_state = task_adapters.record_state
 
 
 async def card_states(context: ToolContext) -> dict[str, dict]:
     """Every task card of the conversation, in creation order within its type."""
-    from . import nova_runtime as runtime
-    from .transfer_manager import ManagerError, get_session
     states: dict[str, dict] = {}
-    try:
-        transfers = (await get_session(context.db, context.user_id, context.session_id))["tasks"]
-    except ManagerError as error:
-        if error.code != "SESSION_NOT_FOUND":
-            raise
-        transfers = []
-    for task in transfers:
-        status = task["status"]
-        state = (CANCELLED if status == "CANCELLED" else FAILED if status == "FAILED"
-                 else DONE if status == "SUCCEEDED" or runtime._transfer_chat_completed(task) else WAITING)
-        states[task["chat_task_id"]] = {"type": "execute", "state": state}
-    for records in (runtime._collection_records, runtime._card_records, runtime._subscription_records,
-                    runtime._calendar_records, runtime._shop_records, runtime._payment_request_records,
-                    runtime._wealth_records):
-        for record in await records(context):
-            states[record["id"]] = {"type": record["type"], "state": _record_state(record)}
+    for record in await task_adapters.collect_records(context):
+        states[record["id"]] = _card_state(record)
     states.update(await _scheduled_states(context))
     states.update(await _bill_states(context))
     return states
+
+
+def _card_state(record: dict) -> dict:
+    # The digest lets an edit that keeps the card's state (such as switching to AA) count as a change.
+    digest = hashlib.sha256(json.dumps(record, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()[:16]
+    return {"type": record["type"], "state": _record_state(record), "digest": digest}
+
+
+def public_states(states: dict[str, dict]) -> dict[str, dict]:
+    """Card states without internal change digests, for model context and responses."""
+    return {card_id: {key: value for key, value in state.items() if key != "digest"}
+            for card_id, state in states.items()}
 
 
 async def _scheduled_states(context: ToolContext) -> dict[str, dict]:
@@ -103,35 +81,43 @@ def _ancestors(nodes: list[dict], node_id: str) -> set[str]:
     return seen
 
 
-def link(graph: dict, before: set[str], after: dict[str, dict]) -> dict:
-    """Attach the cards created in this turn to the nodes whose domain produced them."""
-    created: dict[str, list[str]] = {}
-    for card_id, card in after.items():
-        if card_id not in before and card["type"] in CARD_DOMAINS:
-            created.setdefault(CARD_DOMAINS[card["type"]], []).append(card_id)
-    nodes = [{**node, "task_ids": list(node.get("task_ids", []))} for node in graph["nodes"]]
-    for domain, card_ids in created.items():
-        owners = ([n for n in nodes if n["kind"] == "prepare" and domain in n["domains"]]
-                  or [n for n in nodes if n["kind"] == "await_user" and domain in n["domains"]])
-        if len(owners) == len(card_ids):
-            for owner, card_id in zip(owners, card_ids):
-                owner["task_ids"].append(card_id)
-        else:
-            for owner in owners:
-                owner["task_ids"].extend(card_ids)
-    by_id = {node["id"]: node for node in nodes}
-    for node in nodes:
-        if node["kind"] == "await_user" and not node["task_ids"]:
-            # Confirming is the user's step on the card an earlier node prepared.
-            node["task_ids"] = list(dict.fromkeys(card for ancestor in sorted(_ancestors(nodes, node["id"]))
-                                                  for card in by_id[ancestor]["task_ids"]))
-    return {**graph, "nodes": nodes}
+def derive(graph: dict, states: dict[str, dict] | None) -> dict:
+    """Node and graph status from live card state; the stored plan itself is unchanged.
 
-
-def derive(graph: dict, states: dict[str, dict]) -> dict:
-    """Node and graph status from live card state; the stored plan itself is unchanged."""
+    `states=None` means card states were not read (streamed progress during a run): linked
+    nodes keep their stored status instead of treating every unread card as cancelled.
+    """
+    if graph.get('execution_mode') == 'bound':
+        nodes = [{**node} for node in graph['nodes']]
+        if graph.get('outcome') == 'failed' and all(node['status'] == 'planned' for node in nodes):
+            return {**graph, 'nodes': nodes, 'state': 'failed'}
+        for node in nodes if states is not None else []:
+            if not node.get('task_ids') or (node['kind'] != 'await_user' and
+                    not (node['kind'] == 'prepare' and node['status'] == WAITING)):
+                continue
+            card_states = [states.get(card_id, {}).get('state', CANCELLED) for card_id in node['task_ids']]
+            node['status'] = (FAILED if FAILED in card_states else CANCELLED if CANCELLED in card_states else
+                              DONE if all(state == DONE for state in card_states) else WAITING)
+        if all(node['status'] == 'planned' for node in nodes):
+            return {**graph, 'nodes': nodes, 'state': 'planned'}
+        by_id = {node['id']: node for node in nodes}
+        for node in nodes:
+            if node['status'] == 'planned':
+                deps = [by_id[dependency] for dependency in node['depends_on']]
+                if any(dep['kind'] == 'await_user' and dep['status'] in {CANCELLED, 'skipped'}
+                       for dep in deps):
+                    node['status'] = 'skipped'
+                elif any(not task_graph.dependency_satisfied(dep) for dep in deps):
+                    node['status'] = 'blocked'
+        values = {node['status'] for node in nodes}
+        state = ('failed' if FAILED in values else
+                 'partially_cancelled' if CANCELLED in values or 'skipped' in values else
+                 WAITING if WAITING in values else
+                 'completed' if values == {DONE} else 'incomplete')
+        return {**graph, 'nodes': nodes, 'state': state}
     if graph.get("outcome") == "planned":
         return {**graph, "state": "planned"}
+    states = states or {}
     turn_ok = graph.get("outcome") != "failed"
     nodes = sorted(graph["nodes"], key=lambda node: node["level"])
     status: dict[str, str] = {}

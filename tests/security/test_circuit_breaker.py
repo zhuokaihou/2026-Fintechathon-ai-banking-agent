@@ -16,6 +16,7 @@ from backend.app.services.bank import BankError
 from backend.app.services.bank.transfer_service import BankTransferCommand, TrustedExecutionContext, submit_transfer, query_operation
 from backend.app.services.orchestration.task_service import parameter_digest
 from tests.integration.test_task_transfer_flow import db, InProcessBankApi, _ready_task
+from tests.support import sms as sms_support
 
 
 async def enroll(db):
@@ -70,7 +71,7 @@ async def test_mfa_rollback_preserves_counter_but_not_business_mutation(db):
 async def test_cross_factor_and_operation_budget_cannot_reset_by_resending(db):
     secret = await enroll(db)
     provider = sms.MockSmsProvider()
-    sms.set_sms_provider(provider)
+    sms_support.set_sms_provider(provider)
     try:
         for _ in range(2):
             assert await fail(db, secret) == 'TOTP_INVALID'
@@ -85,7 +86,7 @@ async def test_cross_factor_and_operation_budget_cannot_reset_by_resending(db):
         with pytest.raises(safety.SecurityError):
             await data.send_sms_challenge(db, 'U1', 'transfer', 'fresh-operation')
     finally:
-        sms.set_sms_provider(None)
+        sms_support.set_sms_provider(None)
 
 
 @pytest.mark.asyncio
@@ -358,27 +359,6 @@ async def test_subscription_charge_blocked_and_cancellation_still_allowed(db, mo
                                              confirmation_token=preview['confirmation_token'])
     assert result['status'] == 'CANCELLED'
     assert (await db.get(AccountORM, 'A1', populate_existing=True)).balance_fen == 500000
-
-
-@pytest.mark.asyncio
-async def test_three_different_tool_failures_stop_without_account_lock(monkeypatch):
-    from backend.app.services.ai import nova
-    from backend.app.services.ai.llm import LLMError, LLMService
-    from tests.unit.test_nova import configure, tool_response
-    configure(monkeypatch)
-    calls = []
-    def handler(request):
-        calls.append(request)
-        return tool_response('{"timezone":"' + ['UTC', 'Asia/Shanghai', 'Europe/London'][len(calls) - 1] + '"}')
-    async def fail_tool(*args): return {'error': 'TOOL_EXECUTION_FAILED'}
-    monkeypatch.setattr(nova, 'execute_tool', fail_tool)
-    client = LLMService(httpx.MockTransport(handler))
-    try:
-        with pytest.raises(LLMError, match='AGENT_CONSECUTIVE_FAILURES'):
-            await nova.chat('现在几点', [], model=client)
-        assert len(calls) == 3
-    finally:
-        await client.aclose()
 
 
 @pytest.mark.asyncio

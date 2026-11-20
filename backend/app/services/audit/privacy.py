@@ -49,7 +49,7 @@ min_amount_fen max_amount_fen max_daily_amount_fen hold_days calendar_version cu
 confirm_business_days cash_business_days purchase_end_date closed_maturity_date open_interval_days
 policy_version fee_rate redemption_fee_rate verified_at capacity_level daily_limit rolling_year_limit
 raises_risk single_txn_limit_fen daily_txn_limit_fen credit_limit_fen online_enabled
-chat_task_id transfer_task_id focus_task_id
+chat_task_id transfer_task_id
 """.split())
 CONTAINERS = set("""
 before after facts params command result output plan goals steps nodes checks decision_chain
@@ -114,7 +114,7 @@ OBJECT_FIELDS = {
     "lot_id": "lot", "context_id": "context", "contact_id": "contact",
     "merchant_id": "merchant", "stream_id": "stream", "assessment_id": "assessment",
     "operation_ref": "operation",
-    "chat_task_id": "chat_task", "focus_task_id": "chat_task", "transfer_task_id": "task",
+    "chat_task_id": "chat_task", "transfer_task_id": "task",
 }
 
 

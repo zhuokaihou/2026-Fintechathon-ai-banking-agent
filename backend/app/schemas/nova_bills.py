@@ -78,10 +78,9 @@ BillChange = Annotated[Union[
 
 
 class PrepareBillChange(StrictModel):
-    request_quote: str = Field(min_length=1, max_length=2000,
-        description='本轮用户要求修改的连续原文，逐字引用。查询不生成修改卡；参数不明确时先追问。')
     change: BillChange
 
 
 class BillCardDecision(StrictModel):
     decision: Literal['confirm', 'cancel']
+    card_version: int | None = Field(default=None, ge=0, description='本人核对时看到的卡片版本；卡片已被改动时拒绝')

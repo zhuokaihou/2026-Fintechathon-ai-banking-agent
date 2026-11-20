@@ -176,9 +176,9 @@ async def test_nova_creates_scheduled_task_directly_or_opens_prefilled_form(db):
     from dataclasses import replace
     from backend.app.models import AccountORM
     from backend.app.schemas.nova import PageContext
-    from backend.app.services.ai import nova
+    from backend.app.services.ai import nova, nova_runtime
     from backend.app.services.ai.nova_tools import ToolContext
-    from backend.app.services.ai.transfer_manager import get_session
+    from backend.app.services.ai.nova_session_view import get_session
     from backend.app.services.bank import nova_conversations
     from backend.app.services.bank.available_funds import held_cash
     (await db.get(AccountORM, "A1")).balance_fen = 100000
@@ -187,30 +187,44 @@ async def test_nova_creates_scheduled_task_directly_or_opens_prefilled_form(db):
     tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).astimezone(timezone(timedelta(hours=8)))
     day = tomorrow.date().isoformat()
 
-    def call(args, request_id):
+    def call(payload, request_id, action="create", card_id=None):
         ctx = ToolContext("U1", db, PageContext(), session_id=session_id, request_id=request_id, original_message="x")
-        return nova.execute_tool({"function": {"name": "manage_scheduled_task", "arguments": json.dumps(args)}}, ctx)
+        args = {"card_type": "scheduled", "action": action, "scheduled": payload}
+        if card_id:
+            args["card_id"] = card_id
+        return nova.execute_tool({"function": {"name": "manage_task_card", "arguments": json.dumps(args)}}, ctx)
 
-    created = await call({"description": "查询本月支出并帮我制定预算", "run_date": day, "run_time": "09:00",
-                          "lock_amount": "300"}, "R1")
-    assert created["data"]["created"] and created["data"]["task"]["lock_amount_fen"] == 30000
+    created = await call({"set": {"description": "查询本月支出并帮我制定预算", "run_date": day, "run_time": "09:00",
+                                  "lock_amount_fen": 30000}, "submit": True}, "R1")
+    assert created["card"]["task"]["lock"]["amount_fen"] == 30000, created
     assert await held_cash(db, "A1") == 30000
 
-    missing = await call({"description": "提醒我交房租"}, "R2")
-    assert missing["data"]["form_opened"] and missing["data"]["missing_fields"] == ["执行日期", "执行时间"]
-    past = await call({"description": "跑步", "run_date": "2020-01-01", "run_time": "07:00"}, "R3")
-    assert "已经过去" in past["data"]["notice"]
-    short = await call({"description": "买理财", "run_date": day, "run_time": "10:00", "lock_amount": "900"}, "R4")
-    assert short["data"]["form_opened"] and "余额不足" in short["data"]["notice"]
+    missing = await call({"set": {"description": "提醒我交房租"}, "submit": True}, "R2")
+    assert missing["card"]["task"] is None and missing["card"]["missing_fields"] == ["执行日期", "执行时间"]
+    past = await call({"set": {"description": "跑步", "run_date": "2020-01-01", "run_time": "07:00"}, "submit": True}, "R3")
+    assert past["card"]["task"] is None and "晚于当前时间" in past["card"]["notice"]
+    short = await call({"set": {"description": "买理财", "run_date": day, "run_time": "10:00", "lock_amount_fen": 90000},
+                        "submit": True}, "R4")
+    # 余额不足：任务不创建，卡上字段保留，拒绝原因写在卡片提示上。
+    assert short["card"]["task"] is None and "余额不足" in short["card"]["notice"]
+    assert short["card"]["fields"]["lock_amount_fen"] == 90000 and short["submit_error"]
     assert await held_cash(db, "A1") == 30000
+    # 本人在卡上把锁定金额改小后保存：与 NOVA 提交走同一个处理器。
+    from backend.app.services.ai import task_cards
+    fixed = await task_cards.user_change(task_cards.CardContext(
+        db=db, bank=None, user_id="U1", session_id=session_id, request_id="user-fix-1", actor="user"),
+        "scheduled", short["card_id"], short["card"]["version"],
+        {"set": {"lock_amount_fen": 20000}, "submit": True})
+    assert fixed["card"]["task"]["lock"]["amount_fen"] == 20000
+    assert await held_cash(db, "A1") == 50000
 
     listed = await nova.execute_tool({"function": {"name": "list_scheduled_tasks", "arguments": "{}"}},
                                      ToolContext("U1", db, PageContext()))
     task_id = listed["data"]["items"][0]["task_id"]
-    shown = await call({"action": "show", "task_id": task_id}, "R5")
-    assert shown["data"]["task"]["task_id"] == task_id
+    shown = await call({"task_id": task_id}, "R5")
+    assert shown["card"]["task"]["task_id"] == task_id
     cards = (await get_session(db, "U1", session_id))["scheduled_tasks"]
-    assert [bool(card["task"]) for card in cards] == [False, False, False, True]
+    assert [bool(card["task"]) for card in cards] == [False, False, True, True]
     assert cards[0]["prefill"] == {"description": "提醒我交房租"}
-    assert cards[2]["prefill"]["lock_account_id"] == "A1"
-    assert "定时任务业务 Skill" in nova.SYSTEM_PROMPT
+    assert cards[2]["card"]["fields"]["lock_account_id"] == "A1"
+    assert "scheduled" in {skill for skill, *_ in nova_runtime.SKILL_CONTEXTS}

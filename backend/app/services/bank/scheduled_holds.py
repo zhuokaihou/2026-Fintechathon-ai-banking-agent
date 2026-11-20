@@ -144,3 +144,5 @@ def draw(hold: ScheduledCashHoldORM, amount_fen: int) -> int:
     if hold.purpose == "scheduled_transfer":
         hold.status, hold.released_at = CONSUMED, datetime.now(timezone.utc)
     return drawn
+
+

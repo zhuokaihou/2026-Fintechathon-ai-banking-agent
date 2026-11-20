@@ -1,5 +1,7 @@
 """理财可信页面入口；银行事实只通过内部HTTP获取。"""
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Request, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,9 +12,9 @@ from ..integrations.bank_api import BankApiError, BankResponseUnknown
 from ..integrations.wealth_bank_api import HttpWealthBankApi
 from ..integrations import wealth_authorization as policy
 from ..middleware.auth import get_current_user
-from ..models.wealth import WealthAuthorizationORM, WealthProfileORM
-from ..schemas.wealth import AssessmentSubmission, InvestmentCommand, PersonalConfirmation, StrongVerification, PlanVerification, PlanInput, PlanVersion, ProfileUpdate, GoalInput, WealthMessage, AdoptPlan, PlanConfirmation
-from ..services.orchestration import wealth_plan, wealth_profile, wealth_execution
+from ..models.wealth import WealthProfileORM
+from ..schemas.wealth import AssessmentSubmission, InvestmentCommand, PersonalConfirmation, StrongVerification, PlanVerification, PlanVersion, PlanConfirmation
+from ..services.orchestration.wealth import planning, trading
 from ..schemas.wealth import WealthResearchQuery,WealthContextChange,StrictRequest
 from pydantic import Field
 from ..schemas.wealth_selection import PortfolioPrepare
@@ -24,6 +26,7 @@ from ..schemas.wealth_action import WealthActionV1, WealthActionResultV1
 from ..services.orchestration.wealth_portfolio_source import get_portfolio_source
 
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/wealth", tags=["wealth"])
 
 
@@ -35,7 +38,7 @@ def get_wealth_bank() -> HttpWealthBankApi:
 async def nova_prepare_guard(http_request,db,user_id):
     task_id=http_request.headers.get('X-Nova-Wealth-Task')
     if task_id:
-        from ..services.ai.wealth_agent import require_card
+        from ..services.ai.wealth_cards import require_card
         card=await require_card(db,user_id,task_id)
         if card.data.get('pending_backtrack'):
             raise policy.WealthPolicyError('请先在卡片确认或取消回退','BACKTRACK_PENDING',409)
@@ -44,7 +47,7 @@ async def nova_prepare_guard(http_request,db,user_id):
 async def nova_link_result(http_request,db,user_id,result):
     task_id=http_request.headers.get('X-Nova-Wealth-Task')
     if task_id:
-        from ..services.ai.wealth_agent import link_plan
+        from ..services.ai.wealth_cards import link_plan
         plan_id=result.get('execution_plan_id') or (result.get('plan') or {}).get('plan_id')
         await link_plan(db,user_id,task_id,plan_id)
 
@@ -55,7 +58,7 @@ async def require_current_portfolio(http_request,db,user_id,plan_id):
     Submitted/unknown original operations remain recoverable independently of
     ephemeral conversation/portfolio records; this never cancels bank orders.
     """
-    row=await wealth_plan.owned_plan(db,user_id,plan_id)
+    row=await planning.owned_plan(db,user_id,plan_id)
     if not row.data.get('portfolio_id') or any(i['status']!='AWAITING_CONFIRMATION' for i in row.data.get('items',[])):return
     source=get_portfolio_source(http_request)
     current=await source.owned_plan(db,user_id,row.data['portfolio_id'])
@@ -67,7 +70,7 @@ async def require_current_portfolio(http_request,db,user_id,plan_id):
 async def structured_action(request: WealthActionV1, http_request: Request,
         user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db),
         bank: HttpWealthBankApi = Depends(get_wealth_bank)):
-    from ..services.orchestration.wealth_actions import dispatch
+    from ..services.orchestration.wealth.actions import dispatch
     try:
         await nova_prepare_guard(http_request,db,user['user_id'])
         result = await dispatch(db,user['user_id'],bank,request,
@@ -75,7 +78,7 @@ async def structured_action(request: WealthActionV1, http_request: Request,
             getattr(http_request.app.state,'wealth_portfolio_source',None))
         task_id=http_request.headers.get('X-Nova-Wealth-Task')
         if task_id:
-            from ..services.ai.wealth_agent import require_card
+            from ..services.ai.wealth_cards import require_card
             await policy.lock_profile(db,user['user_id'])
             card=await require_card(db,user['user_id'],task_id)
             card.data={**card.data,'action_session_ids':sorted(set(card.data.get('action_session_ids',[])+[result['session_id']]))}
@@ -91,7 +94,7 @@ async def structured_action(request: WealthActionV1, http_request: Request,
 @router.post('/target-purchases/prepare')
 async def prepare_target_purchases(request: TargetPurchaseBatch, http_request: Request, user: dict=Depends(get_current_user),
         db:AsyncSession=Depends(get_db), bank:HttpWealthBankApi=Depends(get_wealth_bank)):
-    from ..services.orchestration.wealth_target_purchase import prepare
+    from ..services.orchestration.wealth.trading import prepare_target_purchase as prepare
     try:
         await nova_prepare_guard(http_request,db,user['user_id'])
         result = await prepare(db, user['user_id'], bank, request)
@@ -105,7 +108,7 @@ async def prepare_target_purchases(request: TargetPurchaseBatch, http_request: R
 @router.post('/redemptions/prepare')
 async def prepare_redemptions(request: RedemptionBatch, http_request: Request, user: dict=Depends(get_current_user),
         db:AsyncSession=Depends(get_db), bank:HttpWealthBankApi=Depends(get_wealth_bank)):
-    from ..services.orchestration.wealth_redemption_batch import prepare
+    from ..services.orchestration.wealth.trading import prepare_redemption_batch as prepare
     try:
         await nova_prepare_guard(http_request,db,user['user_id'])
         result = await prepare(db, user['user_id'], bank, request)
@@ -147,7 +150,7 @@ async def actual_returns(query: ReturnsQuery = Query(), user: dict = Depends(get
 async def prepare_portfolio(portfolio_id: str, request: PortfolioPrepare, http_request: Request,
         user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db),
         bank: HttpWealthBankApi = Depends(get_wealth_bank)) -> dict:
-    from ..services.orchestration.wealth_selection import prepare
+    from ..services.orchestration.wealth.planning import prepare
     # Resolve inside the handler to preserve the established domain error shape.
     try:
         await nova_prepare_guard(http_request,db,user['user_id'])
@@ -162,97 +165,24 @@ async def prepare_portfolio(portfolio_id: str, request: PortfolioPrepare, http_r
 @router.post('/plans/{plan_id}/continue-purchase')
 async def continue_planning_purchase(plan_id:str,request:PlanVersion,http_request:Request,
         user:dict=Depends(get_current_user),db:AsyncSession=Depends(get_db),bank:HttpWealthBankApi=Depends(get_wealth_bank)):
-    from ..services.orchestration.wealth_planning_continuation import continue_purchase
+    from ..services.orchestration.wealth.planning import continue_purchase
     try:
-        from ..services.ai.wealth_agent import continuation_allowed
+        from ..services.ai.wealth_cards import continuation_allowed
         await continuation_allowed(db,user['user_id'],plan_id)
         result = await continue_purchase(db,user['user_id'],plan_id,request.version,bank,get_portfolio_source(http_request))
-        from ..services.ai.wealth_agent import link_continuation
+        from ..services.ai.wealth_cards import link_continuation
         await link_continuation(db,user['user_id'],plan_id,(result.get('prepared') or {}).get('execution_plan_id'))
         return result
     except (BankApiError,policy.WealthPolicyError) as error:
         await db.rollback();fail(error)
 
 
-@router.post('/sessions')
-async def new_session(user:dict=Depends(get_current_user),db:AsyncSession=Depends(get_db),
-                      bank:HttpWealthBankApi=Depends(get_wealth_bank)):
-    from ..services.orchestration import wealth_lifecycle
-    try:
-        context=(await bank.call('POST','/contexts',{'subject_user_id':user['user_id']}))['selected']
-        await wealth_lifecycle.expire(db)
-        return await wealth_lifecycle.start(db,user['user_id'],context)
-    except (BankApiError,policy.WealthPolicyError) as error:await db.rollback();fail(error)
-
-
-@router.post('/sessions/{session_id}/close')
-async def close_session(session_id:str,user:dict=Depends(get_current_user),db:AsyncSession=Depends(get_db)):
-    from ..services.orchestration.wealth_lifecycle import close
-    try:return await close(db,user['user_id'],session_id)
-    except policy.WealthPolicyError as error:await db.rollback();fail(error)
-
-
-@router.get('/sessions/{session_id}')
-async def current_session(session_id:str,user:dict=Depends(get_current_user),db:AsyncSession=Depends(get_db)):
-    from ..models.wealth import WealthConversationORM
-    row=await db.get(WealthConversationORM,session_id)
-    if not row or row.user_id!=user['user_id'] or row.data.get('closed'):
-        raise HTTPException(404,detail={'code':'NOT_FOUND'})
-    return {'session_id':row.session_id,'version':row.version,**row.data}
-
-
-class ContinueTask(StrictRequest):
-    task_id:str=Field(min_length=1,max_length=64)
-
-
-@router.post('/sessions/{session_id}/continue')
-async def continue_current(session_id:str,request:ContinueTask,user:dict=Depends(get_current_user),
-        db:AsyncSession=Depends(get_db),bank:HttpWealthBankApi=Depends(get_wealth_bank)):
-    from ..models.wealth import WealthConversationORM
-    from ..services.orchestration import wealth_task
-    facts=await bank.assets(user['user_id'])
-    task=await wealth_task.owned(db,user['user_id'],request.task_id)
-    row=await db.get(WealthConversationORM,session_id)
-    if (not row or row.user_id!=user['user_id'] or row.data.get('closed') or
-        row.data.get('context_id')!=task.context_id or task.status in wealth_task.TERMINAL):
-        raise HTTPException(409,detail={'code':'STALE_TASK','message':'没有可续接的当前任务'})
-    if row.data.get('active_task'):raise HTTPException(409,detail={'code':'ACTIVE_TASK_SELECTION_REQUIRED'})
-    row.data={**row.data,'active_task':{'task_id':task.task_id,'version':task.version},
-        'requirements':task.data.get('requirements'),'planning_task_id':task.task_id}
-    task.session_id=session_id;row.version+=1
-    await db.commit()
-    return {'kind':'task','message':'已核对原任务进度。后续交易须重新读现金、预览及本人确认授权。',
-        'session_id':row.session_id,'version':row.version,'task':await wealth_task.view(db,task),'assets':facts,
-        'requirement_card':task.data.get('requirements')}
-
-
-class WindowPreview(StrictRequest):
-    authorization_id:str=Field(min_length=1,max_length=64)
-
-
-@router.post('/sessions/{session_id}/preview-link')
-async def link_window_preview(session_id:str,request:WindowPreview,user:dict=Depends(get_current_user),db:AsyncSession=Depends(get_db)):
-    from ..models.wealth import WealthConversationORM
-    await policy.lock_profile(db,user['user_id'])
-    row=await db.get(WealthConversationORM,session_id)
-    if not row or row.user_id!=user['user_id'] or row.data.get('closed'):raise HTTPException(409,detail={'code':'SESSION_CLOSED'})
-    auth=await policy.owned_authorization(db,user['user_id'],request.authorization_id)
-    command=InvestmentCommand.model_validate(auth.command)
-    if command.direction=='redeem' and not command.plan_id:
-        from ..services.orchestration import wealth_task
-        from ..models.wealth import WealthTaskNodeORM,WealthTaskORM
-        linked=await db.scalar(select(WealthTaskNodeORM).join(WealthTaskORM,
-            WealthTaskORM.task_id==WealthTaskNodeORM.task_id).where(
-                WealthTaskORM.user_id==user['user_id'],WealthTaskNodeORM.operation_id==command.operation_id))
-        if linked is None:
-            await wealth_task.create_command(db,user['user_id'],session_id,row.data.get('context_id','legacy-v1'),command,holding_redemption=True)
-    row.data={**row.data,'preview_ids':list(dict.fromkeys([*row.data.get('preview_ids',[]),auth.authorization_id]))}
-    await db.commit();return {'linked':True}
-
-
 def fail(error: BankApiError | policy.WealthPolicyError) -> None:
     """错误传递保留事实未知语义。"""
     code = "RESULT_UNKNOWN" if isinstance(error, BankResponseUnknown) else error.code
+    # 冲突类错误的前端提示是归类后的说明，日志里保留原始错误码，便于核对具体原因。
+    if error.status_code == 409:
+        logger.warning("Wealth request conflict: code=%s", code)
     raise HTTPException(error.status_code, detail={"code": code, "message": error.message}) from error
 
 
@@ -316,20 +246,11 @@ async def fund_detail(request: FundDetailRequest, user: dict=Depends(get_current
     except BankApiError as error: fail(error)
 
 
-
-@router.get("/verification-mode")
-async def verification_mode(user: dict = Depends(get_current_user), bank: HttpWealthBankApi = Depends(get_wealth_bank)) -> dict:
-    try:
-        return await bank.call("GET", "/verification-mode")
-    except BankApiError as error:
-        fail(error)
-
-
 @router.post("/plans/{plan_id}/preview")
 async def preview_plan(plan_id: str, request: PlanVersion, http_request: Request,user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db), bank: HttpWealthBankApi = Depends(get_wealth_bank)) -> dict:
     try:
         await require_current_portfolio(http_request,db,user['user_id'],plan_id)
-        return await wealth_plan.preview_all(db, user["user_id"], plan_id, request.version, bank)
+        return await planning.preview_all(db, user["user_id"], plan_id, request.version, bank)
     except (BankApiError, policy.WealthPolicyError) as error:
         await db.rollback()
         fail(error)
@@ -341,7 +262,7 @@ async def refresh_purchase_review(plan_id: str, request: PlanVersion, http_reque
         bank: HttpWealthBankApi = Depends(get_wealth_bank)) -> dict:
     try:
         await require_current_portfolio(http_request, db, user['user_id'], plan_id)
-        return await wealth_plan.refresh_purchase_review(db, user['user_id'], plan_id, request.version, bank)
+        return await planning.refresh_purchase_review(db, user['user_id'], plan_id, request.version, bank)
     except (BankApiError, policy.WealthPolicyError) as error:
         await db.rollback()
         fail(error)
@@ -351,7 +272,7 @@ async def refresh_purchase_review(plan_id: str, request: PlanVersion, http_reque
 async def confirm_plan(plan_id: str, request: PlanConfirmation,http_request: Request, user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db), bank: HttpWealthBankApi = Depends(get_wealth_bank)) -> dict:
     try:
         await require_current_portfolio(http_request,db,user['user_id'],plan_id)
-        return await wealth_plan.confirm_all(db, user["user_id"], plan_id, request, bank)
+        return await planning.confirm_all(db, user["user_id"], plan_id, request, bank)
     except (BankApiError, policy.WealthPolicyError) as error:
         await db.rollback()
         fail(error)
@@ -361,7 +282,7 @@ async def confirm_plan(plan_id: str, request: PlanConfirmation,http_request: Req
 async def verify_plan(plan_id: str, request: PlanVerification,http_request: Request, user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db), bank: HttpWealthBankApi = Depends(get_wealth_bank)) -> dict:
     try:
         await require_current_portfolio(http_request,db,user['user_id'],plan_id)
-        return await wealth_plan.verify_all(db, user["user_id"], plan_id, request, bank)
+        return await planning.verify_all(db, user["user_id"], plan_id, request, bank)
     except (BankApiError, policy.WealthPolicyError) as error:
         await db.rollback()
         fail(error)
@@ -451,31 +372,6 @@ async def assets(user: dict = Depends(get_current_user), bank: HttpWealthBankApi
         fail(error)
 
 
-@router.post("/previews")
-async def preview(request: InvestmentCommand, user: dict = Depends(get_current_user),
-                  db: AsyncSession = Depends(get_db), bank: HttpWealthBankApi = Depends(get_wealth_bank)) -> dict:
-    """银行预检通过后固定逐笔授权，不扣款。"""
-    try:
-        view = await bank.precheck(user["user_id"], request)
-        row = await policy.new_preview_authorization(db, user["user_id"], InvestmentCommand.model_validate(view["command"]))
-        await db.commit()
-        return {**view, "authorization_id": row.authorization_id, "authorization_status": row.status,
-                "expires_at": policy.aware(row.expires_at).isoformat()}
-    except (BankApiError, policy.WealthPolicyError) as error:
-        await db.rollback()
-        fail(error)
-
-
-@router.get("/previews")
-async def previews(user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> list[dict]:
-    """刷新找回本人未消费预览；老卡仍由服务端再次验证。"""
-    rows = (await db.scalars(select(WealthAuthorizationORM).where(
-        WealthAuthorizationORM.user_id == user["user_id"], WealthAuthorizationORM.status != "CONSUMED")
-        .order_by(WealthAuthorizationORM.created_at.desc()))).all()
-    return [{"authorization_id": row.authorization_id, "command": row.command,
-        "digest": row.param_digest, "status": row.status, "expires_at": policy.aware(row.expires_at).isoformat()} for row in rows]
-
-
 @router.post("/previews/{authorization_id}/confirm")
 async def confirm(authorization_id: str, request: PersonalConfirmation, user: dict = Depends(get_current_user),
                   db: AsyncSession = Depends(get_db), bank: HttpWealthBankApi = Depends(get_wealth_bank)) -> dict:
@@ -510,7 +406,7 @@ async def execute(authorization_id: str, user: dict = Depends(get_current_user),
                   bank: HttpWealthBankApi = Depends(get_wealth_bank)) -> dict:
     """原号查询及受理；网络失败不以成功或失败覆盖未知事实。"""
     try:
-        return await wealth_execution.execute(db, user["user_id"], authorization_id, bank)
+        return await trading.execute(db, user["user_id"], authorization_id, bank)
     except (BankApiError, policy.WealthPolicyError) as error:
         fail(error)
 
@@ -534,77 +430,12 @@ async def cancellation_eligibility(operation_id: str, user: dict = Depends(get_c
         fail(error)
 
 
-@router.get("/executions")
-async def executions(user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> list[dict]:
-    """刷新找回SUBMITTING/UNKNOWN，保留原操作号。"""
-    return await wealth_execution.observations(db, user["user_id"])
-
-
-@router.post("/orders/{operation_id}/cancel")
-async def cancel(operation_id: str, request: PersonalConfirmation, user: dict = Depends(get_current_user),
-                 bank: HttpWealthBankApi = Depends(get_wealth_bank)) -> dict:
-    """撤单也需明确确认并核对当前订单摘要。"""
-    try:
-        facts = await bank.assets(user['user_id'])
-        scoped_order = next((row for row in facts['orders'] if row['operation_id']==operation_id), None)
-        if scoped_order is None:
-            raise policy.WealthPolicyError('订单不属于当前资产范围','ACCOUNT_CONTEXT_MISMATCH',409)
-        if scoped_order.get('disclosure_version') != request.disclosure_version:
-            raise policy.WealthPolicyError('订单披露版本不一致，请重新核对','STALE_PLAN',409)
-        current = await bank.query(user["user_id"], operation_id)
-        if current["digest"] != request.digest:
-            raise policy.WealthPolicyError("订单已变化", "STALE_PLAN")
-        return await bank.call("POST", f"/orders/{operation_id}/cancel", {"subject_user_id": user["user_id"]})
-    except (BankApiError, policy.WealthPolicyError) as error:
-        fail(error)
-
-
-@router.get("/plans")
-async def plans(user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db),
-                bank: HttpWealthBankApi = Depends(get_wealth_bank)) -> list[dict]:
-    """刷新后找回原版本方案、在途和已完成效果。"""
-    from ..models.wealth import WealthPlanORM
-    rows = (await db.scalars(select(WealthPlanORM).where(WealthPlanORM.user_id == user["user_id"])
-                              .order_by(WealthPlanORM.created_at.desc()))).all()
-    try:
-        facts = await bank.assets(user['user_id'])
-    except BankApiError as error: fail(error)
-    account_ids = {account['account_id'] for account in facts['cash']}
-    return [wealth_plan.plan_view(row) for row in rows if row.data.get('request',{}).get('account_id') in account_ids]
-
-
-@router.post("/plans")
-async def create_plan(request: PlanInput, user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db),
-                      bank: HttpWealthBankApi = Depends(get_wealth_bank)) -> dict:
-    """新资金或存量诊断，确定性规则不直接交易。"""
-    try:
-        return await wealth_plan.create(db, user["user_id"], bank, request.model_dump())
-    except (BankApiError, policy.WealthPolicyError, ValueError) as error:
-        await db.rollback()
-        if isinstance(error, ValueError):
-            raise HTTPException(422, detail={"code": "INVALID_PLAN", "message": str(error)}) from error
-        fail(error)
-
-
-@router.put("/plans/{plan_id}")
-async def edit_plan(plan_id: str, request: PlanInput, user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db),
-                    bank: HttpWealthBankApi = Depends(get_wealth_bank)) -> dict:
-    """修改保留现金/期限/排除产品即新版本，旧确认失效。"""
-    try:
-        return await wealth_plan.create(db, user["user_id"], bank, request.model_dump(), plan_id)
-    except (BankApiError, policy.WealthPolicyError, ValueError) as error:
-        await db.rollback()
-        if isinstance(error, ValueError):
-            raise HTTPException(422, detail={"code": "INVALID_PLAN", "message": str(error)}) from error
-        fail(error)
-
-
 @router.get("/plans/{plan_id}/progress")
 async def plan_progress(plan_id: str, user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db),
                         bank: HttpWealthBankApi = Depends(get_wealth_bank)) -> dict:
     """继续核对在途，不假造成功或释放未知占款。"""
     try:
-        return await wealth_plan.progress(db, user["user_id"], plan_id, bank)
+        return await planning.progress(db, user["user_id"], plan_id, bank)
     except (BankApiError, policy.WealthPolicyError) as error:
         await db.rollback()
         fail(error)
@@ -616,72 +447,9 @@ async def execute_plan(plan_id: str, request: PlanVersion,http_request: Request,
     """逐笔确认和验证全部满足后执行，纯购买批次原子占款。"""
     try:
         await require_current_portfolio(http_request,db,user['user_id'],plan_id)
-        return await wealth_plan.execute(db, user["user_id"], plan_id, request.version, bank)
+        return await planning.execute(db, user["user_id"], plan_id, request.version, bank)
     except (BankApiError, policy.WealthPolicyError) as error:
         await db.rollback()
         fail(error)
 
 
-@router.post("/plans/{plan_id}/adopt")
-async def adopt_plan(plan_id: str, request: AdoptPlan, user: dict = Depends(get_current_user),
-                      db: AsyncSession = Depends(get_db)) -> dict:
-    """部分采用或降低金额，旧版本确认撤销。"""
-    try:
-        return await wealth_plan.adopt(db, user["user_id"], plan_id, request)
-    except (policy.WealthPolicyError, ValueError) as error:
-        await db.rollback()
-        if isinstance(error, ValueError):
-            raise HTTPException(422, detail={"code": "INVALID_PLAN", "message": str(error)}) from error
-        fail(error)
-
-
-@router.get('/messages/history')
-async def message_history(user:dict=Depends(get_current_user)):
-    """Deprecated: workspace never restores historical conversations."""
-    return None
-
-
-@router.get('/messages/archives')
-async def message_archives(user:dict=Depends(get_current_user)):
-    return {'items':[]}
-
-
-@router.get("/profile")
-async def profile(user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict:
-    """受控本人模拟画像与目标。"""
-    return await wealth_profile.read(db, user["user_id"])
-
-
-@router.put("/profile")
-async def update_profile(request: ProfileUpdate, user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict:
-    """财务改版重新评估，外部资产保持只读诊断。"""
-    try:
-        return await wealth_profile.update_profile(db, user["user_id"], request)
-    except policy.WealthPolicyError as error:
-        await db.rollback()
-        fail(error)
-
-
-@router.post("/goals")
-async def goal(request: GoalInput, user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db),
-               bank: HttpWealthBankApi = Depends(get_wealth_bank)) -> dict:
-    """跨目标资产标签不重叠；不会创建外部资金交易。"""
-    try:
-        return await wealth_profile.save_goal(db, user["user_id"], request, bank)
-    except (BankApiError, policy.WealthPolicyError) as error:
-        await db.rollback()
-        fail(error)
-
-
-@router.post("/messages")
-async def message(request: WealthMessage, user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db),
-                   bank: HttpWealthBankApi = Depends(get_wealth_bank)) -> dict:
-    """离线有限理解和待确认卡片，可信事实解释；不接受验证码。"""
-    from ..services.ai.wealth import message as respond
-    try:
-        return await respond(db, user["user_id"], bank, request.message, request.session_id, request.version,request.client_message_id)
-    except (BankApiError, policy.WealthPolicyError, ValueError) as error:
-        await db.rollback()
-        if isinstance(error, ValueError):
-            raise HTTPException(422, detail={"code": "CLARIFICATION_REQUIRED", "message": str(error)}) from error
-        fail(error)

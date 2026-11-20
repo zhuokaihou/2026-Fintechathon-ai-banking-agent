@@ -27,17 +27,21 @@ await page.route('**/api/**',async route=>{
  if(p.endsWith('/bank/nova/conversations'))return json(r.method()==='POST'?conversation:[]);
  if(p.endsWith('/bank/nova/conversations/isolated'))return json({...conversation,messages:[]});
  if(p.includes('/execution-queues/'))return json(null);
- if(p.includes('/task-sessions/'))return json({session_id:'isolated',session_version:1,tasks:[],collection_cards:[]});
+ if(p.includes('/task-sessions/'))return json({session_id:'isolated',session_version:1,transfer_tasks:[],collection_cards:[]});
  if(p.endsWith('/totp/status'))return json({enabled:false});
  return json(r.method()==='GET'?[]:{});
 });
 try{
- await page.goto('http://127.0.0.1:3000/');
+ await page.goto(process.env.WORKSPACE_TEST_URL || 'http://127.0.0.1:3000/');
  const input=page.getByRole('textbox',{name:'向 NOVA 提问',exact:true});await input.waitFor();
  for(const [label,text]of [
   ['账单与订阅一起看','先查看本月账单，再查看当前订阅及预计月费。'],
   ['日程与扣费一起看','查看明天的日程和即将扣款的订阅，分别列出结果。'],
  ]){
+  if(requests.length){
+   await page.getByRole('button',{name:/新建\/历史对话/}).click();
+   await page.getByRole('button',{name:'＋ 新建对话',exact:true}).click();
+  }
   const more=page.getByRole('button',{name:/更多示例/});if(await more.count())await more.click();
   const expected=requests.length+1;
   await page.getByRole('button',{name:'问：'+label,exact:true}).click();

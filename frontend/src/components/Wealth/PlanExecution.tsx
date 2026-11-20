@@ -1,4 +1,4 @@
-import AgentStepCard from './AgentStepCard';
+import AgentStepCard,{useStepReady} from './AgentStepCard';
 import CommandReview from './CommandReview';
 import { useEffect, useRef, useState } from 'react';
 import * as w from '../../services/wealth';
@@ -17,6 +17,9 @@ export default function PlanExecution({plan:initial,initialPreview=null,onActivi
  useEffect(()=>{const clear=()=>{setCode('');setConsent(false);};window.addEventListener('nova-clear-verification',clear);return()=>window.removeEventListener('nova-clear-verification',clear);},[]);
   const [busy,setBusy]=useState(false);const [notice,setNotice]=useState('');
   const [reviewFailed,setReviewFailed]=useState(false);
+  // 全部成交后“本人确认与验证”这一步才算完成；整体规划先赎回再申购时，赎回成交后仍要继续申购。
+  const sellBeforeBuy=plan.stage==='SELL'&&!!(plan as w.Plan&{portfolio_plan?:{planning?:unknown}}).portfolio_plan?.planning;
+  useStepReady('trade',plan.items.length>0&&plan.items.every(i=>i.status==='SETTLED')&&!sellBeforeBuy);
   const firstReview=useRef<Promise<w.PlanPreview>|null>(null);
   useEffect(()=>{
     if(preview||initialPreview||initial.status!=='AWAITING_CONFIRMATION'||!initial.items.length)return;

@@ -1,6 +1,5 @@
 """理财模拟接口；现金为分、份额为精确字符串。"""
 
-from datetime import date
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -95,60 +94,8 @@ class InternalInvestmentSubmission(StrictRequest):
     command: InvestmentCommand
 
 
-class ProfileUpdate(StrictRequest):
-    version: int = Field(ge=1, strict=True)
-    monthly_income_fen: int = Field(ge=0, le=2_000_000_000, strict=True)
-    monthly_expenses_fen: int = Field(ge=0, le=2_000_000_000, strict=True)
-    liabilities_fen: int = Field(ge=0, le=2_000_000_000, strict=True)
-    external_assets: list["ExternalAsset"] = Field(default_factory=list, max_length=30)
-
-
-class ExternalAsset(StrictRequest):
-    asset_id: str = Field(min_length=1, max_length=32, pattern=r"^[a-zA-Z0-9_-]+$")
-    label: str = Field(min_length=1, max_length=64)
-    category: Literal["cash", "bond", "mixed", "equity", "index", "other"]
-    amount_fen: int = Field(ge=0, le=2_000_000_000, strict=True)
-    currency: Literal["CNY"] = "CNY"
-
-
-class GoalAllocation(StrictRequest):
-    asset_ref: str = Field(min_length=1, max_length=100)
-    amount_fen: int = Field(gt=0, le=2_000_000_000, strict=True)
-
-
-class GoalInput(StrictRequest):
-    goal_id: str | None = Field(default=None, max_length=64)
-    version: int = Field(ge=1, strict=True)
-    title: str = Field(min_length=1, max_length=64)
-    amount_fen: int = Field(ge=0, le=2_000_000_000, strict=True)
-    due_date: date
-    liquidity: Literal["immediate", "flexible", "long_term"]
-    priority: int = Field(ge=1, le=5, strict=True)
-    allocations: list[GoalAllocation] = Field(default_factory=list, max_length=30)
-
-
-class PlanInput(StrictRequest):
-    kind: Literal["new_cash", "adjustment"] = "new_cash"
-    account_id: str = Field(min_length=1, max_length=32)
-    version: int = Field(default=1, ge=1, strict=True)
-    budget_fen: int = Field(ge=0, le=2_000_000_000, strict=True)
-    reserve_fen: int | None = Field(default=None, ge=0, le=2_000_000_000, strict=True)
-    horizon_days: int = Field(ge=1, le=3650, strict=True)
-    excluded_products: list[str] = Field(default_factory=list, max_length=60)
-    need: Literal['cash','balanced','growth'] | None = None
-    constraint_states: dict = Field(default_factory=dict)
-    full_investment: bool = False
-
-
 class PlanVersion(StrictRequest):
     version: int = Field(ge=1, strict=True)
-
-
-class WealthMessage(StrictRequest):
-    message: str = Field(min_length=1, max_length=500)
-    session_id: str | None = Field(default=None, max_length=64)
-    version: int | None = Field(default=None, ge=1, strict=True)
-    client_message_id: str | None = Field(default=None,min_length=8,max_length=64,pattern=r'^[A-Za-z0-9_-]+$')
 
 
 class WealthResearchQuery(StrictRequest):
@@ -166,16 +113,6 @@ class WealthResearchQuery(StrictRequest):
 class WealthContextChange(StrictRequest):
     context_id: str = Field(max_length=64)
     version: int = Field(ge=1)
-
-
-class AdoptItem(StrictRequest):
-    operation_id: str = Field(max_length=64)
-    amount_fen: int | None = Field(default=None, gt=0, le=2_000_000_000, strict=True)
-    units: str | None = None
-
-
-class AdoptPlan(PlanVersion):
-    items: list[AdoptItem] = Field(max_length=MAX_EXECUTION_ITEMS)
 
 
 class BoundConfirmation(PersonalConfirmation):

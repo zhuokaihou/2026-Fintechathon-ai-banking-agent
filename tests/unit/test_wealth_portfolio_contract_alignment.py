@@ -9,7 +9,7 @@ from tests.unit.test_wealth_portfolio_bank_facts import run_reads
 from backend.app.services.orchestration.wealth_portfolio_candidates import CandidateError
 from backend.app.schemas.wealth_portfolio_candidates import CurrentSimulationEvidence
 from backend.app.domain.wealth_portfolio_eligibility import qualify_purchase,version_context
-from backend.app.integrations.wealth_portfolio_bank_facts import BankPortfolioFacts,BankPortfolioAccess
+from backend.app.integrations.wealth_portfolio_bank_facts import BankPortfolioFacts
 
 
 def test_snapshot_node_attempts_not_authority_or_asset_versions():
@@ -62,44 +62,6 @@ async def test_null_without_trusted_switch_stays_closed():
     service,*_=lifecycle_fixture();service.access.grant['context_epoch']=None
     with pytest.raises(CandidateError) as error:await service._access('fixture-user','fixture-context',False)
     assert error.value.code=='PORTFOLIO_CONTEXT_UNPROVEN'
-
-
-@pytest.mark.asyncio
-async def test_bank_positive_epoch_is_preserved_not_replaced_by_switch_version():
-    reads=run_reads()
-    selected=next(r for r in reads.values['/api/v1/wealth/contexts']['items'] if r['context_id']=='run-a')
-    selected['context_epoch']=2
-    source=BankPortfolioFacts(reads,'data','daily')
-    assert (await source.read('test-subject'))['context_epoch']==2
-    grant=await BankPortfolioAccess(source).resolve('test-subject','run-a',write=False)
-    assert grant['context_epoch']==2 and grant['selection_version']==6
-
-
-@pytest.mark.asyncio
-async def test_bank_read_scope_no_old_task_or_edit_fields():
-    reads=run_reads()
-    reads.values['/api/v1/wealth/tasks']={'items':[{'context_id':'run-a','status':'RUNNING','control_mode':'HUMAN'}]}
-    access=BankPortfolioAccess(BankPortfolioFacts(reads,'data','daily'))
-    grant=await access.resolve('test-subject','run-a',write=False)
-    assert grant['can_read'] and 'can_edit' not in grant and 'session_ref' not in grant
-    assert grant['context_epoch'] is None and grant['selection_version']==6
-    assert '/api/v1/wealth/tasks' not in reads.calls
-    with pytest.raises(CandidateError) as error:await access.resolve('test-subject','run-a',write=True)
-    assert error.value.code=='TASK_WRITE_BLOCKED'
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('flag',['session_closed','stop_new_submissions'])
-async def test_related_original_lock_not_bypassed(flag):
-    reads=run_reads();task={'task_id':'related','plan_id':'known-plan','context_id':'run-a',
-        'status':'RUNNING','control_mode':'AGENT','version':3,'session_closed':False,'stop_new_submissions':False}
-    task[flag]=True;reads.values['/api/v1/wealth/tasks']={'items':[task]}
-    access=BankPortfolioAccess(BankPortfolioFacts(reads,'data','daily'))
-    with pytest.raises(CandidateError):await access.resolve('test-subject','run-a',write=True,portfolio_id='known-plan')
-    if flag=='session_closed':
-        with pytest.raises(CandidateError):await access.resolve('test-subject','run-a',write=False,portfolio_id='known-plan')
-    else:
-        assert (await access.resolve('test-subject','run-a',write=False,portfolio_id='known-plan'))['can_read']
 
 
 def current_simulation():

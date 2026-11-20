@@ -26,22 +26,19 @@ class ToolContext:
     request_id: str | None = None
     session_id: str | None = None
     session_version: int = 0
-    focus_task_id: str | None = None
-    candidate_id: str | None = None
     bank_api: Any | None = None
     conversation_history: list[dict[str, str]] | None = None
     current_tool_results: list[dict[str, Any]] | None = None
     goal_plan: dict[str, Any] | None = None
-    wealth_task_id: str | None = None
-    wealth_stage: str | None = None
     reference_results: list[dict[str, Any]] | None = None
     execution_step: bool = False
     serial_focus_only: bool = False
-    task_switch_token: str | None = None
-    accept_task_switch: bool | None = None
-    task_switch_approved: bool = False
     active_entry_type: str | None = None
     active_entry_id: str | None = None
+    # 已结束任务图的一行索引；完整内容默认不进上下文，模型用 read_task_history 按需读取。
+    history_index: list[dict[str, Any]] | None = None
+    # 本轮开始时读取的任务卡实时状态，供同一轮的任务空间复用，避免重复读取。
+    card_states_cache: dict[str, dict] | None = None
 
 
 class OverviewArguments(StrictModel):

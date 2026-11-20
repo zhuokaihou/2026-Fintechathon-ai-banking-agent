@@ -12,8 +12,10 @@ from ..domain.time import as_utc
 CardAction = Literal[
     "card_apply_virtual", "card_set_transaction_limits", "card_adjust_credit_limit",
     "card_unlock", "card_report_lost", "card_lock", "card_cancel_virtual", "card_reissue",
-    "card_set_channels",
+    "card_set_channels", "card_batch_update",
 ]
+# 可以合并进一张批量授权单的项目，按此顺序办理：先解锁，再改设置，最后锁卡。
+BATCH_ITEM_ACTIONS = ("card_unlock", "card_set_transaction_limits", "card_adjust_credit_limit", "card_set_channels", "card_lock")
 CardStatus = Literal["ACTIVE", "LOCKED", "LOST", "CANCELLED"]
 CardChannel = Literal["online", "pos", "contactless", "atm", "overseas"]
 CHANNEL_FIELDS = ("online_enabled", "atm_enabled", "overseas_enabled", "contactless_enabled")
@@ -30,8 +32,48 @@ ACTION_FIELDS: dict[str, set[str]] = {
     "card_cancel_virtual": {"card_id"},
     "card_reissue": {"card_id"},
     "card_set_channels": {"card_id", *CHANNEL_FIELDS},
+    "card_batch_update": {"card_id"},
 }
 OPTIONAL_FIELDS = {"card_id", "account_id", *AMOUNT_FIELDS, *CHANNEL_FIELDS}
+
+
+def _fen_params(values) -> dict:
+    """规范化为银行参数（分）。"""
+    params: dict = {}
+    if getattr(values, "account_id", None) is not None:
+        params["account_id"] = values.account_id
+    for name in AMOUNT_FIELDS:
+        if getattr(values, name) is not None:
+            params[f"{name}_fen"] = yuan_to_fen(getattr(values, name))
+    for name in CHANNEL_FIELDS:
+        if getattr(values, name) is not None:
+            params[name] = getattr(values, name)
+    return params
+
+
+class CardBatchItem(BaseModel):
+    """批量修改中的一项：动作及其必需字段（目标卡片由外层统一指定）。"""
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["card_unlock", "card_set_transaction_limits", "card_adjust_credit_limit", "card_set_channels", "card_lock"]
+    credit_limit: Decimal | None = None
+    single_txn_limit: Decimal | None = None
+    daily_txn_limit: Decimal | None = None
+    online_enabled: bool | None = None
+    atm_enabled: bool | None = None
+    overseas_enabled: bool | None = None
+    contactless_enabled: bool | None = None
+
+    @model_validator(mode="after")
+    def fields_match_action(self) -> "CardBatchItem":
+        required = ACTION_FIELDS[self.action] - {"card_id"}
+        provided = {name for name in (*AMOUNT_FIELDS, *CHANNEL_FIELDS) if getattr(self, name) is not None}
+        if provided != required:
+            raise ValueError(f"{self.action} 需要且只接受字段：{', '.join(sorted(required)) or '无'}")
+        for name in AMOUNT_FIELDS:
+            if getattr(self, name) is not None:
+                yuan_to_fen(getattr(self, name))
+        return self
 
 
 class CardOperationCreate(BaseModel):
@@ -48,6 +90,8 @@ class CardOperationCreate(BaseModel):
     atm_enabled: bool | None = None
     overseas_enabled: bool | None = None
     contactless_enabled: bool | None = None
+    items: list[CardBatchItem] | None = Field(default=None, max_length=len(BATCH_ITEM_ACTIONS), description=(
+        "仅 card_batch_update：同一张卡一次办理的多项修改，至少两项、动作不重复，锁卡与解锁不能同时办理"))
 
     @model_validator(mode="after")
     def fields_match_action(self) -> "CardOperationCreate":
@@ -55,23 +99,25 @@ class CardOperationCreate(BaseModel):
         provided = {name for name in OPTIONAL_FIELDS if getattr(self, name) is not None}
         if provided != required:
             raise ValueError(f"{self.action} 需要且只接受字段：{', '.join(sorted(required))}")
+        if (self.action == "card_batch_update") != (self.items is not None):
+            raise ValueError("只有 card_batch_update 携带 items")
+        if self.items is not None:
+            actions = [item.action for item in self.items]
+            if len(actions) < 2 or len(set(actions)) != len(actions):
+                raise ValueError("批量修改至少两项，且每种动作只能出现一次")
+            if {"card_lock", "card_unlock"} <= set(actions):
+                raise ValueError("锁卡与解锁不能同时办理")
         for name in AMOUNT_FIELDS:
             if getattr(self, name) is not None:
                 yuan_to_fen(getattr(self, name))
         return self
 
     def bank_params(self) -> dict:
-        """规范化为银行参数（分），供预览、摘要和受理共用。"""
-        params: dict = {}
-        if self.account_id is not None:
-            params["account_id"] = self.account_id
-        for name in AMOUNT_FIELDS:
-            if getattr(self, name) is not None:
-                params[f"{name}_fen"] = yuan_to_fen(getattr(self, name))
-        for name in CHANNEL_FIELDS:
-            if getattr(self, name) is not None:
-                params[name] = getattr(self, name)
-        return params
+        """规范化为银行参数（分），供预览、摘要和受理共用；批量项目按固定顺序排列。"""
+        if self.items is not None:
+            items = sorted(self.items, key=lambda item: BATCH_ITEM_ACTIONS.index(item.action))
+            return {"items": [{"action": item.action, **_fen_params(item)} for item in items]}
+        return _fen_params(self)
 
 
 class CardConfirmRequest(BaseModel):
@@ -145,6 +191,8 @@ class CardOperationView(BaseModel):
     expires_at: datetime
     allowed_actions: list[str]
     message: str
+    # 批量修改包含的动作（已按办理顺序）；单项操作为空。
+    batch_actions: list[str] = Field(default_factory=list)
 
     @field_validator('expires_at')
     @classmethod

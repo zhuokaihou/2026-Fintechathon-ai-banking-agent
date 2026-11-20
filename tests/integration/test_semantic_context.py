@@ -5,6 +5,7 @@ import pytest
 from backend.app.models.wealth import WealthConversationORM
 from backend.app.models.nova_reference_context import NovaReferenceContextORM
 from backend.app.services.ai import wealth_agent as agent
+from backend.app.schemas import wealth_agent as wealth_schemas
 from backend.app.services.ai import nova
 from backend.app.services.ai.nova_tools import ToolContext
 from backend.app.services.ai.card_subscription_tools import CardArguments
@@ -15,6 +16,7 @@ from tests.integration.test_nova_wealth import conversation,context
 from tests.integration.test_nova_wealth_cards import fake_model
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from tests.support.wealth_bank import patch_wealth_bank
 
 
 @pytest.mark.asyncio
@@ -39,14 +41,17 @@ async def test_owner_scoped_reference_context_retains_no_money_and_expires(store
 @pytest.mark.asyncio
 @pytest.mark.parametrize('field',['reserve','investment','total'])
 async def test_manual_budget_then_omitted_natural_correction_uses_view_and_updates_it(store,monkeypatch,field):
-    fake_model(monkeypatch,agent.WealthIntent(kind='planning',cash_yuan='20000',cash_quote='改成20000'))
+    role={'reserve':'reserve','investment':'invest','total':'total'}[field]
+    message={'reserve':'保留现金改成20000元','investment':'本次投资改成20000元','total':'总投资改成20000元'}[field]
+    fake_model(monkeypatch,wealth_schemas.WealthIntent(kind='planning',task_id='NW-budget',cash_field=role,
+                                             cash_yuan='20000'))
     async with store() as db:
         await conversation(db)
         db.add(WealthConversationORM(session_id='NW-budget',user_id='U1',version=1,data={
             'nova_session_id':'NOVA-test-session','context_id':'test','closed':False,
             'command':{'kind':'planning','products':[],'amounts_yuan':[],'cash_field':None,'cash_yuan':None},
             'view_context':{'cash_field':field,'cash_yuan':'30000','selected_products':[],'completed_stages':[]}}));await db.commit()
-        result=await agent.manage(agent.EmptyArguments(),replace(context(db),original_message='改成20000',wealth_task_id='NW-budget',wealth_stage='budget'))
+        result=await agent.manage(wealth_schemas.EmptyArguments(),replace(context(db),original_message=message))
         assert not result.get('error'),result
         card=result['wealth_cards'][0]
         assert card['command']['cash_field']==('invest' if field=='investment' else field)
@@ -56,12 +61,12 @@ async def test_manual_budget_then_omitted_natural_correction_uses_view_and_updat
 
 @pytest.mark.asyncio
 async def test_two_chinese_ordinal_amounts_bind_to_visible_products(store,monkeypatch):
-    intent=agent.WealthIntent(kind='recommend',task_id='NW-amounts',candidate_indices=[1,2],
-        amounts_yuan=['100','200'],amount_quotes=['第一只100元','第二支200元'])
+    intent=wealth_schemas.WealthIntent(kind='recommend',task_id='NW-amounts',candidate_indices=[1,2],
+        amounts_yuan=['100','200'])
     fake_model(monkeypatch,intent)
     products=[{'product_id':'B1','product_version':1,'name':'甲债券A'},
               {'product_id':'B2','product_version':1,'name':'乙债券C'}]
-    monkeypatch.setattr(agent,'HttpWealthBankApi',lambda:SimpleNamespace(
+    patch_wealth_bank(monkeypatch, lambda:SimpleNamespace(
         assets=AsyncMock(return_value={'context_id':'test'}),
         call=AsyncMock(return_value=[{'product_id':p['product_id'],'version':1,'name':p['name']} for p in products])))
     async with store() as db:
@@ -70,7 +75,7 @@ async def test_two_chinese_ordinal_amounts_bind_to_visible_products(store,monkey
             'nova_session_id':'NOVA-test-session','context_id':'test','closed':False,
             'command':{'kind':'recommend','category':'bond_fund','products':[],'amounts_yuan':[]},
             'view_context':{'visible_products':products,'selected_products':[],'completed_stages':[]}}));await db.commit()
-        result=await agent.manage(agent.EmptyArguments(),replace(context(db),original_message='第一只100元，第二支200元',wealth_task_id='NW-amounts',wealth_stage='candidates'))
+        result=await agent.manage(wealth_schemas.EmptyArguments(),replace(context(db),original_message='第一只100元，第二支200元'))
         assert not result.get('error'),result
         command=result['wealth_cards'][0]['command']
         assert command['amounts_yuan']==['100','200']

@@ -172,18 +172,3 @@ async def test_bank_public_higher_rating_or_class_conflict_not_downgraded(store,
             await bank.precheck(db,'U1',cmd('000015',ctx['account_id'],'higher-risk'))
         assert await db.scalar(select(func.count()).select_from(WealthOrderORM))==0
 
-@pytest.mark.asyncio
-async def test_saved_real_paper_cancel_releases_hold_without_refund(store,monkeypatch):
-    async def clock(db,account_id=None):return BASE
-    monkeypatch.setattr(bank,'business_now',clock)
-    async with store() as db:
-        _,ctx=await initialized(db);await assess(db)
-        command=cmd('000015',ctx['account_id'],'paper-cancel-exact')
-        auth=await authorize(db,command)
-        await bank.accept_many(db,'U1',[(command,auth)])
-        assert (await bank.cancellation_eligibility(db,'U1',command.operation_id))['eligibility']=='ALLOWED'
-        assert (await bank.cancel(db,'U1',command.operation_id))['status']=='CANCELLED'
-        assert (await bank.cancel(db,'U1',command.operation_id))['status']=='CANCELLED'
-        assert (await db.get(AccountORM,ctx['account_id'])).balance_fen==2000000
-        assert await db.scalar(select(func.count()).select_from(WealthCashHoldORM).where(WealthCashHoldORM.status=='HELD'))==0
-        assert await db.scalar(select(func.count()).select_from(TransactionORM).where(TransactionORM.type.like('investment%')))==0

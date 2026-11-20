@@ -149,7 +149,3 @@ async def retrieve(db,query: str,dataset_key: str|None=None,limit: int=4,as_of: 
     return [r[2] for r in sorted(ranked,key=lambda r:(-r[0],r[1]))[:min(max(limit,1),6)]]
 
 
-def optional_nodes(rows):
-    """Explicit optional LlamaIndex core integration; lexical retrieval remains default."""
-    from llama_index.core.schema import TextNode
-    return [TextNode(id_=r['document_id'],text=r['excerpt'],metadata={'source_url':r.get('source_url'),'content_hash':r['content_hash']}) for r in rows]

@@ -2,7 +2,7 @@
 import pytest
 from sqlalchemy import select,func
 from tests.integration.test_wealth_bank import store,http_store,command,assess,authorize
-from backend.app.services.orchestration import wealth_task as tasks
+from backend.app.services.orchestration.wealth import tasks
 from backend.app.services.bank import wealth_service as bank
 from backend.app.models.wealth import WealthAuthorizationORM,WealthOrderORM,WealthCashHoldORM,WealthPlanORM
 from backend.app.integrations.wealth_authorization import WealthPolicyError
@@ -111,38 +111,6 @@ async def test_handoff_preserves_accepted_original_order_and_hold(store,monkeypa
         assert (await db.get(WealthAuthorizationORM,aid)).status=='CONSUMED'
         assert (await bank.owned_order(db,'U1',cmd.operation_id)).status=='ACCEPTED'
         assert await db.scalar(select(func.count()).select_from(WealthCashHoldORM).where(WealthCashHoldORM.status=='HELD'))==1
-
-@pytest.mark.asyncio
-async def test_operator_context_is_bound_sanitized_and_other_owner_cannot_read(store,http_store,monkeypatch):
-    client,local,app=http_store
-    from backend.app.middleware.auth import get_current_user
-    async with store() as db:
-        cmd=command('review-bound-original')
-        task=await tasks.create_command(db,'U1','review-bound-session','legacy-v1',cmd)
-        row=await tasks.owned(db,'U1',task['task_id']);row.data={**row.data,'plan_id':'review-plan','plan_version':1}
-        db.add(WealthPlanORM(plan_id='review-plan',user_id='U1',version=1,status='AWAITING_CONFIRMATION',data={'context_id':'legacy-v1','request':{'account_id':'A1'},'items':[{'command':cmd.model_dump(),'status':'AWAITING_CONFIRMATION','authorization_id':'must-not-share'}],'verification_reference_id':'must-not-share'}));await db.commit()
-    root=f"/api/v1/wealth/operator/tasks/{task['task_id']}"
-    await client.post(f"/api/v1/wealth/tasks/{task['task_id']}/handoff",json={'request_id':'review-http-handoff','expected_version':1})
-    monkeypatch.setenv('WEALTH_OPERATOR_USER_IDS','U1,U2')
-    app.dependency_overrides[get_current_user]=lambda:{'user_id':'U2'}
-    assert (await client.post(root+'/claim',json={'request_id':'review-http-claim','expected_version':2})).status_code==200
-    context=(await client.get(root+'/context')).json();assert context['plan']['data']['items'][0]['command']['operation_id']==cmd.operation_id
-    assert 'must-not-share' not in str(context)
-    app.dependency_overrides[get_current_user]=lambda:{'user_id':'U1'}
-    assert (await client.get(root+'/context')).status_code==403
-    assert (await client.get(root+'/facts')).status_code==403
-    assert (await client.get('/api/v1/wealth/operator/tasks')).json()['items']==[]
-    app.dependency_overrides[get_current_user]=lambda:{'user_id':'U2'}
-    original_call=local.call
-    async def changed_scope(method,path,payload):
-        result=await original_call(method,path,payload)
-        return {**result,'context_id':'different-context'} if path=='/assets' else result
-    monkeypatch.setattr(local,'call',changed_scope)
-    assert (await client.get(root+'/facts')).status_code==409
-    async with store() as db:
-        plan=await db.get(WealthPlanORM,'review-plan');plan.version=2;await db.commit()
-    assert (await client.get(root+'/context')).status_code==409
-
 
 @pytest.mark.asyncio
 async def test_manual_http_repreview_after_handoff_needs_fresh_personal_authority(store,http_store,monkeypatch):

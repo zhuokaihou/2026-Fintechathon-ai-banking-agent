@@ -4,9 +4,9 @@ from tests.fixtures.wealth_portfolio_candidates_v1 import fixture_pool,field,NOW
 from backend.app.domain.wealth_portfolio_candidates import ProductIndex
 from backend.app.domain.wealth_portfolio_order import CodeCategorySelector
 from backend.app.services.orchestration.wealth_portfolio_candidates import CandidateService,SnapshotIndexCache
-from backend.app.services.orchestration.wealth_portfolio import FixtureSnapshotSource
+from tests.support.wealth_portfolio import FixtureSnapshotSource
 from backend.app.services.orchestration.wealth_portfolio_model import PortfolioModelProvider
-from scripts.generate_wealth_portfolio_fixtures import bundle
+from tests.support.wealth_portfolio_fixtures import bundle
 from backend.app.schemas.wealth_portfolio import Fees
 
 

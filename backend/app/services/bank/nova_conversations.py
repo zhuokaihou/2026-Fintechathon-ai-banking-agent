@@ -112,6 +112,26 @@ async def append_turn(db: AsyncSession, user_id: str, session_id: str,
     return _summary(row)
 
 
+async def append_reply(db: AsyncSession, user_id: str, session_id: str, request_id: str, reply: str) -> dict:
+    """Record a NOVA reply that no user message started, such as continuing a task graph."""
+    row = await db.get(NovaConversationORM, session_id)
+    if row is None or row.user_id != user_id:
+        raise ConversationError()
+    existing = await db.scalar(select(NovaConversationMessageORM.message_id).where(
+        NovaConversationMessageORM.conversation_id == session_id,
+        NovaConversationMessageORM.request_id == request_id))
+    if existing:
+        return _summary(row)
+    sequence = (await db.scalar(select(func.coalesce(func.max(NovaConversationMessageORM.sequence), -1)).where(
+        NovaConversationMessageORM.conversation_id == session_id))) + 1
+    db.add(NovaConversationMessageORM(message_id=uuid4().hex, conversation_id=session_id, request_id=request_id,
+                                      role="assistant", sequence=sequence, position=0,
+                                      content_ciphertext=_encrypt(reply)))
+    row.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    return _summary(row)
+
+
 @audited("assistant")
 async def remove(db: AsyncSession,user_id: str,session_id: str):
     """Purge conversation/cache only. Bank transactions and audit remain owned facts."""

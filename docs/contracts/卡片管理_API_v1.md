@@ -4,7 +4,7 @@
 
 ## 权限分级
 
-级别由服务端 `card_authorization.permission_level` 判定，客户端不能指定；`CARD_PERMISSION_LEVELS` 记录每个动作的最高级别，测试保证其与共享权限表 `security/common.py` 的 `PERMISSION_MAP` 一致（后端镜像只打包 `backend/`，运行时不能导入根目录 `security` 包）。
+级别由服务端 `card_authorization.permission_level` 判定，客户端不能指定；`CARD_PERMISSION_LEVELS` 记录每个动作的最高级别。
 
 方向型动作（交易限额、信用额度、渠道开关）按银行预检的 `raises_risk` 定级：只降低风险敞口（调低额度/限额、关闭渠道）为黄色，任何一项调高或打开即为红色。
 
@@ -20,6 +20,7 @@
 | `card_set_channels` | 线上/ATM/境外/免密渠道开关 | 只关闭黄 / 打开红 | 红色另需二次验证 |
 | `card_unlock` | 解锁卡片 | 红 | 本人确认 + TOTP/短信 |
 | `card_report_lost` | 挂失（终态） | 红 | 本人确认 + TOTP/短信 |
+| `card_batch_update` | 同一张卡一次办理多项修改 | 取各项中最高的级别 | 任一项为红色即需二次验证 |
 
 红色复用转账同一套二次验证（`verify_second_factor`，TOTP 含防重放，或 `method="sms"` 加 `challenge_id`），不是理财的点击模拟授权。
 
@@ -41,6 +42,15 @@
 `CardOperationView` 关键字段：`permission_level`、`requires_confirmation`、`requires_mfa`、`digest`、`changes[]`（`{field,label,before,after,unit}`，`unit="fen"` 表示金额分，渠道开关为布尔值）、`result`（受理后的卡片；补卡、申请虚拟卡为新卡）、`allowed_actions`、`expires_at`、`message`。
 
 状态：`AWAITING_CONFIRMATION → (黄) COMPLETED | (红) AWAITING_MFA → COMPLETED`；另有 `CANCELLED`、`EXPIRED`（10分钟）、`FAILED`（银行受理拒绝或验证失败5次）。
+
+### 批量修改 `card_batch_update`
+
+一张授权单内对同一张卡办理多项修改：请求 `{operation_id, action: "card_batch_update", card_id, items: [...]}`，`items` 每项为 `{action, 该动作的字段}`，可选动作为 `card_unlock`、`card_set_transaction_limits`、`card_adjust_credit_limit`、`card_set_channels`、`card_lock`；至少两项、动作不重复、锁卡与解锁不能同时办理。挂失、注销虚拟卡、补卡办理后卡片不能再改设置，只能单独办理。
+
+- 银行按固定顺序“解锁 → 交易限额 → 信用额度 → 渠道 → 锁卡”逐项核对，后一项按前一项办理后的状态核对（如先解锁再提额）；预览在卡片副本上推演，不改动银行数据。
+- 级别取各项中最高的一项：任一项需要二次验证，整份都需要；全部只降低风险时只需本人确认。
+- 摘要绑定全部项目和卡片版本；受理时在行锁下重新逐项核对，任一项被拒绝则整批不生效，卡片版本只前进一次。
+- 视图的 `batch_actions` 按办理顺序列出包含的动作，`changes` 为全部项目的变更前后值。
 
 ## 绑定、幂等与版本
 
@@ -84,7 +94,7 @@
 ## Agent 与 NOVA
 
 - `agent/tools/card_tool.py` 只提供 `query_cards` 和 `preview_card_operation`。
-- NOVA 注册 `preview_card_operation`（见 [NOVA 卡片与订阅](NOVA卡片与订阅查询_API_v0.1.md)），与卡片页共用 `open_preview`，操作号前缀 `NOVA-`。
+- NOVA 通过统一任务卡工具 `manage_task_card` 在聊天中办理银行卡操作，三种卡：`card_virtual`（申请虚拟卡）、`card_select`（没说清是哪张卡时由本人选卡，选定后转入综合卡）、`card_operation`（绑定一张卡的综合卡，多项修改合并为一张 `card_batch_update` 确认单）。与卡片页共用 `open_preview`，操作号前缀 `NOVA-`。
 - 模型不能确认、验证或签发授权，也不能发起模拟用卡交易；确认卡片在可信页面渲染。
 
 ## 演示种子与已知限制

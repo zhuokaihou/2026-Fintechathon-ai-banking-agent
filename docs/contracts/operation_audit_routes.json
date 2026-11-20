@@ -703,6 +703,18 @@
   },
   {
     "method": "GET",
+    "path": "/api/v1/nova/conversations/{session_id}/task-space",
+    "domain": "assistant",
+    "action": "task_space"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/nova/conversations/{session_id}/task-space/continue",
+    "domain": "assistant",
+    "action": "continue_task_space"
+  },
+  {
+    "method": "GET",
     "path": "/api/v1/nova/debug/conversations/{session_id}",
     "domain": "assistant",
     "action": "list_debug_for_conversation"
@@ -769,12 +781,6 @@
   },
   {
     "method": "GET",
-    "path": "/api/v1/nova/task-flow/{session_id}",
-    "domain": "assistant",
-    "action": "task_flow_state"
-  },
-  {
-    "method": "GET",
     "path": "/api/v1/nova/task-sessions/{session_id}",
     "domain": "assistant",
     "action": "task_session"
@@ -787,27 +793,27 @@
   },
   {
     "method": "POST",
-    "path": "/api/v1/nova/task-sessions/{session_id}/calendar-tasks/{entry_id}/dismiss",
-    "domain": "assistant",
-    "action": "dismiss_calendar_task"
-  },
-  {
-    "method": "POST",
     "path": "/api/v1/nova/task-sessions/{session_id}/calendar-tasks/{entry_id}/event",
     "domain": "assistant",
     "action": "link_calendar_task"
   },
   {
-    "method": "POST",
-    "path": "/api/v1/nova/task-sessions/{session_id}/card-tasks/{entry_id}/dismiss",
+    "method": "GET",
+    "path": "/api/v1/nova/task-sessions/{session_id}/cards/{card_type}/{card_id}",
     "domain": "assistant",
-    "action": "dismiss_card_task"
+    "action": "read_task_card"
   },
   {
     "method": "POST",
-    "path": "/api/v1/nova/task-sessions/{session_id}/card-tasks/{entry_id}/operation",
+    "path": "/api/v1/nova/task-sessions/{session_id}/cards/{card_type}/{card_id}/cancel",
     "domain": "assistant",
-    "action": "link_card_task"
+    "action": "cancel_task_card"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/nova/task-sessions/{session_id}/cards/{card_type}/{card_id}/changes",
+    "domain": "assistant",
+    "action": "change_task_card"
   },
   {
     "method": "POST",
@@ -820,54 +826,6 @@
     "path": "/api/v1/nova/task-sessions/{session_id}/collections/{collection_id}/send",
     "domain": "assistant",
     "action": "send_collection_card"
-  },
-  {
-    "method": "POST",
-    "path": "/api/v1/nova/task-sessions/{session_id}/scheduled-tasks/{entry_id}/dismiss",
-    "domain": "assistant",
-    "action": "dismiss_scheduled_card"
-  },
-  {
-    "method": "POST",
-    "path": "/api/v1/nova/task-sessions/{session_id}/scheduled-tasks/{entry_id}/task",
-    "domain": "assistant",
-    "action": "link_scheduled_card"
-  },
-  {
-    "method": "POST",
-    "path": "/api/v1/nova/task-sessions/{session_id}/shop-tasks/{entry_id}/dismiss",
-    "domain": "assistant",
-    "action": "dismiss_shop_task"
-  },
-  {
-    "method": "POST",
-    "path": "/api/v1/nova/task-sessions/{session_id}/shop-tasks/{entry_id}/order",
-    "domain": "assistant",
-    "action": "link_shop_task"
-  },
-  {
-    "method": "POST",
-    "path": "/api/v1/nova/task-sessions/{session_id}/subscription-tasks/{entry_id}/dismiss",
-    "domain": "assistant",
-    "action": "dismiss_subscription_task"
-  },
-  {
-    "method": "POST",
-    "path": "/api/v1/nova/task-sessions/{session_id}/subscription-tasks/{entry_id}/select",
-    "domain": "assistant",
-    "action": "select_subscription_task"
-  },
-  {
-    "method": "POST",
-    "path": "/api/v1/nova/task-sessions/{session_id}/tasks/{task_id}/cancel",
-    "domain": "assistant",
-    "action": "cancel_task_card"
-  },
-  {
-    "method": "POST",
-    "path": "/api/v1/nova/task-sessions/{session_id}/tasks/{task_id}/form",
-    "domain": "assistant",
-    "action": "save_task_form"
   },
   {
     "method": "GET",

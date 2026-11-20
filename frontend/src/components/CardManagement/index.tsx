@@ -7,6 +7,8 @@ import { formatFen } from '../../utils/money';
 import { ACTION_HINTS, ACTION_LABELS, CARD_ACTION_OPTIONS, CHANNELS, STATUS_LABELS,
   availableCardActions, initialCardAction } from './cardActions';
 import { useManualPrefill } from '../../services/manualPrefill';
+import type { NovaChatCardTask } from '../../services/nova';
+import NovaCardOperationCard from '../NovaCardOperationCard';
 
 const newId = () => crypto.randomUUID?.() ?? `id-${Date.now()}-${Math.random()}`;
 const yuan = (fen?: number | null) => fen == null ? '-' : formatFen(fen);
@@ -33,6 +35,7 @@ export default function CardManagement({ accounts, revision, onActivity, selecte
   const [cards, setCards] = useState<bank.BankCard[]>([]);
   const [cardsReady, setCardsReady] = useState(false);
   const [handoffTarget, setHandoffTarget] = useState(0);
+  const [novaHandoff, setNovaHandoff] = useState<{ sessionId: string; task: NovaChatCardTask } | null>(null);
   const [showClosed, setShowClosed] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [accountId, setAccountId] = useState('');
@@ -99,6 +102,7 @@ export default function CardManagement({ accounts, revision, onActivity, selecte
   }, [pendingOperationId]);
 
   const open = (action: bank.CardAction, card?: bank.BankCard) => {
+    setNovaHandoff(null);
     setDraft({ action, card }); setOperation(null); setPurchaseCard(null); setCode(''); setFactor({ method: 'totp' }); setStatus(''); setError('');
     setAccountId(eligibleAccounts[0]?.account_id ?? '');
     setSingleLimit(card ? (card.single_txn_limit_fen / 100).toFixed(2) : '');
@@ -107,9 +111,9 @@ export default function CardManagement({ accounts, revision, onActivity, selecte
     setHandoffTarget(target=>target+1);
     if (card) setChannels({ online_enabled: card.online_enabled, atm_enabled: card.atm_enabled, overseas_enabled: card.overseas_enabled, contactless_enabled: card.contactless_enabled });
   };
-  const close = () => { setDraft(null); setOperation(null); setCode(''); };
+  const close = () => { setNovaHandoff(null); setDraft(null); setOperation(null); setCode(''); };
   // 人工接管：沿用聊天卡片已填写的内容打开本页原表单；已生成的预览直接在此确认。
-  useManualPrefill(['card'], ({ draft: values, task }) => {
+  useManualPrefill(['card'], ({ draft: values, task, sessionId }) => {
     const text = (value: unknown) => typeof value === 'string' ? value : '';
     const pendingOperation = task.operation as bank.CardOperation | null | undefined;
     const card = cards.find(item => item.card_id === (pendingOperation?.card_id || text(values.cardId) || task.card_id));
@@ -123,7 +127,10 @@ export default function CardManagement({ accounts, revision, onActivity, selecte
       if (closed(card)) setShowClosed(true);
       onSelectCard(card.card_id);
     }
-    if (pendingOperation?.allowed_actions.length) {
+    if (sessionId && task.card && typeof task.entry_id === 'string') {
+      close(); setPurchaseCard(null); setError(''); setStatus('');
+      setNovaHandoff({ sessionId, task: task as NovaChatCardTask });
+    } else if (pendingOperation?.allowed_actions.length) {
       setDraft({ action: pendingOperation.action, card }); setOperation(pendingOperation); setPurchaseCard(null);
       setCode(''); setFactor({ method: 'totp' }); setError(''); setStatus('');
     } else {
@@ -192,10 +199,20 @@ export default function CardManagement({ accounts, revision, onActivity, selecte
     finally { setBusy(false); }
   };
 
-  const actionCardId = draft?.card?.card_id ?? purchaseCard?.card_id;
+  const actionCardId = novaHandoff?.task.card_id ?? draft?.card?.card_id ?? purchaseCard?.card_id;
   const inlineActionCardId = visibleCards.some(card => card.card_id === actionCardId) ? actionCardId : undefined;
   const inlineHistoryCardId = visibleCards.some(card => card.card_id === historyCard?.card_id) ? historyCard?.card_id : undefined;
   const actionPanel = (<div ref={panel} tabIndex={-1} className="workbench-inline-panel">
+    {novaHandoff && <NovaCardOperationCard key={novaHandoff.task.entry_id} task={novaHandoff.task}
+      sessionId={novaHandoff.sessionId} disabled={busy} onActivity={() => { void reload(); onActivity(); }}
+      onUpdated={(tasks, nextCardId) => {
+        const next = tasks.find(task => task.entry_id === (nextCardId ?? novaHandoff.task.entry_id));
+        if (!next || next.card.status === 'CANCELLED') { setNovaHandoff(null); return; }
+        if (next.card_id && next.card_id !== novaHandoff.task.card_id) {
+          onSelectCard(next.card_id); setHandoffTarget(target => target + 1);
+        }
+        setNovaHandoff({ ...novaHandoff, task: next });
+      }} />}
     {draft && !operation && <div className="subscription-confirm">
       <p><strong>{ACTION_LABELS[draft.action]}{draft.card && ` · ${draft.card.card_number}`}</strong></p>
       {draft.action === 'card_apply_virtual' && <label>关联借记账户<select value={accountId} onChange={e => setAccountId(e.target.value)}>{eligibleAccounts.map(a => <option key={a.account_id} value={a.account_id}>{a.card_number}</option>)}</select></label>}

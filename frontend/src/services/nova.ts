@@ -48,6 +48,8 @@ export type NovaBillResult = {
 export type NovaTaskGraphNode = {
   id: string; goal: string; kind: 'query' | 'prepare' | 'await_user' | 'answer' | 'clarify';
   domains: string[]; domain_names: string[]; depends_on: string[]; done_when: string; level: number; task_ids?: string[];
+  /** 该节点在这一轮被新增、修改或状态有变化 */
+  changed?: boolean;
   status: 'planned' | 'done' | 'waiting_user' | 'cancelled' | 'failed' | 'skipped' | 'blocked' | 'not_started';
 };
 export type NovaTaskGraph = {
@@ -64,25 +66,48 @@ export type NovaBillAction = {
   title: string; lines: string[]; expires_at: string; notice: string;
   fields?: {label:string;value?:string;before?:string;after?:string}[];
   target?: BillResultTarget;
+  card?: { card_id: string; card_type: 'bill'; version: number; status: string };
 };
 export const getNovaBillActions = (sessionId: string) =>
   apiClient.get<NovaBillAction[]>(`/nova/conversations/${sessionId}/bill-actions`).then(r => r.data);
+/** 本人确认或取消账单确认卡；带上核对时的卡片版本，卡片已被 NOVA 替换内容时服务端拒绝。 */
 export const decideNovaBillAction = (card: NovaBillAction, decision: 'confirm' | 'cancel') =>
-  apiClient.post<NovaBillAction>(`/nova/conversations/${card.session_id}/bill-actions/${card.action_id}/decision`, { decision }).then(r => r.data);
+  apiClient.post<NovaBillAction>(`/nova/conversations/${card.session_id}/bill-actions/${card.action_id}/decision`,
+    { decision, card_version: card.card?.version }).then(r => r.data);
 export type NovaConversation = { session_id: string; title: string; created_at: string; updated_at: string };
 export type NovaConversationDetail = NovaConversation & { messages: NovaMessage[] };
 /** 聊天中的店铺订单：已下单时含订单（付款由本人在卡片中确认），否则为预填表单。 */
 /** 聊天中的自定义定时任务：已创建时含任务视图，否则为预填表单。 */
 export type NovaChatScheduledTask = {
   entry_id: string; origin_request_id: string; notice?: string | null; task?: ScheduledTask | null;
-  prefill: { description?: string; run_date?: string; run_time?: string; lock_amount?: string; lock_account_id?: string };
+  prefill: { description?: string; run_date?: string; run_time?: string; lock_amount_fen?: number; lock_account_id?: string };
+  /** 统一任务卡视图：卡片只按它渲染，本人与 NOVA 的修改写入同一份数据。 */
+  card?: NovaScheduledCardView;
 };
+export type NovaScheduledCardView = NovaTaskCard<{
+  description: string | null; run_date: string | null; run_time: string | null; timezone: string;
+  lock_amount_fen: number | null; lock_account_id: string | null;
+}, { lock_accounts: { option_id: string; label: string; available_fen: number | null; selected: boolean }[] }>
+  & { notice: string | null; awaiting_user: string[]; task: { task_id: string; description: string; status: string;
+    scheduled_at: string; lock: Record<string, unknown> | null } | null };
 export type NovaChatShopTask = {
   entry_id: string; origin_request_id: string; shop?: 'flower' | 'cake' | null; shop_name?: string | null;
   prefill: { product_id?: string; quantity?: number }; notice?: string | null;
   order?: { order_id: string; product_id: string; product_name: string; quantity: number; unit_price_fen: number;
     total_fen: number; status: string; payment_request_id?: string | null } | null;
+  /** 统一任务卡视图：卡片只按它渲染，本人与 NOVA 的修改写入同一份数据。 */
+  card?: NovaShopCardView;
 };
+export type NovaShopCardView = NovaTaskCard<{
+  shop: 'flower' | 'cake' | null; shop_name: string | null; product_id: string | null; product_name: string | null;
+  quantity: number | null; estimated_total_fen: number | null; payment_account_id: string | null; payment_account_label: string | null;
+}, {
+  shops: { option_id: 'flower' | 'cake'; label: string }[];
+  products: { option_id: string; label: string; price_fen: number; description: string | null }[];
+  payment_accounts: { option_id: string; label: string; available_fen: number | null; selected: boolean }[];
+}> & { notice: string | null; payment_editable: boolean; awaiting_user: string[];
+  order: { order_id: string; product_name: string; quantity: number; unit_price_fen: number; total_fen: number;
+    status: string; payment_request_id: string | null; refunded_fen: number | null } | null };
 /** 聊天中的日程：信息完整时已创建（event），否则为预填表单（prefill）。 */
 export type NovaChatCalendarTask = {
   entry_id: string; origin_request_id: string; timezone: string; notice?: string | null;
@@ -92,22 +117,59 @@ export type NovaChatCalendarTask = {
   filters?: Record<string, string | string[]>; changes?: Record<string, string>;
   targets?: { event_id: string; title: string; starts_at_local: string; ends_at_local?: string | null; location?: string; recurring?: boolean }[];
   result?: { event_id: string; title: string }[];
+  /** 统一任务卡视图（日程操作卡）：卡片只按它渲染，本人与 NOVA 的修改写入同一份数据。 */
+  card?: NovaCalendarCardView;
 };
+export type NovaCalendarFields = { action: 'add' | 'modify' | 'delete'; timezone: string; title: string | null;
+  start_date: string | null; start_time: string | null; end_date: string | null; end_time: string | null;
+  location: string | null; description: string | null };
+export type NovaCalendarCardView = NovaTaskCard<NovaCalendarFields, { targets: NonNullable<NovaChatCalendarTask['targets']> }>
+  & { result: { event_id: string; title: string }[] | null };
 /** 聊天中的取消订阅任务：确认凭证只由本人页面向订阅接口获取。 */
 export type NovaChatSubscriptionTask = {
   entry_id: string; origin_request_id: string; subscription_id?: string | null; subscription?: Subscription | null;
-  merchant_name_hint?: string | null;
+  merchant_name_hint?: string | null; card: NovaSubscriptionCardView;
 };
-/** 聊天中的卡片任务：未生成预览时是可编辑表单，生成后由本人确认/验证。 */
+export type NovaSubscriptionCardView = NovaTaskCard<{ subscription_id: string | null; merchant_name: string | null }, {
+  subscriptions: { option_id: string; label: string; amount_fen: number; currency: string; billing_cycle: string; selected: boolean }[];
+}>;
+/** 聊天中的银行卡任务：申请虚拟卡卡、选卡卡、综合卡三种，card.card_type 区分。 */
 export type NovaChatCardTask = {
-  entry_id: string; origin_request_id: string; action: CardAction; card_id?: string | null;
-  card?: BankCard | null; prefill: Record<string, string | boolean>; notice?: string | null;
-  operation?: CardOperation | null;
+  entry_id: string; origin_request_id: string; kind: 'virtual' | 'select' | 'card'; title: string;
+  action?: CardAction | null; card_id?: string | null; bank_card?: BankCard | null; notice?: string | null;
+  operation?: CardOperation | null; card: NovaVirtualCardView | NovaCardSelectView | NovaCardOperationCardView;
 };
+type NovaCardOperationSummary = Pick<CardOperation, 'operation_id' | 'action' | 'status' | 'permission_level' | 'requires_mfa'
+  | 'expires_at' | 'allowed_actions' | 'message' | 'changes'> & { batch_actions?: CardAction[] };
+export type NovaVirtualCardView = NovaTaskCard<{ account_id: string | null; account_label: string | null },
+  { accounts: { option_id: string; label: string; selected: boolean }[] }> & {
+  card_type: 'card_virtual'; notice: string | null; operation: NovaCardOperationSummary | null };
+export type NovaCardIntent = { tab: CardAction | null; status_action: CardAction | null; prefill: Record<string, string | boolean> };
+export type NovaCardSelectView = NovaTaskCard<{ intent: NovaCardIntent; intent_summary: string | null; card_id: null },
+  { cards: { option_id: string; label: string }[] }> & { card_type: 'card_select'; next_card_id?: string | null };
+export type NovaCardOperationFields = {
+  card_id: string | null; card_label: string | null; tab: CardAction | null; tab_label: string | null;
+  status_action: CardAction | null; status_action_label: string | null;
+  single_txn_limit?: string | null; daily_txn_limit?: string | null; credit_limit?: string | null;
+  online_enabled?: boolean | null; atm_enabled?: boolean | null; overseas_enabled?: boolean | null; contactless_enabled?: boolean | null;
+};
+export type NovaCardOperationCardView = NovaTaskCard<NovaCardOperationFields, {
+  tabs: { option_id: CardAction; label: string; available: boolean; selected: boolean; pending: boolean }[];
+  status_actions: { option_id: CardAction; label: string; available: boolean; selected: boolean }[];
+}> & { card_type: 'card_operation'; notice: string | null; pending_changes: string[]; blocking: string | null;
+  operation: NovaCardOperationSummary | null };
 export type NovaPaymentRequestTask = {
   entry_id: string; origin_request_id: string; action: 'cancel' | 'respond'; requests: PaymentRequest[];
+  card: NovaPaymentRequestCardView;
 };
-export type NovaTaskSession = { session_id: string; session_version: number; focus_task_id?: string | null; tasks: NovaTransferTask[]; collection_cards: NovaCollectionCard[]; card_operations?: NovaChatCardTask[]; subscription_tasks?: NovaChatSubscriptionTask[]; calendar_tasks?: NovaChatCalendarTask[]; shop_tasks?: NovaChatShopTask[]; payment_request_tasks?: NovaPaymentRequestTask[]; scheduled_tasks?: NovaChatScheduledTask[] };
+export type NovaPaymentRequestCardView = NovaTaskCard<{
+  action: 'cancel' | 'respond'; selected_count: number; payer_account_id?: string | null; payer_account_label?: string | null;
+}, {
+  requests: { option_id: string; label: string; amount_fen: number; note?: string | null; status: string;
+    created_at: string; actionable: boolean; selected: boolean }[];
+  payer_accounts?: { option_id: string; label: string; account_type?: string; available_fen?: number; selected: boolean }[];
+}>;
+export type NovaTaskSession = { session_id: string; session_version: number; transfer_tasks: NovaTransferTask[]; collection_cards: NovaCollectionCard[]; card_operations?: NovaChatCardTask[]; subscription_tasks?: NovaChatSubscriptionTask[]; calendar_tasks?: NovaChatCalendarTask[]; shop_tasks?: NovaChatShopTask[]; payment_request_tasks?: NovaPaymentRequestTask[]; scheduled_tasks?: NovaChatScheduledTask[] };
 
 export async function listNovaConversations(): Promise<NovaConversation[]> {
   return apiClient.get<NovaConversation[]>('/bank/nova/conversations').then(response => response.data);
@@ -119,7 +181,7 @@ export async function getNovaConversation(sessionId: string): Promise<NovaConver
   return apiClient.get<NovaConversationDetail>(`/bank/nova/conversations/${sessionId}`).then(response => response.data);
 }
 export type NovaReply = {
-  task_graph?: NovaTaskGraph | null;
+  task_graphs?: NovaTaskGraph[];
   bill_result_cards?: NovaBillResult[];
   execution_queue?: NovaExecutionQueue | null;
   grounding?: {
@@ -134,8 +196,7 @@ export type NovaReply = {
   tool_calls: { name: string; result: Record<string, unknown> & { error?: string; local_time?: string; timezone?: string } }[];
   session_id?: string;
   session_version?: number;
-  focus_task_id?: string | null;
-  tasks?: NovaTransferTask[];
+  transfer_tasks?: NovaTransferTask[];
   collection_cards?: NovaCollectionCard[];
   payment_request_tasks?: NovaPaymentRequestTask[];
 };
@@ -155,6 +216,40 @@ export type NovaTransferTask = {
   missing_fields: string[]; candidates: { candidate_id: string; label: string; kind: string }[];
   transfer_task_id?: string | null;
   task?: TaskSnapshot | null;
+  /** 统一任务卡视图：卡片只按它渲染，本人与 NOVA 的修改都写到它背后的同一份数据。 */
+  card: NovaTransferCardView;
+};
+
+/** 统一任务卡：所有业务共用的外层结构，fields 与 options 由各业务定义。 */
+export type NovaTaskCard<Fields, Options> = {
+  card_id: string; card_type: string; version: number; status: string;
+  fields: Fields; options: Options; missing_fields: string[];
+  editable: boolean; cancellable: boolean; agent_released: boolean;
+};
+/** 卡片上展示的银行计划信息；NOVA 读到的是同一份。 */
+export type NovaTransferBankPlan = {
+  phase: string; outcome: string; message: string | null; scheduled_at: string | null;
+  confirmation: { recipient_name: string | null; recipient_account_masked: string | null; payer_card_masked: string | null;
+    amount_fen: number | null; note: string | null; risk_level: string | null } | null;
+  awaiting_user: string[];
+};
+export type NovaTransferCardFields = {
+  recipient: string | null; amount_fen: number | null;
+  recipient_phone_masked: string | null; recipient_card_masked: string | null;
+  payer_account_id: string | null; payer_account_label: string | null; note: string | null;
+  execution_mode: 'instant' | 'scheduled'; scheduled_at: string | null;
+};
+export type NovaTransferCardView = NovaTaskCard<NovaTransferCardFields, {
+  candidates: { option_id: string; label: string; kind: string }[];
+  /** 付款账户下拉框的全部选项，NOVA 按尾号或“另一张卡”换付款账户时从同一份列表中选择。 */
+  payer_accounts: { option_id: string; label: string; account_type: string | null; available_fen: number | null; selected: boolean }[];
+}> & { bank_plan: NovaTransferBankPlan | null };
+/** 一次卡片修改：set 写入字段，clear 清空字段，select 勾选一个候选。与 NOVA 工具使用同一 Schema。 */
+export type NovaTransferCardChanges = {
+  set?: Partial<{ recipient: string; recipient_phone: string; recipient_card: string; amount_fen: number;
+    payer_account_id: string; note: string; execution_mode: 'instant' | 'scheduled'; scheduled_at: string }>;
+  clear?: ('recipient' | 'recipient_phone' | 'recipient_card' | 'amount' | 'payer_account_id' | 'note' | 'scheduled_at')[];
+  select?: string;
 };
 
 export type NovaCollectionCard = {
@@ -164,58 +259,41 @@ export type NovaCollectionCard = {
   contacts: { contact_id: string; user_id: string; name: string; nickname: string | null; label: string }[];
   accounts: { account_id: string; card_masked: string; account_type: string }[];
   unknown_names: string[]; ambiguous_names: string[]; payment_request_ids?: string[];
+  /** 统一任务卡视图：卡片只按它渲染，本人与 NOVA 的修改写入同一份数据。 */
+  card?: NovaCollectionCardView;
 };
+export type NovaCollectionCardView = NovaTaskCard<{
+  amount_fen: number | null; split_equally: boolean; note: string | null; receive_account_id: string | null;
+  receive_account_label: string | null; payer_scope: string; requested_names: string[]; selected_payer_count: number;
+}, {
+  payers: { option_id: string; label: string; name: string; nickname: string | null; selected: boolean }[];
+  receive_accounts: { option_id: string; label: string; selected: boolean }[];
+}> & { unknown_names: string[]; ambiguous_names: string[]; summary: string; sent_request_count: number; awaiting_user: string[] };
 
-export const refreshNovaCollection = (sessionId: string, collectionId: string, sessionVersion: number) =>
-  apiClient.post<NovaTaskSession>(`/nova/task-sessions/${sessionId}/collections/${collectionId}/refresh`,
-    { session_version: sessionVersion }).then(r => r.data);
+export const refreshNovaCollection = (sessionId: string, collectionId: string) =>
+  apiClient.post<NovaTaskSession>(`/nova/task-sessions/${sessionId}/collections/${collectionId}/refresh`, {}).then(r => r.data);
 
-export const linkNovaCardTask = (sessionId: string, entryId: string, operationId: string) =>
-  apiClient.post<{ card_operations: NovaChatCardTask[] }>(`/nova/task-sessions/${sessionId}/card-tasks/${entryId}/operation`,
-    { operation_id: operationId }).then(r => r.data.card_operations);
-export const dismissNovaCardTask = (sessionId: string, entryId: string) =>
-  apiClient.post<{ card_operations: NovaChatCardTask[] }>(`/nova/task-sessions/${sessionId}/card-tasks/${entryId}/dismiss`)
-    .then(r => r.data.card_operations);
 
-export const selectNovaSubscriptionTask = (sessionId: string, entryId: string, subscriptionId: string) =>
-  apiClient.post<{ subscription_tasks: NovaChatSubscriptionTask[] }>(`/nova/task-sessions/${sessionId}/subscription-tasks/${entryId}/select`,
-    { subscription_id: subscriptionId }).then(r => r.data.subscription_tasks);
-export const dismissNovaSubscriptionTask = (sessionId: string, entryId: string) =>
-  apiClient.post<{ subscription_tasks: NovaChatSubscriptionTask[] }>(`/nova/task-sessions/${sessionId}/subscription-tasks/${entryId}/dismiss`)
-    .then(r => r.data.subscription_tasks);
 
 export const linkNovaCalendarTask = (sessionId: string, entryId: string, eventId: string) =>
   apiClient.post<{ calendar_tasks: NovaChatCalendarTask[] }>(`/nova/task-sessions/${sessionId}/calendar-tasks/${entryId}/event`,
     { event_id: eventId }).then(r => r.data.calendar_tasks);
-export const dismissNovaCalendarTask = (sessionId: string, entryId: string) =>
-  apiClient.post<{ calendar_tasks: NovaChatCalendarTask[] }>(`/nova/task-sessions/${sessionId}/calendar-tasks/${entryId}/dismiss`)
+export const dismissNovaCalendarTask = (sessionId: string, entryId: string, cardVersion: number) =>
+  cancelNovaTaskCard(sessionId, 'calendar', entryId, cardVersion).then(result => result.calendar_tasks ?? []);
+/** 本人确认执行日程卡：服务端只按卡上保存的字段执行，cardVersion 防止确认时卡片已被改动。 */
+export const confirmNovaCalendarTask = (sessionId: string, entryId: string, cardVersion: number) =>
+  apiClient.post<{ calendar_tasks: NovaChatCalendarTask[] }>(`/nova/task-sessions/${sessionId}/calendar-tasks/${entryId}/confirm`, { card_version: cardVersion })
     .then(r => r.data.calendar_tasks);
-export const confirmNovaCalendarTask = (sessionId: string, entryId: string, changes: Record<string, string>) =>
-  apiClient.post<{ calendar_tasks: NovaChatCalendarTask[] }>(`/nova/task-sessions/${sessionId}/calendar-tasks/${entryId}/confirm`, { changes })
-    .then(r => r.data.calendar_tasks);
 
-export const linkNovaShopTask = (sessionId: string, entryId: string, shop: 'flower' | 'cake', orderId: string) =>
-  apiClient.post<{ shop_tasks: NovaChatShopTask[] }>(`/nova/task-sessions/${sessionId}/shop-tasks/${entryId}/order`,
-    { shop, order_id: orderId }).then(r => r.data.shop_tasks);
-export const dismissNovaShopTask = (sessionId: string, entryId: string) =>
-  apiClient.post<{ shop_tasks: NovaChatShopTask[] }>(`/nova/task-sessions/${sessionId}/shop-tasks/${entryId}/dismiss`)
-    .then(r => r.data.shop_tasks);
 
-export const linkNovaScheduledTask = (sessionId: string, entryId: string, taskId: string) =>
-  apiClient.post<{ scheduled_tasks: NovaChatScheduledTask[] }>(`/nova/task-sessions/${sessionId}/scheduled-tasks/${entryId}/task`,
-    { task_id: taskId }).then(r => r.data.scheduled_tasks);
-export const dismissNovaScheduledTask = (sessionId: string, entryId: string) =>
-  apiClient.post<{ scheduled_tasks: NovaChatScheduledTask[] }>(`/nova/task-sessions/${sessionId}/scheduled-tasks/${entryId}/dismiss`)
-    .then(r => r.data.scheduled_tasks);
 
-export const sendNovaCollection = (sessionId: string, collectionId: string, payload: {
-  session_version: number; payer_user_ids: string[]; receive_account_id: string;
-  amount: number; split_equally: boolean; note: string;
-}) => apiClient.post<NovaTaskSession>(`/nova/task-sessions/${sessionId}/collections/${collectionId}/send`, payload).then(r => r.data);
+/** 本人发出收款申请：服务端只按卡上保存的内容发送，cardVersion 防止发出时卡片已被改动。 */
+export const sendNovaCollection = (sessionId: string, collectionId: string, cardVersion: number) =>
+  apiClient.post<NovaTaskSession>(`/nova/task-sessions/${sessionId}/collections/${collectionId}/send`,
+    { card_version: cardVersion }).then(r => r.data);
 
 export type NovaTaskRequest = {
   request_id: string; session_id?: string; session_version?: number;
-  focus_task_id?: string; candidate_id?: string; wealth_task_id?:string; wealth_stage?:string;
 };
 
 
@@ -224,21 +302,21 @@ export async function getNovaTaskSession(sessionId: string) {
   return apiClient.get<NovaTaskSession>(`/nova/task-sessions/${sessionId}`).then(r => r.data);
 }
 
-export type NovaTaskForm = {
-  recipient: string; amount_yuan: string; phone?: string | null; card?: string | null;
-  clear_phone: boolean; clear_card: boolean; payer_account_id: string; note: string;
-  execution_mode: 'instant' | 'scheduled'; scheduled_at?: string | null;
-};
-export async function saveNovaTaskForm(sessionId: string, taskId: string, sessionVersion: number,
-                                       form: NovaTaskForm, requestId = crypto.randomUUID()): Promise<NovaTaskSession> {
-  return apiClient.post<NovaTaskSession>(`/nova/task-sessions/${sessionId}/tasks/${taskId}/form`, {
-    request_id: requestId, session_version: sessionVersion, ...form,
-  }).then(response => response.data);
+export type NovaTaskCardResult = NovaTaskSession & { card_id: string; card?: { version: number } | null; changed?: string[] };
+/** 通用卡片修改：set 写入字段、clear 清空字段、select/deselect 勾选或取消勾选卡片选项。 */
+export type NovaCardChanges = { set?: Record<string, unknown>; clear?: string[]; select?: string | string[]; deselect?: string | string[]; submit?: boolean };
+/** 本人在任务卡上的修改；与 NOVA 的 manage_task_card 进入同一个服务端处理器。 */
+export async function changeNovaTaskCard(sessionId: string, cardType: string, cardId: string, cardVersion: number,
+                                         changes: NovaTransferCardChanges | NovaCardChanges, requestId = crypto.randomUUID(),
+                                         timeout?: number): Promise<NovaTaskCardResult> {
+  return apiClient.post<NovaTaskCardResult>(`/nova/task-sessions/${sessionId}/cards/${cardType}/${cardId}/changes`, {
+    request_id: requestId, card_version: cardVersion, changes,
+  }, timeout ? { timeout } : undefined).then(response => response.data);
 }
-export async function cancelNovaTaskCard(sessionId: string, taskId: string, sessionVersion: number,
-                                         requestId = crypto.randomUUID()): Promise<NovaTaskSession> {
-  return apiClient.post<NovaTaskSession>(`/nova/task-sessions/${sessionId}/tasks/${taskId}/cancel`, {
-    request_id: requestId, session_version: sessionVersion,
+export async function cancelNovaTaskCard(sessionId: string, cardType: string, cardId: string, cardVersion: number,
+                                         requestId = crypto.randomUUID()): Promise<NovaTaskCardResult> {
+  return apiClient.post<NovaTaskCardResult>(`/nova/task-sessions/${sessionId}/cards/${cardType}/${cardId}/cancel`, {
+    request_id: requestId, card_version: cardVersion,
   }).then(response => response.data);
 }
 
@@ -251,10 +329,11 @@ export async function askNova(message: string, signal: AbortSignal, pageContext:
 
 export type NovaStreamEvent =
   | { type: 'tool'; name: string }
-  | { type: 'plan'; graph: NovaTaskGraph }
+  | { type: 'plan'; graphs: NovaTaskGraph[] }
   | { type: 'status'; text: string }
   | { type: 'delta'; text: string }
-  | { type: 'reset' };
+  | { type: 'reset' }
+  | { type: 'resume'; request_id: string };
 
 type NovaErrorDetail = { code?: string; message?: string };
 /** 与 axios 错误同形，调用方沿用 response.data.detail 读取错误信息。 */
@@ -280,8 +359,12 @@ export async function streamNova(message: string, signal: AbortSignal,
     throw novaError(response.status, typeof body?.detail === 'object' && body.detail ? body.detail : { message: '查询失败，请重新发送。' });
   }
   if (!response.body) return askNova(message, signal, pageContext, taskRequest);
+  return readNovaStream(response.body, onEvent);
+}
 
-  const reader = response.body.getReader();
+/** 逐条解析 SSE：done 返回完整结果，error 抛出，其余事件交给回调。 */
+async function readNovaStream(body: ReadableStream<Uint8Array>, onEvent: (event: NovaStreamEvent) => void): Promise<NovaReply> {
+  const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
   for (;;) {
@@ -302,11 +385,31 @@ export async function streamNova(message: string, signal: AbortSignal,
   }
 }
 
+/**
+ * 本人在任务卡上完成操作后，请后端按原任务图继续执行后续节点。
+ * 是否续接由后端按卡片实际状态判断；无需续接时返回 null，否则先回调 resume 事件再流式输出回答。
+ */
+export async function continueNovaTaskSpace(sessionId: string, signal: AbortSignal, pageContext: NovaPageContext,
+  onEvent: (event: NovaStreamEvent) => void): Promise<NovaReply | null> {
+  const token = localStorage.getItem('token');
+  const response = await fetch(`/api/v1/nova/conversations/${sessionId}/task-space/continue`, {
+    method: 'POST', signal,
+    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify({ page_context: pageContext }),
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    if (response.status === 401) localStorage.removeItem('token');
+    throw novaError(response.status, typeof body?.detail === 'object' && body.detail ? body.detail : { message: '后续步骤暂时无法继续。' });
+  }
+  if (!response.headers.get('content-type')?.includes('text/event-stream') || !response.body) return null;
+  return readNovaStream(response.body, onEvent);
+}
 
 export interface NovaWealthCommand {
  kind:'assets'|'positions'|'returns'|'detail'|'compare'|'assessment'|'recommend'|'planning'|'purchase'|'redeem'|'resume'|'abandon'|'clarify';
  products:{product_id:string;product_version:number;name:string}[];
- name_query?:string|null; name_query_quote?:string|null;
+ name_query?:string|null;
  category?:string|null; cash_field?:'reserve'|'invest'|'total'|null; cash_yuan?:string|null;
  amounts_yuan:(string|null)[]; redemption_input:'units'|'market_value'|'holding_ratio';
  auto_prepare?:boolean;
@@ -321,18 +424,39 @@ export interface NovaWealthCard {
  pending_backtrack?:{token:string;stage:string;label:string;invalidated:string[]};
  reopen_stage?:string;
  reassess_open?:boolean;
+ /** 服务端表单：候选卡片、规划基准与配置方案；本人与 NOVA 改的是同一份，卡片按它渲染。 */
+ form?:{candidate_groups?:unknown[];baseline?:unknown;portfolio?:unknown;positions_page?:unknown;error?:string|null};
+ /** 卡片的银行动作会话；后续核对与准备交易沿用它。 */
+ action_session?:{session_id:string;version:number};
+ /** 本人改变办理方式后，原卡关闭并指向新开的另一种卡。 */
+ switched_to?:string;
+ /** 交易方案已有提交、成交或待核实的部分，不能再修改方案或回退。 */
+ execution_submitted?:boolean;
+ switched_from?:string;
 }
 export const getNovaWealthCards=(session:string)=>apiClient.get<NovaWealthCard[]>(`/nova/wealth-sessions/${session}`).then(r=>r.data);
-export const updateNovaWealthCard=(card:NovaWealthCard,change:{execution_plan_id?:string;closed?:boolean;paused?:boolean;reset_draft?:boolean;backtrack_stage?:string;backtrack_token?:string;accept_backtrack?:boolean})=>
+export const updateNovaWealthCard=(card:NovaWealthCard,change:{execution_plan_id?:string;closed?:boolean;paused?:boolean;reset_draft?:boolean;backtrack_stage?:string;backtrack_token?:string;accept_backtrack?:boolean;switch_to?:'planning'|'recommend'})=>
  apiClient.post<NovaWealthCard[]>(`/nova/wealth-sessions/${card.nova_session_id}/cards/${card.task_id}`,{version:card.version,...change}).then(r=>r.data);
 
-export type NovaWealthView={search_mode?:'name'|'category';name_query?:string;search_category?:string;search_request_id?:string;selection_kind?:'positions'|'products';workflow?:'planning'|'target';workflow_request_id?:string;completed_stages?:string[];risk_answers?:Record<string,number>;cash_field?:'reserve'|'investment'|'total';cash_yuan?:string;amounts_yuan?:Record<string,string>;visible_products:NovaWealthCommand['products'];selected_products:NovaWealthCommand['products']};
+/** 卡上一张候选卡片（一只基金）：product_id 为当前显示的份额，shares 为可切换的全部份额。 */
+export type NovaWealthViewProduct={product_id:string;product_version:number;name:string;bucket?:'cash_management'|'stable'|'growth'|null;family_id?:string;
+  shares?:{product_id:string;product_version:number;share_class:'A'|'C'|null}[];
+  /** 赎回卡上的一行持仓。 */
+  position_key?:string;units?:string;redeemable_units?:string};
+/** 规划卡上本人看到的候选池选择提示与配置建议，模型读到的是同一份。 */
+export type NovaWealthSelectionHint={description:string;warning:string;required:string[];missing:string[]};
+export type NovaWealthAllocation={cash_residual_fen:number;buckets:{bucket:string;current_fen:number|null;target_fen:number;target_ratio:string}[];
+  positions:{product_id:string;name:string;bucket:string;current_fen:number;target_fen:number;role:string}[]};
+export type NovaWealthView={search_mode?:'name'|'category';name_query?:string;search_category?:string;search_request_id?:string;selection_kind?:'positions'|'products';completed_stages?:string[];risk_answers?:Record<string,number>;cash_field?:'reserve'|'investment'|'total';cash_yuan?:string;amounts_yuan?:Record<string,string>;visible_products:NovaWealthViewProduct[];selected_products:NovaWealthViewProduct[];selection_hint?:NovaWealthSelectionHint|null;redemption_inputs?:Record<string,Record<string,string>>;risk_adult?:boolean;chart_period?:'1m'|'3m'|'1y';allocation?:NovaWealthAllocation|null};
 const pendingWealthViews=new Map<string,Promise<unknown>>();
 export function saveNovaWealthView(card:NovaWealthCard,view:NovaWealthView){
  const previous=pendingWealthViews.get(card.task_id);
  const next=(previous??Promise.resolve()).catch(()=>{}).then(()=>apiClient.post(`/nova/wealth-sessions/${card.nova_session_id}/cards/${card.task_id}/view`,{version:card.version,...view}));
  pendingWealthViews.set(card.task_id,next);void next.catch(()=>{});return next;
 }
-export async function flushNovaWealthView(taskId?:string){if(taskId)await pendingWealthViews.get(taskId);}
+export async function flushNovaWealthView(taskId?:string){
+  if(taskId)await pendingWealthViews.get(taskId);
+  else await Promise.all(pendingWealthViews.values());
+}
 
 export const deleteNovaConversation=(session:string)=>apiClient.delete(`/bank/nova/conversations/${session}`);

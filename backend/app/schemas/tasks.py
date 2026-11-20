@@ -45,12 +45,6 @@ class VerificationRequest(TaskActionRequest):
     method: Literal["totp", "sms"] = "totp"
 
 
-class HumanActionRequest(BaseModel):
-    request_id: str = Field(min_length=8, max_length=64)
-    operator_id: str
-    lease_minutes: int = Field(default=15, ge=1, le=120)
-
-
 class StepView(BaseModel):
     step_id: str
     status: str

@@ -72,16 +72,8 @@ async def process_message(db: AsyncSession, bank: BankApi, nlu: NLUEngine, *, us
     if not request.candidate_id:
         try:
             result = await nlu.extract(request.message, {"missing_recipient": not slots.get("recipient")})
-            for key in ("recipient", "recipient_phone", "amount_text", "payer", "note"):
-                value = getattr(result, key)
-                if value is not None and value not in request.message:
-                    raise UnderstandingError("提取参数没有明确出现在本次消息中，请重新描述")
+            # 字段只来自结构化理解结果；不再用关键词或原文比对核验。金额片段只做格式换算。
             parsed_amount = amount_fen(result.amount_text) if result.amount_text is not None else None
-            parameter_text = re.split(r"[，,]?\s*(?:备注|用途)[：:\s]*", request.message, maxsplit=1)[0]
-            explicit_amounts = re.findall(NUM + r"\s*(?:元|块钱|块)", parameter_text)
-            if explicit_amounts and result.intent not in {"unsupported", "control", "status", "unknown"}:
-                if parsed_amount != amount_fen(explicit_amounts[0]):
-                    raise UnderstandingError("模型金额与原文不一致，请重新描述")
         except (UnderstandingError, ValueError) as error:
             error_message = str(error)
     # Database CAS serializes each session across processes, including completion + receipt.
@@ -137,7 +129,7 @@ async def process_message(db: AsyncSession, bank: BankApi, nlu: NLUEngine, *, us
             if recipient_name and re.fullmatch(PHONE, recipient_name):
                 recipient_phone, recipient_name = recipient_name, None
             if recipient_name is not None or recipient_phone is not None:
-                state["another_account"] = slots.get("to_account") if "另一个" in request.message else None
+                state["another_account"] = slots.get("to_account") if result.another_recipient else None
                 if recipient_name is not None:
                     slots["recipient_name"] = recipient_name
                 elif recipient_phone is not None:
@@ -150,17 +142,12 @@ async def process_message(db: AsyncSession, bank: BankApi, nlu: NLUEngine, *, us
                 slots.pop("to_account", None)
                 state["candidates"] = []
             if result.amount_text is not None: slots["amount_fen"] = parsed_amount
-            if re.search(r"清空备注|不要备注|删除备注|无备注", request.message):
+            if result.clear_note:
                 slots["note"], slots["note_source"] = None, "cleared"
             elif result.note is not None:
                 slots["note"], slots["note_source"] = result.note, "manual"
             elif "note_source" not in slots:
-                purpose = re.search(
-                    r"(?:把|为|支付|今天|这次)(?:今天|这次)?(聚餐|房租|学费|餐费)(?:的|款|费用)?",
-                    request.message.split("备注", 1)[0],
-                )
-                slots["note"] = purpose.group(1) if purpose else "转账"
-                slots["note_source"] = "automatic"
+                slots["note"], slots["note_source"] = "转账", "automatic"
             if result.payer is not None:
                 slots["payer"] = result.payer
                 slots.pop("from_account", None)

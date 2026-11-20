@@ -6,7 +6,6 @@ import pytest
 from backend.app.services.bank.wealth_data_cli import claim_job, finish_job
 from backend.app.services.bank.wealth_provider import normalize_macro
 from backend.app.domain.wealth_analytics import hypothetical_portfolio
-from backend.app.domain.wealth_allocation import candidates
 
 
 @pytest.mark.asyncio
@@ -42,12 +41,6 @@ def test_fixed_units_portfolio_gold_and_missing_history():
     result=hypothetical_portfolio(products,{'A':75000,'C':25000},'2026-09-02')
     assert result['metrics']['return']=='0.050000'
     assert hypothetical_portfolio(products,{'Z':1},'2026-09-02')['metrics'] is None
-
-
-def test_closed_or_stale_candidates_are_never_ranked():
-    from tests.unit.test_wealth_v12_evaluation import sample_products
-    rows=sample_products(); rows[0]['purchase_open']=False; rows[1]['data_stale']=True
-    assert not candidates(rows,2,180,[])
 
 
 @pytest.mark.asyncio

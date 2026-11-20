@@ -1,65 +1,15 @@
 """User-confirmed calendar mutations prepared by NOVA."""
 import json
 from datetime import date, datetime, time, timedelta, timezone
-from typing import Literal
 from uuid import uuid4
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
-from pydantic import Field, field_validator
 from sqlalchemy import select
 
-from ...domain.time import utc_iso, utc_now
+from ...domain.time import utc_iso
 from ...models import CalendarEventORM
-from ...schemas.nova import StrictModel
 from ..calendar import events, reads
 from .card_subscription_tools import CardTaskError, _owned_session
-
-
-class ManipulateCalendarArguments(StrictModel):
-    action: Literal['add', 'modify', 'delete'] = Field(description='添加、修改或删除日程')
-    task_entry_id: str | None = Field(default=None, max_length=64, description='续接未完成日程任务时填写其内部任务 ID')
-    match_title: str | None = Field(default=None, max_length=200, description='按现有事件名称筛选，可为部分名称')
-    match_date: str | None = Field(default=None, description='按现有事件发生日期筛选，YYYY-MM-DD')
-    match_time: str | None = Field(default=None, description='按现有事件开始时间筛选，HH:MM')
-    match_date_from: str | None = Field(default=None, description='现有事件发生日期范围的起始日，含当天')
-    match_date_to: str | None = Field(default=None, description='现有事件发生日期范围的结束日，含当天')
-    match_time_from: str | None = Field(default=None, description='现有事件开始时间范围的起始时刻，含该时刻')
-    match_time_to: str | None = Field(default=None, description='现有事件开始时间范围的结束时刻，含该时刻')
-    event_ids: list[str] | None = Field(default=None, max_length=50, description='已有事件的内部 ID，可指定多个')
-    title: str | None = Field(default=None, max_length=200, description='新增或修改后的事件名称')
-    start_date: str | None = Field(default=None, description='新增或修改后的开始日期，YYYY-MM-DD')
-    start_time: str | None = Field(default=None, description='新增或修改后的开始时间，HH:MM')
-    end_date: str | None = Field(default=None, description='新增或修改后的结束日期，YYYY-MM-DD')
-    end_time: str | None = Field(default=None, description='新增或修改后的结束时间，HH:MM；省略表示时间点或保留原持续时间')
-    location: str | None = Field(default=None, max_length=500, description='新增或修改后的地点')
-    description: str | None = Field(default=None, max_length=2000, description='新增或修改后的备注')
-    timezone: str | None = Field(default=None, max_length=80, description='用于解释日期和时间的 IANA 时区')
-
-    @field_validator('match_date', 'match_date_from', 'match_date_to', 'start_date', 'end_date')
-    @classmethod
-    def valid_date(cls, value):
-        if value is not None:
-            date.fromisoformat(value)
-        return value
-
-    @field_validator('match_time', 'match_time_from', 'match_time_to', 'start_time', 'end_time')
-    @classmethod
-    def valid_time(cls, value):
-        if value is not None:
-            time.fromisoformat(value)
-            if len(value) != 5:
-                raise ValueError('时间须为 HH:MM')
-        return value
-
-    @field_validator('timezone')
-    @classmethod
-    def valid_zone(cls, value):
-        if value is not None:
-            try:
-                ZoneInfo(value)
-            except (ValueError, ZoneInfoNotFoundError):
-                raise ValueError('请使用合法 IANA 时区') from None
-        return value
 
 
 CHANGE_FIELDS = ('title', 'start_date', 'start_time', 'end_date', 'end_time', 'location', 'description')
@@ -131,54 +81,10 @@ async def _matches(db, user_id: str, filters: dict, zone: str) -> list[CalendarE
     return rows
 
 
-async def manipulate_calendar_event(arguments: ManipulateCalendarArguments, context):
-    zone = arguments.timezone or (context.page.calendar.timezone if context.page.calendar else 'Asia/Shanghai')
-    filters = {key: getattr(arguments, key) for key in FILTER_FIELDS if getattr(arguments, key) is not None}
-    changes = {key: getattr(arguments, key) for key in CHANGE_FIELDS if getattr(arguments, key) is not None}
-    if arguments.action != 'add' and not filters:
-        return {'error': 'MISSING_FILTER', 'message': '修改或删除日程时，请至少指定名称、日期、时间或事件 ID'}
-    if arguments.action == 'modify' and not changes:
-        return {'error': 'MISSING_CHANGES', 'message': '请指定要修改的日程字段'}
-    rows = [] if arguments.action == 'add' else await _matches(context.db, context.user_id, filters, zone)
-    if arguments.action != 'add' and not rows:
-        return {'error': 'NO_MATCHES', 'message': '没有找到符合筛选条件的日程'}
-    if arguments.action == 'modify' and any(row.ics_text for row in rows):
-        return {'error': 'IMPORTED_EVENT_NOT_EDITABLE', 'message': '导入或重复日程暂不能修改；可删除整个系列后重新添加'}
-    if not (context.session_id and context.request_id):
-        return {'error': 'NO_CONVERSATION', 'message': '请在聊天会话中操作日程'}
-    session = await _owned_session(context.db, context.user_id, context.session_id, create=True)
-    state = json.loads(json.dumps(session.state or {}))
-    entries = list(state.get('calendar_tasks', []))
-    existing = next((item for item in entries if item.get('kind') == 'mutation' and
-                     item.get('status') == 'PENDING' and not item.get('closed') and
-                     (item.get('entry_id') == arguments.task_entry_id if arguments.task_entry_id else
-                      item.get('origin_request_id') == context.request_id and item.get('action') == arguments.action)), None)
-    if arguments.task_entry_id and (existing is None or existing.get('action') != arguments.action):
-        return {'error': 'CALENDAR_TASK_NOT_FOUND', 'message': '未找到可续接的日程任务卡'}
-    if existing:
-        if arguments.action != 'add':
-            return {'error': 'CALENDAR_TASK_ACTION_UNSUPPORTED', 'message': '此日程任务暂不能通过聊天续接'}
-        existing['changes'] = {**existing.get('changes', {}), **changes}
-        existing['timezone'] = arguments.timezone or existing['timezone']
-        session.state = state
-        await context.db.commit()
-        return {'task_updated': True, 'entry_id': existing['entry_id'], 'action': 'add',
-                'changes': existing['changes'], 'next_step': '已更新原日程任务卡；请用户检查并点击确认。'}
-    entry = {'kind': 'mutation', 'entry_id': uuid4().hex, 'origin_request_id': context.request_id,
-             'action': arguments.action, 'timezone': zone, 'filters': filters, 'changes': changes,
-             'targets': [_target(row, zone) for row in rows],
-             'snapshots': {row.event_id: _snapshot(row) for row in rows}, 'status': 'PENDING', 'closed': False}
-    state['calendar_tasks'] = (entries + [entry])[-30:]
-    session.state = state
-    await context.db.commit()
-    return {'task_opened': True, 'entry_id': entry['entry_id'], 'action': arguments.action,
-            'matched_count': len(rows), 'targets': entry['targets'], 'changes': changes,
-            'next_step': '已在聊天中打开日程任务卡。请用户检查目标和改动，并主动点击确认按钮后才执行。'}
-
-
 def mutation_view(entry: dict) -> dict:
-    return {key: entry.get(key) for key in ('kind', 'entry_id', 'origin_request_id', 'action', 'timezone',
-            'filters', 'changes', 'targets', 'status', 'result')}
+    from .task_cards.calendar import card_view
+    return {**{key: entry.get(key) for key in ('kind', 'entry_id', 'origin_request_id', 'action', 'timezone',
+            'filters', 'changes', 'targets', 'status', 'result')}, 'card': card_view(entry)}
 
 
 def _local_start(changes: dict, zone: str, original: datetime | None = None) -> datetime | None:
@@ -208,16 +114,18 @@ def _times(changes: dict, zone: str, row: CalendarEventORM | None) -> tuple[date
     return start, end
 
 
-async def confirm_calendar_task(db, *, user_id: str, session_id: str, entry_id: str, changes: dict | None = None) -> list[dict]:
+async def confirm_calendar_task(db, *, user_id: str, session_id: str, entry_id: str,
+                                card_version: int | None = None) -> list[dict]:
+    """本人确认执行。只按卡上已保存的字段写入日历；卡片在本人核对后被改过则拒绝。"""
     from .calendar_tools import chat_calendar_tasks
     session = await _owned_session(db, user_id, session_id)
     state = json.loads(json.dumps(session.state or {})) if session else {}
     entry = next((item for item in state.get('calendar_tasks', []) if item.get('entry_id') == entry_id and item.get('kind') == 'mutation'), None)
     if entry is None or entry.get('closed') or entry.get('status') != 'PENDING':
         raise CardTaskError('日程任务不存在或已完成', 'CALENDAR_TASK_NOT_FOUND', 404)
+    if card_version is not None and card_version != entry.get('card_version', 0):
+        raise CardTaskError('日程卡已被更新，请核对最新内容后再确认', 'STALE_CARD_VERSION', 409)
     values = dict(entry.get('changes') or {})
-    if changes:
-        values.update(changes)
     action, zone = entry['action'], entry['timezone']
     if 'title' in values and not values['title'].strip():
         raise CardTaskError('事件名称不能为空', 'CALENDAR_MISSING_TITLE')
@@ -257,6 +165,7 @@ async def confirm_calendar_task(db, *, user_id: str, session_id: str, entry_id: 
     entry['status'] = 'COMPLETED'
     entry['result'] = result
     entry['changes'] = values
+    entry['card_version'] = entry.get('card_version', 0) + 1
     session.state = state
     await db.commit()
     return await chat_calendar_tasks(db, user_id, state)

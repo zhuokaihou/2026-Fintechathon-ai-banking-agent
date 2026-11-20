@@ -58,10 +58,13 @@ const categories: Record<string, string> = { cash_management: '活钱', stable: 
 const feeRate = (value: string | null | undefined) => value == null ? '未提供' : `${(Number(value) * 100).toLocaleString('zh-CN', { maximumFractionDigits: 4 })}%`;
 const openEndedFeeBand = 1_000_000;
 
-export default function ProductDetail({ productId, productVersion, productName, onClose, loadDetail = bankDetail }: {
+export default function ProductDetail({ productId, productVersion, productName, onClose, loadDetail = bankDetail, chartPeriod, onChartPeriod }: {
   productId: string; productVersion?: number; productName?: string; onClose: () => void; loadDetail?: ProductDetailLoader;
+  chartPeriod?: Period; onChartPeriod?: (period: Period) => void;
 }) {
-  const [period, setPeriod] = useState<Period>('1y');
+  const [localPeriod, setLocalPeriod] = useState<Period>('1y');
+  const period = chartPeriod ?? localPeriod;
+  const setPeriod = onChartPeriod ?? setLocalPeriod;
   const [snapshot, setSnapshot] = useState<{ scope: string; data: ProductDetailData } | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);

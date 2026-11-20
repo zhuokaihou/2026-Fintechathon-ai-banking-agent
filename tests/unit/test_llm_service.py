@@ -8,7 +8,7 @@ import pytest
 import pytest_asyncio
 from pydantic import BaseModel, ConfigDict
 
-from backend.app.services.ai import bills, nlu, wealth_model
+from backend.app.services.ai import bills, nlu
 from backend.app.services.ai.llm import LLMError, LLMService, get_mode, get_settings
 
 
@@ -474,41 +474,6 @@ async def test_concurrency_queue_and_network_share_total_deadline(service, monke
                                    return_exceptions=True)
     assert all(isinstance(r, LLMError) and r.code == "MODEL_TIMEOUT" for r in results)
     assert peak == 1 and 1 <= calls <= 3 and active == 0
-
-
-@pytest.mark.asyncio
-async def test_all_business_modules_use_one_key_endpoint_and_client(service, monkeypatch):
-    client, seen = service
-    monkeypatch.setattr(nlu, "llm", client)
-    monkeypatch.setattr(bills, "llm", client)
-    monkeypatch.setattr(wealth_model, "llm", client)
-    outputs = [
-        {"intent": "transfer", "recipient": "李四", "amount_text": "300元"},
-        {"intent": "bill", "category_text": "餐饮"},
-        {"intent": "assets", "semantic": {"patches": []}},
-        {"answer": "资料说明了规则。", "citation_ids": ["D1"]},
-    ]
-
-    def handler(request):
-        seen.append(request)
-        return response(json.dumps(outputs.pop(0), ensure_ascii=False))
-
-    client._transport = httpx.MockTransport(handler)
-    transfer = await nlu.NLUEngine().extract("给李四转300元", {"missing_recipient": False, "secret": "discard"})
-    pooled = client._client
-    bill, mode = await bills.understand("查看餐饮消费", bills.BillQuery(period="month", date="2026-09"))
-    wealth, evidence = await wealth_model.understand("查询我的资产", {})
-    answer, citations, _ = await wealth_model.explain("解释规则", [
-        {"document_id": "D1", "title": "规则", "excerpt": "资料说明了规则。"}])
-    assert transfer.recipient == "李四"
-    assert bill.category == "dining" and mode == "model"
-    assert wealth.intent == "assets" and evidence["live"]
-    assert '资料摘录' in answer and '资料说明了规则。' in answer and citations[0]["document_id"] == "D1"
-    assert client._client is pooled and len(seen) == 4
-    assert len({str(r.url) for r in seen}) == 1
-    assert all(r.headers["Authorization"] == "Bearer test-secret" for r in seen)
-    assert all(json.loads(r.content)["model"] == "deepseek-flash" for r in seen)
-    assert "discard" not in seen[0].content.decode()
 
 
 def test_root_dotenv_loading_preserves_process_overrides(tmp_path, monkeypatch):

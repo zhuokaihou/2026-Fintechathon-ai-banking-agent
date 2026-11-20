@@ -270,7 +270,7 @@ class JointAccess:
         if write:
             if ctx.get('run_state')=='ARCHIVED':raise CandidateError('TASK_WRITE_BLOCKED',409)
             # Query the real control state; do not select an arbitrary historical session.
-            from .wealth_task import TERMINAL, current_workspace_task
+            from .wealth.tasks import TERMINAL, current_workspace_task
             tasks=list(await self.facts.transport.db.scalars(select(WealthTaskORM).where(
                 WealthTaskORM.user_id==user_id,WealthTaskORM.context_id==context_id,WealthTaskORM.status.not_in(TERMINAL))))
             if any(t.control_mode!='AGENT' or t.status=='PAUSED' or t.data.get('stop_new_submissions') is True or t.data.get('session_closed') is True for t in tasks if current_workspace_task(t)):
@@ -389,8 +389,18 @@ class JointPortfolio:
         _,service=self.bind(db,user_id,bank);selection=PortfolioSelection.model_validate(params['selection'])
         return (await invoke(service.revise(user_id,selection.portfolio_id,selection))).model_dump(mode='json')
 
+_installed=None
+
+
+def installed_provider():
+    """The application's portfolio provider, shared with NOVA read-only tools."""
+    return _installed
+
+
 def install(app,root):
+    global _installed
     provider=JointPortfolio(root)
+    _installed=provider
     app.state.wealth_portfolio_source=provider
     app.state.wealth_action_handlers={'plan_portfolio':provider.plan,'recommend_products':provider.recommend,'revise_portfolio':provider.revise}
     return provider

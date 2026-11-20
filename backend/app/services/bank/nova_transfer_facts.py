@@ -12,24 +12,9 @@ from .transfer_cards import transfer_card_number
 
 
 @dataclass(frozen=True)
-class OutgoingTransferFact:
-    tx_id: str
-    amount_fen: int
-    counterparty: str
-
-
-@dataclass(frozen=True)
 class RecipientFact:
     account_id: str
     name: str
-
-
-async def owned_outgoing_transfer(db, user_id, tx_id):
-    row = await db.scalar(select(TransactionORM).join(AccountORM,
-        TransactionORM.account_id == AccountORM.account_id).where(
-        TransactionORM.tx_id == tx_id, TransactionORM.type == 'transfer_out',
-        TransactionORM.status == 'completed', AccountORM.user_id == user_id))
-    return OutgoingTransferFact(row.tx_id, row.amount_fen, row.counterparty) if row else None
 
 
 async def historical_recipient(db, user_id, account_id):

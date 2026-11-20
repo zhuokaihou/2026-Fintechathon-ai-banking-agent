@@ -3,7 +3,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import pytest
-from backend.app.services.orchestration.wealth_selection import difference_actions
+from backend.app.services.orchestration.wealth.targets import difference_actions
 from backend.app.integrations.wealth_authorization import WealthPolicyError
 from backend.app.schemas.wealth_selection import PortfolioPrepare
 from pydantic import ValidationError

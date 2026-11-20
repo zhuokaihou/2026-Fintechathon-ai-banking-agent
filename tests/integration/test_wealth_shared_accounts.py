@@ -56,25 +56,6 @@ async def test_shared_binding_preserves_money_and_cross_scene_holds(store):
         assert not again['created']
         assert (await db.get(AccountORM,'A1')).balance_fen==2000000
 
-@pytest.mark.asyncio
-async def test_sandbox_stays_isolated_and_ownership_is_required(store,monkeypatch):
-    async with store() as db:
-        await seed_dataset(db)
-        db.add(WealthContextORM(context_id='old-sandbox',user_id='U1',account_id='A1',
-            dataset_key='shared-test:v1',version=1,data={'disposable':True}))
-        await db.commit()
-        assert await list_accounts('U1',session=db)==[]
-        with pytest.raises(BankError): await require_ordinary_accounts(db,['A1'])
-        with pytest.raises(BankError): await research.bind_shared_account(db,'U2','A1','shared-test:v1')
-        await db.rollback()
-        await research.bind_shared_account(db,'U1','A1','shared-test:v1')
-        from backend.app.services.bank import wealth_demo
-        monkeypatch.setenv('WEALTH_DEMO_TOOLS_ENABLED','true')
-        with pytest.raises(BankError): await wealth_demo.context_owned(db,'U1','old-sandbox')
-        from tests.integration.test_wealth_bank import REAL_BUSINESS_NOW
-        at=await REAL_BUSINESS_NOW(db,'A1')
-        assert abs((datetime.now(timezone.utc)-at).total_seconds())<5
-
 
 @pytest.mark.asyncio
 async def test_transfer_consumes_the_same_cash_and_respects_wealth_hold(store):

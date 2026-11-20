@@ -800,11 +800,16 @@ try{
       task_id:'redemption-chat-task',version:1,nova_session_id:novaSession.session_id,request_id:'redemption-chat-request',
       context_id:'ctx',closed:false,command:{kind:'redeem',products:[{product_id:fund.product_id,product_version:fund.version}],
         amounts_yuan:[],redemption_input:'units',redemption_value:'5.0001',period:'month'},
+      form:{positions_page:{table_data:{object_type:'positions',scope_key:'fixture',rows:[position,secondPosition]},snapshot_id:'layout-holdings'}},
+      view_context:{completed_stages:['holdings'],selected_products:[{position_key:position.position_key}],redemption_inputs:{[position.position_key]:{mode:'units',value:'5.0001',redemption:'standard'}}},
     };
     let activeWealthCard=novaRedemption;
     const novaTransfer={
       chat_task_id:'timing-chat-task',origin_request_id:'timing-chat-request',status:'COLLECTING',
       recipient:'测试收款人',missing_fields:['收款账号'],candidates:[],
+      card:{card_id:'timing-chat-task',card_type:'transfer',version:1,status:'DRAFT',editable:true,cancellable:true,agent_released:false,
+        fields:{recipient:'测试收款人',amount_fen:1500,payer_account_id:'A1',note:'测试',execution_mode:'instant'},
+        options:{candidates:[],payer_accounts:[{option_id:'A1',label:'演示账户',available_fen:500000}]},missing_fields:['收款账号'],bank_plan:null},
       form:{recipient:'测试收款人',amount_yuan:'15.00',payer_account_id:'A1',note:'测试',
         execution_mode:'instant',clear_phone:false,clear_card:false},
     };
@@ -821,13 +826,26 @@ try{
     }}));
     await page.route('**/nova/wealth-sessions/redemption-chat',route=>route.fulfill({json:[activeWealthCard]}));
     await page.route('**/nova/task-sessions/redemption-chat',route=>route.fulfill({json:{
-      session_id:novaSession.session_id,session_version:1,tasks:[novaTransfer],
+      session_id:novaSession.session_id,session_version:1,transfer_tasks:[novaTransfer],collection_cards:[],
     }}));
     await page.route('**/nova/execution-queues/redemption-chat',route=>route.fulfill({json:null}));
     await page.route('**/nova/presentation/redemption-chat',route=>route.fulfill({json:[
       {key:`wealth:${activeWealthCard.task_id}`,label:'理财任务',request_id:activeWealthCard.request_id},
       {key:`transfer:${novaTransfer.chat_task_id}`,label:'转账',request_id:novaTransfer.origin_request_id},
     ]}));
+    await page.route('**/nova/task-sessions/redemption-chat/cards/*/*/changes',async route=>{
+      const changes=route.request().postDataJSON().changes;
+      if(changes.period) activeWealthCard={...activeWealthCard,version:activeWealthCard.version+1,
+        command:{...activeWealthCard.command,period:changes.period}};
+      if(changes.holdings?.length){
+        const input=changes.holdings[0];
+        const key=input.position_key;
+        const view=activeWealthCard.view_context;
+        activeWealthCard={...activeWealthCard,version:activeWealthCard.version+1,view_context:{...view,
+          redemption_inputs:{...view.redemption_inputs,[key]:{mode:input.input_mode,value:input.value??'',redemption:'standard'}}}};
+      }
+      return route.fulfill({json:{wealth_cards:[activeWealthCard]}});
+    });
     const linkedPlans=[];
     await page.route('**/nova/wealth-sessions/redemption-chat/cards/redemption-chat-task',route=>{
       linkedPlans.push(route.request().postDataJSON().execution_plan_id);
@@ -859,6 +877,50 @@ try{
     await timing.getByRole('button',{name:'定时',exact:true}).click();
     assert.equal(await date.inputValue(),'2099-12-30T09:15');
 
+    const multiCard={entry_id:'batch-draft',origin_request_id:'card-turn',kind:'card',
+      title:'银行卡综合操作',action:'card_batch_update',card_id:cards[0].card_id,bank_card:cards[0],
+      card:{card_id:'batch-draft',card_type:'card_operation',version:3,status:'DRAFT',editable:true,cancellable:true,agent_released:false,
+        fields:{card_id:cards[0].card_id,card_label:'演示借记卡',tab:null,status_action:null},
+        options:{tabs:[],status_actions:[]},missing_fields:[],pending_changes:['调整单笔限额','关闭境外渠道'],blocking:null,operation:null}};
+    await page.route('**/bank/nova/conversations/redemption-chat',route=>route.fulfill({json:{...novaSession,
+      messages:[{role:'assistant',content:'请核对卡片设置。',request_id:'card-turn'}],
+    }}));
+    const cardMeta={key:'card:batch-draft',id:'batch-draft',label:'银行卡综合操作',type:'card',
+      destination:'cards',request_id:'card-turn',finished:false};
+    await page.route('**/nova/task-sessions/redemption-chat',route=>route.fulfill({json:{
+      session_id:novaSession.session_id,session_version:1,transfer_tasks:[],collection_cards:[],card_operations:[multiCard],
+    }}));
+    await page.route('**/nova/presentation/redemption-chat',route=>route.fulfill({json:[cardMeta]}));
+    const released=[];
+    await page.route('**/nova/presentation/redemption-chat/release',route=>{
+      released.push(route.request().postDataJSON());
+      return route.fulfill({json:{message:'已人工接管'}});
+    });
+    await page.reload();
+    await page.locator('[data-nova-task="card:batch-draft"]').getByText('关闭境外渠道').waitFor();
+    const beforeRelease=writes.length;
+    await page.getByRole('button',{name:'人工接管',exact:true}).click();
+    const targetRow=page.locator('.card-list > li').filter({hasText:cards[0].card_number});
+    const pendingEdits=targetRow.getByLabel('待办修改');
+    await pendingEdits.getByText('调整单笔限额').waitFor();
+    await pendingEdits.getByText('关闭境外渠道').waitFor();
+    assert.deepEqual(released.map(({key,mode})=>[key,mode]),[['card:batch-draft','manual']]);
+    assert.equal(writes.slice(beforeRelease).filter(path=>//cards/|/operations//.test(path)).length,0);
+    await page.unroute('**/bank/nova/conversations/redemption-chat');
+    await page.unroute('**/nova/task-sessions/redemption-chat');
+    await page.unroute('**/nova/presentation/redemption-chat');
+    await page.route('**/bank/nova/conversations/redemption-chat',route=>route.fulfill({json:{...novaSession,
+      messages:[{role:'assistant',content:'请查看理财任务。',request_id:activeWealthCard.request_id},
+        {role:'assistant',content:'请核对转账草稿。',request_id:novaTransfer.origin_request_id},
+        {role:'assistant',content:longReply,request_id:'long-reply'}],
+    }}));
+    await page.route('**/nova/task-sessions/redemption-chat',route=>route.fulfill({json:{
+      session_id:novaSession.session_id,session_version:1,transfer_tasks:[novaTransfer],collection_cards:[],
+    }}));
+    await page.route('**/nova/presentation/redemption-chat',route=>route.fulfill({json:[
+      {key:'wealth:'+activeWealthCard.task_id,label:'理财任务',request_id:activeWealthCard.request_id},
+      {key:'transfer:'+novaTransfer.chat_task_id,label:'转账',request_id:novaTransfer.origin_request_id},
+    ]}));
     activeWealthCard={...novaRedemption,command:{...novaRedemption.command,kind:'returns',period:'year',products:[]}};
     await page.reload();
     const returnsCard=page.locator(`[data-nova-task="wealth:${activeWealthCard.task_id}"]`);

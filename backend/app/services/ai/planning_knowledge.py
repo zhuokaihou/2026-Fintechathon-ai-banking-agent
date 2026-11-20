@@ -1,8 +1,8 @@
 """Question- and phase-aware grounded generation, without tools or web I/O."""
 import hashlib
 import json
-from pathlib import Path
 from typing import Literal
+from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 from . import debug_trace
@@ -10,16 +10,6 @@ from . import debug_trace
 KNOWLEDGE_PATH = Path(__file__).resolve().parents[2] / 'knowledge' / 'wealth_planning.md'
 START_LINK = '[一键进入理财规划](#nova-start-wealth-planning)'
 UNAVAILABLE = '知识库和当前已授权的本地资料未覆盖这一点，我无法据此补充说明。'
-
-ROUTING_RULES = '''同时判断理财规划对话类型 planning_mode，只依据语义和最近对话，不靠词语匹配：
-offer：必须确认用户希望实际办理投资操作，并逐项核对全部已开放投资功能仍无法承接，才先解释规划作用并邀请进入，不创建任务。仅未决定进入规划、未选产品、未给金额、未完成评估，都不是offer的理由。
-explain：询问理财规划、资产配置模型的作用、理论、算法或相关追问，包括对上一轮解释的指代；询问、假设、拒绝不代表启动。
-start：用户本轮明确要求启动理财规划，或对先前进入邀请作出明确同意。start_quote逐字引用本轮确认原文；历史邀请不是确认。
-none：其他已有功能（产品推荐/详情、持仓、收益、申赎、转账等），以及正常补充已有任务。不能把具体功能降级为规划邀请。
-类别购买/配置诉求已有按类别目标推荐承接，包括可快速赎回、银行理财、债券基金、混合基金、权益基金；产品未选定也先打开类别候选。语气委婉不改变其办理意图。investment_function和investment_category按语义填写。
-只有询问、假设、否定或无法确认希望实际投资操作时，不引导启动规划；说明对应问题或追问需要办理的具体事项。offer必须给出investment_action_quote及unmatched_investment_reason，且investment_function只能为none。
-指名某个产品名称、名称片段或代码的投资/购买需求属于已有目标产品推荐功能，即使名称不完整也应进入名称搜索候选，不归为整体规划邀请；由plan_wealth填写kind=recommend和name_query，不替用户选定具体产品。
-不要将笼统投资愿望等同于启动；明确要求做理财规划则可start，不必重复确认。解释与追问只能使用附件知识库及已授权本地数据，不能联网或用模型记忆补足。'''
 
 
 class Passage(BaseModel):

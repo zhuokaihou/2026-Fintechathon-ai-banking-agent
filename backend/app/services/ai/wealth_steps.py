@@ -3,26 +3,16 @@ from copy import deepcopy
 from decimal import Decimal,InvalidOperation
 
 STAGES = ('match','cash_management','stable','growth','candidates','selected','budget',
-          'amounts','purchase_review','allocation','details','redemption_input','trade')
+          'amounts','purchase_review','allocation','details','holdings','redemption_input','trade')
 LABELS = dict(zip(STAGES, ('匹配条件','活钱候选','稳健候选','进取候选','产品候选','已选产品',
-    '规划资金','申购金额','申购核对','配置建议','交易明细','赎回输入','本人确认与验证')))
+    '规划资金','申购金额','申购核对','配置建议','交易明细','勾选持仓','赎回输入','本人确认与验证')))
 
 
 def sequence(kind):
     if kind == 'planning':
         return ['match','cash_management','stable','growth','selected','budget','allocation','details','trade']
-    if kind in {'redeem','positions'}:return ['redemption_input','trade']
+    if kind in {'redeem','positions'}:return ['holdings','redemption_input','trade']
     return ['match','candidates','selected','amounts','purchase_review','trade']
-
-
-def effective_kind(data):
-    """Use the user's explicit card workflow while it belongs to this request."""
-    kind=data['command']['kind']
-    view=data.get('view_context') or {}
-    if (kind in {'recommend','purchase'} and view.get('workflow')=='planning'
-            and view.get('workflow_request_id')==data.get('request_id')):
-        return 'planning'
-    return kind
 
 
 def parameter_stage(prior,command,fallback=None):
@@ -35,7 +25,7 @@ def parameter_stage(prior,command,fallback=None):
     stages=[];kind=command['kind']
     if command.get('category')!=old.get('category') or command.get('name_query')!=old.get('name_query'):stages.append('match')
     if ids(command.get('products',[]))!=ids(view.get('selected_products',old.get('products',[]))):
-        stages.append('selected' if kind=='planning' else 'redemption_input' if kind=='redeem' else 'candidates')
+        stages.append('selected' if kind=='planning' else 'holdings' if kind=='redeem' else 'candidates')
     field=lambda f:'invest' if f=='investment' else f
     if kind=='planning' and (number(command.get('cash_yuan'))!=number(view.get('cash_yuan',old.get('cash_yuan')))
             or field(command.get('cash_field'))!=field(view.get('cash_field',old.get('cash_field')))):
@@ -60,7 +50,7 @@ def affected(kind, stage):
 
 def reset_data(data, stage, command=None):
     result=deepcopy(data)
-    kind=effective_kind(data)
+    kind=data['command']['kind']
     invalid=affected(kind,stage)
     view=result.setdefault('view_context',{})
     view['completed_stages']=[s for s in view.get('completed_stages',[]) if s not in invalid]
@@ -74,7 +64,7 @@ def reset_data(data, stage, command=None):
     if stage=='match':
         view.update(selected_products=[],visible_products=[],amounts_yuan={})
         cmd.update(products=[],amounts_yuan=[])
-        if command is None:cmd.update(category=None,name_query=None,name_query_quote=None)
+        if command is None:cmd.update(category=None,name_query=None)
     elif command is not None:
         view['selected_products']=deepcopy(cmd.get('products',[]))
     elif stage=='candidates':
@@ -85,6 +75,12 @@ def reset_data(data, stage, command=None):
         remaining=[p for p in view.get('selected_products',[]) if p.get('bucket',buckets.get(p['product_id']))!=stage]
         view['selected_products']=remaining
         cmd['products']=[{k:v for k,v in p.items() if k!='bucket'} for p in remaining]
+    if stage=='holdings':
+        # 回到勾选持仓：已选持仓和各只的赎回输入都重新填写。
+        view['selected_products']=[]
+        cmd['products']=[]
+    if 'redemption_input' in invalid:
+        view['redemption_inputs']={}
     cmd['auto_prepare']=False
     if 'amounts' in invalid:
         view['amounts_yuan']={}
@@ -98,5 +94,17 @@ def reset_data(data, stage, command=None):
     if stage=='budget' and command is not None:
         cmd.update(cash_field=command.get('cash_field'),cash_yuan=command.get('cash_yuan'))
         view.update(cash_field='investment' if cmd['cash_field']=='invest' else cmd['cash_field'],cash_yuan=cmd['cash_yuan'] or '')
+    # 服务端表单随回退失效：回到匹配条件时重新检索；配置方案在其依赖的步骤被回退时作废。
+    form=result.get('form')
+    if form:
+        form=dict(form)
+        if 'match' in invalid:
+            for key in ('candidate_groups','searched','searched_command','baseline'):
+                form.pop(key,None)
+            view['visible_products']=[]
+        if set(invalid) & {'allocation','budget','selected','cash_management','stable','growth'}:
+            form.pop('portfolio',None)
+        form.pop('request_plan',None)
+        result['form']=form
     result['command']=cmd
     return result

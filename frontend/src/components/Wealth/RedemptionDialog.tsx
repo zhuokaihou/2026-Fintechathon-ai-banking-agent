@@ -6,27 +6,40 @@ import InlineRadioGroup from '../InlineRadioGroup';
 import PlanExecution from './PlanExecution';
 import {wealthRequestFailure} from '../../utils/wealthFeedback';
 
-type RedemptionInput = {mode:string;value:string};
-const emptyInput: RedemptionInput = {mode:'units',value:''};
 const inputMethods = [
   {value:'units', label:'按份额'},
   {value:'market_value', label:'按持仓市值（元）'},
   {value:'holding_ratio', label:'按持仓比例（%）'},
 ] as const;
 
-export default function RedemptionDialog({rows,contextId,fixtureOnly,blockedAccounts=[],sessionId,onCompleted,onClose,onActivity,onPrepared,inline=false,initialInput,novaTaskId,autoPrepare=false}:{
-  autoPrepare?:boolean;inline?:boolean;initialInput?:RedemptionInput;novaTaskId?:string;onPrepared?:(id:string)=>Promise<void>;rows:w.PositionRow[];contextId:string;fixtureOnly:boolean;blockedAccounts?:string[];sessionId?:string;onCompleted?:(message:string)=>void;onClose:()=>void;onActivity:()=>void
+type HoldingInput={mode:string;value:string;redemption:string};
+/** serverInputs/onInputCommit：聊天赎回卡上每只持仓的输入存在卡片里，本人与模型改的是同一份，填写表按卡片显示。 */
+export default function RedemptionDialog({rows,contextId,fixtureOnly,blockedAccounts=[],sessionId,onCompleted,onClose,onActivity,onPrepared,inline=false,initialInput,novaTaskId,autoPrepare=false,serverInputs,onInputCommit}:{
+  serverInputs?:Record<string,Record<string,string>>;onInputCommit?:(key:string,input:HoldingInput)=>void;
+  autoPrepare?:boolean;inline?:boolean;initialInput?:{mode:string;value:string;redemption:string};novaTaskId?:string;onPrepared?:(id:string)=>Promise<void>;rows:w.PositionRow[];contextId:string;fixtureOnly:boolean;blockedAccounts?:string[];sessionId?:string;onCompleted?:(message:string)=>void;onClose:()=>void;onActivity:()=>void
 }){
-  const [inputs,setInputs]=useState<Record<string,RedemptionInput>>(()=>initialInput?Object.fromEntries(rows.map(r=>[r.position_key,{...initialInput}])):{});
+  const fromServer=()=>Object.fromEntries(Object.entries(serverInputs??{}).map(([key,value])=>[key,{mode:value.mode??'units',value:value.value??'',redemption:value.redemption??'standard'}]));
+  const [inputs,setInputs]=useState<Record<string,HoldingInput>>(()=>serverInputs?fromServer():initialInput?Object.fromEntries(rows.map(r=>[r.position_key,{...initialInput}])):{});
+  const editing=useRef<string|null>(null);
+  const serverKey=JSON.stringify(serverInputs??null);
+  // 卡片上的输入变了（模型写入或本人在别处修改），填写表随之更新；正在输入的那一项保留本地内容。
+  useEffect(()=>{if(!serverInputs)return;const next=fromServer();setInputs(current=>editing.current&&current[editing.current]?{...next,[editing.current]:current[editing.current]}:next);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[serverKey]);
+  const emptyInput: HoldingInput = {mode:'units',value:'',redemption:'standard'};
   const [result,setResult]=useState<{plan:w.Plan;preview:w.PlanPreview|null}|null>(null);
   const [error,setError]=useState('');const [busy,setBusy]=useState(false);
   const steps=useContext(WealthStepContext);
   const requestId=useRef<string|null>(null);
-  const change=(key:string,input:RedemptionInput)=>{
-    requestId.current=null;
-    setError('');
-    setInputs(current=>({...current,[key]:input}));
-  };
+  // 每只持仓的输入写回卡片，模型读卡时看到与本人相同的填写内容。
+  useEffect(()=>{if(onInputCommit)return;steps?.draft?.({redemption_inputs:Object.fromEntries(rows.filter(row=>inputs[row.position_key]).map(row=>{
+    const input=inputs[row.position_key];
+    return [row.position_key,{product_id:row.product_id,name:row.product_name,mode:input.mode,value:input.value,redemption:input.redemption}];
+  }))});},[inputs,rows,steps?.draft,onInputCommit]);
+  const current=(key:string)=>inputs[key]??{mode:'units',value:'',redemption:'standard'};
+  /** 选择框改动立即写进卡片；数值在输入框失去焦点时写进卡片。 */
+  const commit=(key:string,next:HoldingInput)=>{editing.current=null;onInputCommit?.(key,next);};
+  const change=(key:string,input:HoldingInput)=>{requestId.current=null;setError('');setInputs(current=>({...current,[key]:input}));};
   const parameters=(row:w.PositionRow)=>{
     const input=inputs[row.position_key]??emptyInput;
     if(!/^\d+(\.\d+)?$/.test(input.value)||Number(input.value)<=0)throw new Error(`${row.product_name}：请填写大于零的数字。`);
@@ -64,8 +77,8 @@ export default function RedemptionDialog({rows,contextId,fixtureOnly,blockedAcco
     {!result?<AgentStepCard stage="redemption_input" title="填写赎回数量"><h3>填写要赎回的持仓</h3><p>逐只填写后统一核对并验证。成交后资金即时到账。</p>
       {rows.map(row=>{const input=inputs[row.position_key]??emptyInput;return <article key={row.position_key} className="table-operation-row"><strong>{row.product_name} · {row.account_id} · v{row.product_version}</strong><p>持有 {row.units}份 · 可赎 {row.redeemable_units}份 · 锁定 {row.locked_units} · 占用 {row.held_units}</p>
         <InlineRadioGroup label="输入方式" options={inputMethods} value={input.mode} disabled={busy}
-          onChange={mode=>change(row.position_key,{mode,value:''})} />
-        <label>{input.mode==='units'?'赎回份额':input.mode==='market_value'?'拟赎回市值（元）':'本只持仓比例（%）'}<input aria-label={`${row.position_key}赎回输入`} inputMode="decimal" value={input.value} disabled={busy} onChange={e=>change(row.position_key,{mode:input.mode,value:e.target.value})}/></label>
+          onChange={mode=>{const next={...emptyInput,mode};change(row.position_key,next);commit(row.position_key,next);}} />
+        <label>{input.mode==='units'?'赎回份额':input.mode==='market_value'?'拟赎回市值（元）':'本只持仓比例（%）'}<input aria-label={`${row.position_key}赎回输入`} inputMode="decimal" value={input.value} disabled={busy} onFocus={()=>{editing.current=row.position_key;}} onChange={e=>change(row.position_key,{...input,value:e.target.value})} onBlur={()=>commit(row.position_key,{...current(row.position_key),redemption:'standard'})}/></label>
         {blockedAccounts.includes(row.account_id)&&<p>该账户已有人工接管或暂停任务，暂不可发起赎回。</p>}
       </article>;})}
       <button disabled={busy||!rows.length||rows.some(row=>!inputs[row.position_key]?.value||row.disclosure_version==null||blockedAccounts.includes(row.account_id))} onClick={()=>void prepare()}>{busy?'正在核对全部赎回…':`统一核对${rows.length}只赎回`}</button>

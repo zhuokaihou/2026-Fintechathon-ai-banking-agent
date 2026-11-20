@@ -38,7 +38,7 @@ from .routers.audit import router as audit_router
 from .routers.voice import router as voice_router
 from .routers.scheduled_tasks import router as scheduled_tasks_router
 from .services.orchestration.scheduler import scheduled_transfer_loop, subscription_charge_loop
-from .services.orchestration.wealth_task_worker import loop as wealth_task_loop
+from .services.orchestration.wealth.lifecycle import loop as wealth_task_loop
 from .services.ai.llm import get_mode, get_settings, llm
 
 logging.basicConfig(

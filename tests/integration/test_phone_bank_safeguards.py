@@ -202,7 +202,8 @@ async def test_formatted_phone_and_auto_purpose_from_message(db):
     card = plan["task"]["confirmation_card"]
     assert card["recipient_name"] == "李四"
     assert card["recipient_phone_masked"] == "139****0002"
-    assert card["note"] == "聚餐"
+    # 备注不再按关键词从原话里猜，未填写时使用默认备注。
+    assert card["note"] == "转账"
     assert card["note_source"] == "automatic"
 
 
@@ -295,53 +296,3 @@ async def test_invalid_bank_amount_and_same_account_fail_before_ledger(db):
         )
     assert same.value.code == "SAME_ACCOUNT"
     assert await db.scalar(select(func.count()).select_from(TransactionORM)) == 0
-
-
-@pytest.mark.asyncio
-async def test_authenticated_phone_form_http_uses_same_task_chain(db, monkeypatch):
-    import httpx
-    from sqlalchemy.ext.asyncio import async_sessionmaker
-    from backend.app.main import app
-    from backend.app.database.connection import get_db
-    from backend.app.middleware.auth import get_current_user
-    from backend.app.integrations.bank_api import get_bank_api
-    from backend.app.services.bank import data_service
-
-    monkeypatch.setattr(
-        data_service, "AsyncSessionLocal",
-        async_sessionmaker(db.bind, expire_on_commit=False),
-    )
-    async def database():
-        yield db
-    app.dependency_overrides.update({
-        get_db: database,
-        get_current_user: lambda: {"user_id": "U1"},
-        get_bank_api: lambda: Bank(db),
-    })
-    try:
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://test"
-        ) as client:
-            lookup = await client.post(
-                "/api/v1/users/recipients/phone",
-                json={"phone": "+86 139-0000-0002"},
-            )
-            assert lookup.status_code == 200, lookup.text
-            candidates = lookup.json()
-            assert len(candidates) == 1
-            assert "13900000002" not in candidates[0]["label"]
-            task = await client.post(
-                "/api/v1/tasks/transfers",
-                json={
-                    "request_id": str(uuid4()), "operation_id": str(uuid4()),
-                    "from_account": "A1", "to_account": candidates[0]["account_id"],
-                    "recipient_phone": "+86 139-0000-0002",
-                    "amount": "300.00", "note": None, "note_source": "automatic",
-                },
-            )
-            assert task.status_code == 201, task.text
-            card = task.json()["confirmation_card"]
-            assert card["note"] == "转账"
-            assert card["recipient_phone_masked"] == "139****0002"
-    finally:
-        app.dependency_overrides.clear()

@@ -5,7 +5,6 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP, localcontext
 from .time import BEIJING
 
-CALCULATION_VERSION = "mock-units-v1"
 CALENDAR_VERSION = "mock-cn-2026-v1"
 UNIT = Decimal("0.0001")
 CENT = Decimal("0.01")

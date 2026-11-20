@@ -85,22 +85,10 @@ class OutboxStatus(StrEnum):
     RETRY = "RETRY"
 
 
-TERMINAL_OPERATIONS = {
-    OperationStatus.SUCCEEDED,
-    OperationStatus.FAILED,
-    OperationStatus.CANCELLED,
-    OperationStatus.SUPERSEDED,
-}
 IN_FLIGHT_OPERATIONS = {
     OperationStatus.ACCEPTED,
     OperationStatus.SUBMITTING,
     OperationStatus.PROCESSING,
-}
-TERMINAL_STEPS = {
-    StepStatus.SUCCEEDED,
-    StepStatus.FAILED,
-    StepStatus.CANCELLED,
-    StepStatus.SKIPPED,
 }
 
 OPERATION_TRANSITIONS: dict[OperationStatus, set[OperationStatus]] = {

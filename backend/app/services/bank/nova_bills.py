@@ -59,25 +59,19 @@ def public(row):
     status = row.status
     if status == 'pending' and foundation.utc(row.expires_at) <= utc_now():
         status = 'expired'
-    return dict(action_id=row.action_id, request_id=row.request_id, session_id=row.session_id,
+    view = dict(action_id=row.action_id, request_id=row.request_id, session_id=row.session_id,
                 status=status, title=payload['title'], lines=payload['lines'], fields=payload.get('fields', []),
                 target=workspace_target(payload.get('arguments', {}).get('change', {})),
                 expires_at=foundation.utc(row.expires_at).isoformat(),
                 notice='仅修改本人的账单整理和预测设置，不转账、不退款、不取消订阅或执行扣费。')
+    from ..ai.task_cards.bill import card_view
+    return {**view, 'card': card_view(view, payload)}
 
 
 async def cards(db, user_id, session_id):
     await owned_session(db, user_id, session_id)
     rows = (await db.scalars(select(Action).where(Action.user_id == user_id, Action.session_id == session_id)
                             .order_by(Action.created_at.desc(), Action.action_id).limit(100))).all()
-    return [public(row) for row in reversed(rows)]
-
-
-async def pending_context(db, user_id, session_id):
-    """Internal task-only sessions may predate conversations; absence is empty."""
-    rows = (await db.scalars(select(Action).where(Action.user_id == user_id,
-        Action.session_id == session_id, Action.status == 'pending', Action.expires_at > utc_now())
-        .order_by(Action.created_at.desc(), Action.action_id).limit(10))).all()
     return [public(row) for row in reversed(rows)]
 
 
@@ -262,28 +256,39 @@ async def describe(db, user_id, change):
     return lines, fields
 
 
-async def prepare(db, user_id, session_id, request_id, arguments, selected_tx_id=None):
-    await owned_session(db, user_id, session_id)
+def _with_selection(arguments, selected_tx_id):
     change = arguments.change
     if change.action in {'tags','classification'} and change.tx_id is None:
         if not selected_tx_id:
             raise BankError('请先选择具体流水', 'MISSING_SELECTION', 422)
-        change = change.model_copy(update={'tx_id': selected_tx_id})
-        arguments = arguments.model_copy(update={'change': change})
+        arguments = arguments.model_copy(update={'change': change.model_copy(update={'tx_id': selected_tx_id})})
+    return arguments
+
+
+async def _validated(db, user_id, change):
+    """Describe the change and run the shared validators in a rolled-back savepoint."""
+    lines, fields = await describe(db, user_id, change)
+    savepoint = await db.begin_nested()
+    try:
+        await apply(db, user_id, change)
+    finally:
+        await savepoint.rollback()
+    return lines, fields
+
+
+async def prepare(db, user_id, session_id, request_id, arguments, selected_tx_id=None):
+    await owned_session(db, user_id, session_id)
+    arguments = _with_selection(arguments, selected_tx_id)
+    change = arguments.change
     encoded = arguments.model_dump_json()
     action_id = 'NB-' + hashlib.sha256((user_id + ':' + session_id + ':' + request_id + ':' + encoded).encode()).hexdigest()[:32]
     await foundation.lock_users(db, [user_id])
     existing = await db.get(Action, action_id, populate_existing=True)
     if existing:
         return public(existing)
-    lines, fields = await describe(db, user_id, change)
     # Shared business validators run now and again at confirmation. No preview
     # writes, metadata events, or forecasts escape this savepoint.
-    savepoint = await db.begin_nested()
-    try:
-        await apply(db, user_id, change)
-    finally:
-        await savepoint.rollback()
+    lines, fields = await _validated(db, user_id, change)
     row = Action(action_id=action_id, user_id=user_id, session_id=session_id, request_id=request_id,
                  status='pending', created_at=utc_now(), expires_at=utc_now() + timedelta(minutes=15),
                  payload_ciphertext=conversations._encrypt(json.dumps({
@@ -294,19 +299,53 @@ async def prepare(db, user_id, session_id, request_id, arguments, selected_tx_id
     return public(row)
 
 
-async def decide(db, user_id, session_id, action_id, decision):
+async def _locked(db, user_id, session_id, action_id):
     await owned_session(db, user_id, session_id)
     await foundation.lock_users(db, [user_id])
     row = await db.scalar(select(Action).where(Action.action_id == action_id,
         Action.user_id == user_id, Action.session_id == session_id).with_for_update().execution_options(populate_existing=True))
     if not row:
         raise BankError('账单确认卡不存在', 'BILL_ACTION_NOT_FOUND', 404)
+    return row
+
+
+def _check_version(row, card_version):
+    if card_version is not None and card_version != unpack(row).get('card_version', 0):
+        raise BankError('确认卡内容已更新，请核对最新内容后再操作', 'STALE_CARD_VERSION', 409)
+
+
+async def revise(db, user_id, session_id, action_id, arguments, selected_tx_id=None, card_version=None):
+    """Replace the proposed change on the same pending card; validation and the 15-minute window restart."""
+    row = await _locked(db, user_id, session_id, action_id)
+    if row.status != 'pending' or foundation.utc(row.expires_at) <= utc_now():
+        raise BankError('该确认卡已处理或已过期，请重新生成', 'BILL_ACTION_FINISHED', 409)
+    _check_version(row, card_version)
+    arguments = _with_selection(arguments, selected_tx_id)
+    payload = unpack(row)
+    if arguments.model_dump(mode='json') == payload['arguments']:
+        return public(row), False
+    lines, fields = await _validated(db, user_id, arguments.change)
+    payload.update(arguments=json.loads(arguments.model_dump_json()), title=TITLES[arguments.change.action],
+                   lines=lines, fields=fields, card_version=payload.get('card_version', 0) + 1)
+    row.payload_ciphertext = conversations._encrypt(json.dumps(payload, ensure_ascii=False))
+    row.expires_at = utc_now() + timedelta(minutes=15)
+    await db.commit()
+    return public(row), True
+
+
+async def decide(db, user_id, session_id, action_id, decision, card_version=None):
+    row = await _locked(db, user_id, session_id, action_id)
+    if row.status == 'pending':
+        _check_version(row, card_version)
     if row.status != 'pending':
         if (row.status == 'completed' and decision == 'confirm') or (row.status == 'cancelled' and decision == 'cancel'):
             return public(row)
         raise BankError('该卡片已处理，请重新查询', 'BILL_ACTION_FINISHED', 409)
     if decision == 'cancel':
         row.status = 'cancelled'
+        payload = unpack(row)
+        payload['card_version'] = payload.get('card_version', 0) + 1
+        row.payload_ciphertext = conversations._encrypt(json.dumps(payload, ensure_ascii=False))
     else:
         if foundation.utc(row.expires_at) <= utc_now():
             raise BankError('确认卡已过期，请重新生成', 'BILL_ACTION_EXPIRED', 409)
@@ -314,6 +353,7 @@ async def decide(db, user_id, session_id, action_id, decision):
         arguments = PrepareBillChange.model_validate_json(json.dumps(payload['arguments']))
         result = await apply(db, user_id, arguments.change)
         payload['result'] = jsonable_encoder(result)
+        payload['card_version'] = payload.get('card_version', 0) + 1
         row.payload_ciphertext = conversations._encrypt(json.dumps(payload, ensure_ascii=False))
         row.status = 'completed'
     await db.commit()

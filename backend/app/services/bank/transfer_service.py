@@ -598,6 +598,29 @@ async def transfer_directory(
     }
 
 
+PAYER_TYPE_LABELS = {"savings": "debit", "checking": "debit", "credit": "credit"}
+
+
+async def transfer_payer_accounts(db: AsyncSession, *, subject_user_id: str) -> list[dict]:
+    """本人可作为转账付款方的全部账户（与转账目录的付款账户范围一致，含信用卡）。
+
+    尾号使用与银行确认信息相同的转账卡号；available_fen 与银行执行时的余额校验口径一致。
+    """
+    from .available_funds import available_cash
+    subject = await db.get(UserORM, subject_user_id)
+    if subject is None or subject.status != "active":
+        return []
+    accounts = (await db.scalars(select(AccountORM).where(
+        AccountORM.user_id == subject_user_id, AccountORM.status == "active",
+        AccountORM.account_id.not_in(isolated_account_ids()),
+    ).order_by(AccountORM.account_id))).all()
+    return [{"account_id": account.account_id, "account_type": account.account_type,
+             "label": f"{PAYER_TYPE_LABELS.get(account.account_type, account.account_type)} · "
+                      f"尾号{transfer_card_number(account.account_id)[-4:]}",
+             "available_fen": max(0, await available_cash(db, account.account_id, account.balance_fen))}
+            for account in accounts]
+
+
 async def transfer_funding_accounts(db: AsyncSession, *, subject_user_id: str) -> dict:
     """Bank-owned read of cash available for a relative transfer quote."""
     from .available_funds import available_cash

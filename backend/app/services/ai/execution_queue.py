@@ -3,11 +3,9 @@
 Only the active goal can create a draft. Bank-owned terminal facts, never an LLM
 completion claim or browser event, unlock the next goal. No reordering API.
 """
-import hashlib
 import json
 import time
 from dataclasses import replace
-from uuid import uuid4
 
 from sqlalchemy import update
 
@@ -56,34 +54,6 @@ def public(row, data=None):
                       'request_id':s['request_id']} for s in data['steps']]}
 
 
-def ordered(plan, message):
-    """Stable topological order. Executable text MUST be a real original span."""
-    from .nova import GoalPlanArguments
-    plan = GoalPlanArguments.model_validate(plan).model_dump()
-    goals = plan['goals']
-    used=[]
-    for goal in goals:
-        text = goal.get('source_text')
-        if not text or text not in message:
-            raise ValueError('无法把所有操作可靠对应到本轮原文，请分句说明每项操作；尚未启动队列。')
-        start=-1
-        while True:
-            start=message.find(text,start+1)
-            if start<0:raise ValueError('多个目标引用了重叠原文，请分别明确每项操作；尚未启动队列。')
-            end=start+len(text)
-            if all(end<=a or start>=b for a,b in used):break
-        used.append((start,end))
-        goal['_source_start']=start
-        goal['objective']=text[:200]
-    goals.sort(key=lambda g:g['_source_start'])
-    output = []
-    while goals:
-        ready = next(g for g in goals if set(g['depends_on']) <= {x['goal_id'] for x in output})
-        goals.remove(ready)
-        output.append(ready)
-    return output
-
-
 async def store(context, row, data):
     # A business service may commit its own transaction. Lease ownership is
     # rechecked by CAS, so that commit cannot release another worker's claim.
@@ -103,46 +73,6 @@ async def store(context, row, data):
     return await load(context)
 
 
-async def start(context, plan, *, model=None):
-    row = await load(context)
-    if row:
-        data = unpack(row)
-        if data['request_id'] == context.request_id:
-            if data['original']!=context.original_message:
-                raise conversations.ConversationError('请求编号已用于其他办理指令。',409)
-            return await advance(context, model=model)
-        # A single waiting goal may have settled since the last queue poll.
-        # Reconcile it before rejecting a new goal; never run pending goals here.
-        if data['status']=='waiting' and all(step['status'] in {'waiting','completed'} for step in data['steps']):
-            waiting=[step for step in data['steps'] if step['status']=='waiting']
-            if all(state=='completed' for state in [await observe(context,step) for step in waiting]):
-                await advance(context,model=model)
-                row=await load(context)
-                data=unpack(row)
-        if data['status'] not in TERMINAL:
-            return response(row, [], '当前对话已有未结束的办理队列，请先完成当前操作，或停止后续办理。')
-    try:
-        steps = ordered(plan, context.original_message)
-    except ValueError as error:
-        return {'reply':str(error), 'mode':'model', 'tool_calls':[], 'execution_blocked':True}
-    queue_id = uuid4().hex
-    for step in steps:
-        step.update(status='pending', refs=[], request_id='QUEUE-'+hashlib.sha256(
-            (queue_id+step['goal_id']).encode()).hexdigest()[:40])
-    data = dict(queue_id=queue_id, request_id=context.request_id, status='pending',
-                steps=steps, original=context.original_message, page=context.page.model_dump(mode='json'),
-                _version=row.version if row else 1,
-                message='按以下顺序逐项办理；交易确认与MFA仍由本人在卡片完成。')
-    if row:
-        row = await store(context, row, data)
-    else:
-        row = NovaExecutionORM(conversation_id=context.session_id, user_id=context.user_id,
-                               version=1, payload_ciphertext=encode(data))
-        context.db.add(row)
-        await context.db.commit()
-    return await advance(context, model=model)
-
-
 def response(row, results, text=None):
     data=unpack(row)
     order='\n'.join(f"{i+1}. {conversations.redact(s['objective'])}（{LABELS[s['status']]}）" for i,s in enumerate(data['steps']))
@@ -151,8 +81,8 @@ def response(row, results, text=None):
             'mode':'model', 'tool_calls':[t for r in results for t in r.get('tool_calls',[])],
             'execution_queue':public(row), '_execution_grounded':True,
             'wealth_cards':next((r['wealth_cards'] for r in reversed(results) if 'wealth_cards' in r),[]),
-            **next(({k:r[k] for k in ('session_version','tasks','focus_task_id') if k in r}
-                    for r in reversed(results) if 'tasks' in r),{})}
+            **next(({k:r[k] for k in ('session_version','transfer_tasks') if k in r}
+                    for r in reversed(results) if 'transfer_tasks' in r),{})}
 
 
 def bind(step, result):
@@ -161,17 +91,17 @@ def bind(step, result):
     for card in result.get('wealth_cards',[]):
         if card.get('request_id') == step['request_id']:
             refs.append({'type':'wealth','id':card['task_id']})
-    for task in result.get('tasks',[]):
+    for task in result.get('transfer_tasks',[]):
         if task.get('origin_request_id') == step['request_id']:
             refs.append({'type':'transfer','id':task['chat_task_id']})
     for tool in result.get('tool_calls',[]):
         value=tool.get('result',{})
-        if tool['name']=='preview_card_operation' and not value.get('error'):
-            key=value.get('data',{}).get('operation_id')
-            if key:refs.append({'type':'card','id':key})
-        if tool['name']=='prepare_bill_change' and not value.get('error'):
-            key=value.get('data',{}).get('card',{}).get('action_id')
-            if key:refs.append({'type':'bill','id':key})
+        from .task_cards import card_operation_preview
+        key=card_operation_preview(tool)
+        if key:refs.append({'type':'card','id':key})
+        card=value.get('card') or {}
+        if tool['name']=='manage_task_card' and not value.get('error') and card.get('card_type')=='bill':
+            refs.append({'type':'bill','id':card['card_id']})
     step['refs']=list({(r['type'],r['id']):r for r in refs}.values())
     failed=any(t.get('result',{}).get('error') for t in result.get('tool_calls',[]))
     if failed or result.get('execution_blocked') or result.get('grounding',{}).get('status')=='blocked':
@@ -181,7 +111,7 @@ def bind(step, result):
     # Absence of a card is never proof that a mutation completed.
     if step['completion']!='result' or not result.get('tool_calls'):
         return 'blocked'
-    if any(t['name'] in {'manage_transfer_task','preview_card_operation'} for t in result['tool_calls']):
+    if any(t['name']=='manage_task_card' for t in result['tool_calls']):
         return 'blocked'
     return 'completed'
 
@@ -243,9 +173,9 @@ async def observe(context, step):
         if ref['type']=='wealth':
             states.append(await wealth_state(context,ref['id'],step['completion']))
         elif ref['type']=='transfer':
-            from .transfer_manager import get_session
+            from .nova_session_view import get_session
             view=await get_session(context.db,context.user_id,context.session_id)
-            task=next((t for t in view['tasks'] if t['chat_task_id']==ref['id']),None)
+            task=next((t for t in view['transfer_tasks'] if t['chat_task_id']==ref['id']),None)
             states.append('blocked' if not task or task['status'] in FAILED else
                           'completed' if task['status']=='SUCCEEDED' else 'waiting')
         elif ref['type']=='card':
@@ -271,10 +201,6 @@ async def advance(context, *, model=None):
     """
     row=await load(context)
     if not row:return {'reply':'当前没有多操作队列。','mode':'model','tool_calls':[],'execution_queue':None}
-    from .task_flow import load as load_flow
-    _,flow=await load_flow(context)
-    if flow.get('switch_in_progress'):
-        return response(row,[],'历史任务切换仍在核对，暂不启动下一项操作。')
     data=unpack(row)
     if data['status'] in TERMINAL or data['status']=='blocked':return response(row,[])
     if data.get('lease_until',0)>time.time():return response(row,[],'正在核对当前步骤，请稍候。')
@@ -317,19 +243,20 @@ async def advance(context, *, model=None):
                             if card and card.user_id==context.user_id and card.data.get('command',{}).get('kind')=='positions':
                                 selection=ref['id'];break
                         if selection:break
-                ctx=replace(context, execution_step=True, original_message=step['source_text'],
+                ctx=replace(context, execution_step=True, original_message=data['original'],
                     request_id=step['request_id'],page=PageContext.model_validate(data['page']),
                     session_version=session.version if session else 0,
-                    focus_task_id=None,wealth_task_id=selection,wealth_stage=None,
+                    active_entry_type='wealth' if selection else None,active_entry_id=selection,
                     reference_results=refs,current_tool_results=previous)
-                result=await nova.chat(conversations.redact(step['source_text']),[],model=model,context=ctx)
+                result=await nova.chat(conversations.redact(step['objective']),
+                    [{'role':'user','content':conversations.redact(data['original'])}],model=model,context=ctx)
                 results.append(result)
                 step['reply']=result.get('reply','')
                 step['status']=bind(step,result)
-                if step['status']=='blocked' and ctx.wealth_task_id and not any(t.get('result',{}).get('error') for t in result.get('tool_calls',[])):
-                    reused=next((c for c in result.get('wealth_cards',[]) if c['task_id']==ctx.wealth_task_id),None)
+                if step['status']=='blocked' and selection and not any(t.get('result',{}).get('error') for t in result.get('tool_calls',[])):
+                    reused=next((c for c in result.get('wealth_cards',[]) if c['task_id']==selection),None)
                     if reused and reused.get('command',{}).get('kind') in {'positions','redeem'}:
-                        step['refs']=[{'type':'wealth','id':ctx.wealth_task_id}]
+                        step['refs']=[{'type':'wealth','id':selection}]
                         step['status']='waiting'
                 step['trace']=result.get('tool_calls',[])
                 await references.save(context.db,context.user_id,context.session_id,step['trace'])
@@ -376,5 +303,6 @@ async def focus(context):
     if not step:return context
     wealth=next((r['id'] for r in step['refs'] if r['type']=='wealth'),None)
     transfer=next((r['id'] for r in step['refs'] if r['type']=='transfer'),None)
-    return replace(context,serial_focus_only=True,wealth_task_id=context.wealth_task_id or wealth,
-                   focus_task_id=context.focus_task_id or transfer)
+    return replace(context,serial_focus_only=True,
+                   active_entry_type='transfer' if transfer else 'wealth' if wealth else context.active_entry_type,
+                   active_entry_id=transfer or wealth or context.active_entry_id)

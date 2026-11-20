@@ -4,8 +4,8 @@ from fastapi import FastAPI
 from httpx import AsyncClient, ASGITransport
 from backend.app.routers.wealth_portfolio import router, get_snapshot_source
 from backend.app.middleware.auth import get_current_user
-from backend.app.services.orchestration.wealth_portfolio import FixtureSnapshotSource
-from scripts.generate_wealth_portfolio_fixtures import generate
+from tests.support.wealth_portfolio import FixtureSnapshotSource
+from tests.support.wealth_portfolio_fixtures import generate
 
 def request(*, user='fixture-user', source=True, bad=False):
     app=FastAPI(); app.include_router(router)

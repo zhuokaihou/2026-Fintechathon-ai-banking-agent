@@ -39,6 +39,7 @@ from backend.app.services.orchestration import (
     verify_task,
 )
 from backend.app.services.orchestration.scheduler import execute_due_scheduled_transfers
+from tests.support import sms as sms_support
 
 
 class InProcessBankApi:
@@ -349,7 +350,7 @@ async def test_high_risk_transfer_accepts_sms_code_bound_to_task(db) -> None:
     from backend.app.services.bank import send_sms_challenge
 
     provider = sms.MockSmsProvider()
-    sms.set_sms_provider(provider)
+    sms_support.set_sms_provider(provider)
     try:
         bank = InProcessBankApi(db)
         task = await create_transfer_task(
@@ -389,7 +390,7 @@ async def test_high_risk_transfer_accepts_sms_code_bound_to_task(db) -> None:
         assert executed["outcome"] == "SUCCEEDED"
         assert (await db.get(AccountORM, "A1")).balance == 3500.0
     finally:
-        sms.set_sms_provider(None)
+        sms_support.set_sms_provider(None)
 
 
 @pytest.mark.asyncio

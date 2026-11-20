@@ -55,7 +55,7 @@ async def test_low_reserve_is_exact_and_liquid_product_fills_the_difference():
     assert plan.cash_residual_fen==0
     liquid=sum(p.target_fen for p in plan.advised_positions if p.bucket=='cash_management')
     assert liquid==plan.buckets[0].target_fen and liquid>0
-    from backend.app.services.orchestration.wealth_selection import execution_targets
+    from backend.app.services.orchestration.wealth.targets import execution_targets
     executable,_=execution_targets(plan.model_dump(mode='json'),asset.snapshot.model_dump(mode='json'))
     assert sum(p['target_fen'] for p in executable['selected_positions'])==plan.basis_fen
 

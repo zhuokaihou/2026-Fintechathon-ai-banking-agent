@@ -68,7 +68,7 @@ function LegacyNovaCalendarCard({ task, sessionId, disabled, onUpdated, onActivi
   async function dismiss() {
     if (off) return;
     setBusy(true); setError('');
-    try { onUpdated(await dismissNovaCalendarTask(sessionId, task.entry_id)); }
+    try { onUpdated(await dismissNovaCalendarTask(sessionId, task.entry_id, task.card?.version ?? 0)); }
     catch (err) { setError(errorText(err)); }
     finally { setBusy(false); }
   }

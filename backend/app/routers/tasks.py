@@ -8,31 +8,8 @@ from ..database.connection import get_db
 from ..integrations.authorization import AuthorizationError, CapabilityNotImplemented
 from ..integrations.bank_api import BankApi, BankApiError, get_bank_api
 from ..middleware.auth import get_current_user
-from ..schemas.tasks import (
-    ChatTaskCreate,
-    ConfirmTaskRequest,
-    HumanActionRequest,
-    ModifyTaskRequest,
-    StateEventView,
-    TaskActionRequest,
-    TaskSnapshot,
-    TransferTaskCreate,
-    VerificationRequest,
-)
-from ..services.orchestration import (
-    TaskError,
-    accept_task,
-    cancel_task,
-    claim_task,
-    confirm_task,
-    create_transfer_task,
-    modify_task,
-    reconcile_task,
-    return_task,
-    task_events,
-    task_snapshot,
-    verify_task,
-)
+from ..schemas.tasks import ChatTaskCreate, ConfirmTaskRequest, ModifyTaskRequest, StateEventView, TaskActionRequest, TaskSnapshot, TransferTaskCreate, VerificationRequest
+from ..services.orchestration import TaskError, accept_task, cancel_task, confirm_task, create_transfer_task, modify_task, reconcile_task, task_events, task_snapshot, verify_task
 
 router = APIRouter(prefix="/api/v1/tasks", tags=["transfer-tasks"])
 from ..services.ai.nlu import get_nlu, NLUEngine
@@ -255,45 +232,3 @@ async def reconcile(
         _raise_task_error(error)
 
 
-def _require_operator(current_user: dict) -> None:
-    if current_user.get("role") not in {"operator", "admin"}:
-        raise HTTPException(status_code=403, detail="需要人工处理员权限")
-
-
-@router.post("/{task_id}/human/claim", response_model=TaskSnapshot)
-async def claim(
-    task_id: str,
-    request: HumanActionRequest,
-    current_user: dict = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-) -> TaskSnapshot:
-    _require_operator(current_user)
-    try:
-        return TaskSnapshot(
-            **await claim_task(db, task_id=task_id, **request.model_dump())
-        )
-    except TaskError as error:
-        await db.rollback()
-        _raise_task_error(error)
-
-
-@router.post("/{task_id}/human/return", response_model=TaskSnapshot)
-async def return_to_queue(
-    task_id: str,
-    request: HumanActionRequest,
-    current_user: dict = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-) -> TaskSnapshot:
-    _require_operator(current_user)
-    try:
-        return TaskSnapshot(
-            **await return_task(
-                db,
-                task_id=task_id,
-                operator_id=request.operator_id,
-                request_id=request.request_id,
-            )
-        )
-    except TaskError as error:
-        await db.rollback()
-        _raise_task_error(error)

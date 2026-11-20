@@ -83,9 +83,3 @@ class AuditMiddleware:
                     pass
 
 
-async def log_operation(session_id, user_id, intent, permission_level, action, params, result, decision_chain):
-    """Compatibility entry point. Persistence failure reaches the caller."""
-    from ..services.transaction_service import create_audit_log
-    await create_audit_log(dict(session_id=session_id, user_id=user_id, intent=intent,
-        permission_level=permission_level, action=action, params=params, result=result,
-        decision_chain=decision_chain))

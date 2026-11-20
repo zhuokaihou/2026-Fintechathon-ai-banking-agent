@@ -68,27 +68,3 @@ def capture(user_id: str, request_id: str, enabled: bool, session_id: str | None
         os.replace(tmp, path)
 
 
-def read(user_id: str, request_id: str) -> bytes:
-    path = _path(user_id, request_id)
-    return nova_conversations._decrypt(path.read_text()).encode()
-
-
-def list_recent(user_id: str, session_id: str, limit: int = 20) -> list[dict]:
-    """Find persisted traces for one owned conversation without downloading them."""
-    directory = _root / hashlib.sha256(user_id.encode()).hexdigest()
-    if not directory.is_dir():
-        return []
-    matches = []
-    for path in sorted(directory.glob('*.json.enc'), key=lambda item: item.stat().st_mtime, reverse=True):
-        try:
-            trace = json.loads(nova_conversations._decrypt(path.read_text()))
-        except (ValueError, OSError):
-            continue
-        if trace.get('session_id') == session_id:
-            matches.append({'request_id': trace['request_id'],
-                            'started_at': trace.get('started_at'),
-                            'event_count': len(trace.get('events', [])),
-                            'has_error': any(item.get('stage') == 'error' for item in trace.get('events', []))})
-            if len(matches) >= limit:
-                break
-    return matches

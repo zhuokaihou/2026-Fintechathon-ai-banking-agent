@@ -5,7 +5,7 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy import select
 from tests.integration.test_bills import db, tx, NOW
-from tests.integration.test_nova_bill_insights import setup, call, prepare
+from tests.integration.test_nova_bill_insights import setup, call, prepare, public
 from backend.app.schemas.nova import PageContext
 from backend.app.schemas.bill_features import BudgetUpdate, RecurringPlan
 from backend.app.services.ai import nova
@@ -95,7 +95,7 @@ async def test_structured_preview_fields_preserve_before_after_and_legacy_cards(
     ctx=await setup(db,'把预算设为1000元')
     await bill_budgets.save(db,'U1',BudgetUpdate(month='2026-09',amount_fen=50000));await db.commit()
     response=await prepare(ctx,{'action':'budget','month':'2026-09','amount_fen':100000,'expected_version':1})
-    card=response['data']['card'];field=next(f for f in card['fields'] if f['label']=='预算金额')
+    card=public(response);field=next(f for f in card['fields'] if f['label']=='预算金额')
     assert field=={'label':'预算金额','before':'¥500.00','after':'¥1,000.00'}
     row=await db.get(NovaBillActionORM,card['action_id'])
     payload=nova_bills.unpack(row);payload.pop('fields')

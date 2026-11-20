@@ -1,4 +1,5 @@
 """01方案生命周期handler；纯配置、服务端原契约和原子替换。"""
+import logging
 import secrets
 from copy import deepcopy
 from decimal import Decimal
@@ -19,6 +20,8 @@ from .wealth_portfolio_candidates import CandidateError
 from .wealth_portfolio_store import PortfolioStore,PortfolioRecord
 from .wealth_portfolio_access import PortfolioAccessSource,access_binding
 from .wealth_portfolio_data import digest
+
+logger=logging.getLogger(__name__)
 
 class PortfolioLifecycle:
     def __init__(self,provider: PortfolioModelProvider,store: PortfolioStore,access: PortfolioAccessSource | None):
@@ -154,6 +157,15 @@ class PortfolioLifecycle:
     async def create(self,user_id: str,request: PortfolioCreate) -> PortfolioPlan:
         if request.cash_reserve_fen is not None and request.growth_ratio_ex_cash is not None:
             raise CandidateError('PLANNING_MODEL_RATIO_FIXED',422)
+        # 生成方案时会按需拉取所选产品尚未缓存的净值，这会改变本次请求开头记下的事实指纹，
+        # 使收尾的新鲜度核对失败。此时方案尚未保存，按最新事实从头重算一次即可；再次变化才报给本人。
+        try:return await self._create(user_id,request)
+        except CandidateError as error:
+            if error.code!='PORTFOLIO_FACTS_STALE':raise
+            logger.info('Portfolio facts changed while planning; recalculating once with current facts')
+        return await self._create(user_id,request)
+
+    async def _create(self,user_id: str,request: PortfolioCreate) -> PortfolioPlan:
         grant=await self._access(user_id,request.context_id,True)
         facts,index,now,asset,stamp=await self._facts(user_id,grant)
         await self._candidate_binding(user_id,request,grant,facts)
@@ -218,12 +230,18 @@ class PortfolioLifecycle:
         # are checked below; data/daily and all dynamic snapshot facts remain.
         old['data_versions'].pop('offers_version',None)
         current['data_versions'].pop('offers_version',None)
-        if current!=old:raise CandidateError('PORTFOLIO_FACTS_STALE')
+        if current!=old:
+            # 只记录变化的字段名，便于判断是净值、持仓还是资金变化导致方案失效。
+            logger.info('Portfolio plan stale at execution; changed snapshot fields=%s',
+                        sorted(key for key in set(old)|set(current) if old.get(key)!=current.get(key)))
+            raise CandidateError('PORTFOLIO_FACTS_STALE')
         original=record.metadata['validation_contract']['qualification_context']
         original=original.model_dump(mode='json') if hasattr(original,'model_dump') else original
         present=version_context(facts).model_dump(mode='json')
         for key in ('user_id','source_id','mode','channel','data_version','daily_version','assessment_id','assessment_version'):
-            if present.get(key)!=original.get(key):raise CandidateError('PORTFOLIO_FACTS_STALE')
+            if present.get(key)!=original.get(key):
+                logger.info('Portfolio plan stale at execution; changed qualification field=%s',key)
+                raise CandidateError('PORTFOLIO_FACTS_STALE')
         refs=[ShareReference.model_validate(r) for r in record.metadata['validation_contract']['selected_references']]
         self._qualify(user_id,refs,facts,index,now)
         for row in record.plan.advised_positions:

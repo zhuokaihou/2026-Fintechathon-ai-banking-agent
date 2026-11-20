@@ -5,14 +5,16 @@ import type {ReturnsQuery,WealthReturns,WealthPerformance,ReturnScenario,ReturnP
 import NavPerformanceChart from './NavPerformanceChart';
 import './wealthReturns.css';
 export interface ReturnsPreviewSource {load:(query:ReturnsQuery,scenario:string)=>Promise<WealthReturns>;scenarios:ReturnScenario[];notice:string;scenarioNotice:(scenario:string)=>string;defaultDate:string;actualBank?:boolean}
-interface Props {source:ReturnsPreviewSource;initialProduct?:string;initialPeriod?:ReturnPeriod;initialDate?:string;onClose?:()=>void}
+interface Props {source:ReturnsPreviewSource;initialProduct?:string;initialPeriod?:ReturnPeriod;initialDate?:string;onClose?:()=>void;onPeriodChange?:(period:ReturnPeriod)=>void}
 const periods:readonly RadioOption<ReturnPeriod>[]=[
  {value:'day',label:'昨日收益'},{value:'month',label:'近一月收益'},
  {value:'year',label:'近一年收益'},{value:'cumulative',label:'累计收益'},
 ];
 
-export default function ReturnsView({source,initialPeriod='day',onClose}:Props){
- const [period,setPeriod]=useState<ReturnPeriod>(initialPeriod),[snapshot,setSnapshot]=useState<{period:ReturnPeriod;data:WealthPerformance}|null>(null),[loading,setLoading]=useState(false),[error,setError]=useState('');
+export default function ReturnsView({source,initialPeriod='day',onClose,onPeriodChange}:Props){
+ const [localPeriod,setLocalPeriod]=useState<ReturnPeriod>(initialPeriod),[snapshot,setSnapshot]=useState<{period:ReturnPeriod;data:WealthPerformance}|null>(null),[loading,setLoading]=useState(false),[error,setError]=useState('');
+ const period=onPeriodChange?initialPeriod:localPeriod;
+ const setPeriod=onPeriodChange??setLocalPeriod;
  const data=snapshot?.data;
  const previous=!!snapshot&&(!!error||snapshot.period!==period);
  useEffect(()=>{let live=true;setLoading(true);setError('');

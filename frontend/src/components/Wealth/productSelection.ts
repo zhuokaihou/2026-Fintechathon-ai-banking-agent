@@ -21,6 +21,23 @@ export function toggleProduct(state: ProductSelectionState, candidate: ProductCa
   if (!share) return state;
   return { ...state, items: [...state.items, { candidate, share }] };
 }
+/** 把一只基金设为选中且使用指定份额；同一只基金只保留一种份额，重复指定以最后一次为准（不是切换勾选）。 */
+export function withShare(state: ProductSelectionState, candidate: ProductCandidate, productId: string): ProductSelectionState {
+  const share = validShares(candidate).find(item => item.product_id === productId);
+  if (!share) return state;
+  return { ...state, preferredShares: { ...state.preferredShares, [candidate.family_id]: productId },
+    items: [...state.items.filter(item => item.candidate.family_id !== candidate.family_id), { candidate, share }] };
+}
+/** 按卡片保存的已选产品（份额代码）重建勾选状态；找不到候选的产品略过。 */
+export function selectRefs(state: ProductSelectionState, candidates: ProductCandidate[],
+                           refs: { product_id: string; product_version: number }[]): ProductSelectionState {
+  let next = state;
+  for (const ref of refs) {
+    const candidate = candidates.find(c => c.share_classes.some(s => s.product_id === ref.product_id && s.product_version === ref.product_version));
+    if (candidate) next = withShare(next, candidate, ref.product_id);
+  }
+  return next;
+}
 export function changeShare(state: ProductSelectionState, candidate: ProductCandidate, productId: string): ProductSelectionState {
   const share = validShares(candidate).find(item => item.product_id === productId);
   if (!share) return state;
@@ -28,10 +45,6 @@ export function changeShare(state: ProductSelectionState, candidate: ProductCand
     items: state.items.map(item => item.candidate.family_id === candidate.family_id ? { candidate, share } : item) };
 }
 export const selectionForScope = (state: ProductSelectionState, scopeKey: string) => state.scopeKey === scopeKey ? state : emptyProductSelection(scopeKey);
-export function selectedReferences(state: ProductSelectionState) {
-  return state.items.map(({ candidate, share }) => ({ family_id: candidate.family_id, product_id: share.product_id,
-    product_version: share.product_version, disclosure_version: share.disclosure_version, share_class: share.share_class }));
-}
 export function groupMessage(group: CandidateGroup): string | null {
   switch (group.status) {
     case 'ok': return null;

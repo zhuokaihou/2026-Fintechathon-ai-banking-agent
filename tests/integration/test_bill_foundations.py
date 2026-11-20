@@ -284,9 +284,6 @@ async def test_http_contract_auth_and_nova_metadata(db):
         assert result['data']['tags'][0]['name']=='测试'
         result=await execute_tool({'function':{'name':'list_recurring_records','arguments':'{}'}},context)
         assert result['data']['items']==[]
-        from backend.app.services.ai.nova import offline_business
-        reply=await offline_business('我的周期收支记录',context)
-        assert reply['tool_calls'][0]['name']=='list_recurring_records'
     finally:app.dependency_overrides.pop(get_db,None)
 
 

@@ -9,6 +9,7 @@ from sqlalchemy import select, func
 from backend.app.models.wealth import WealthOrderORM
 from backend.app.models.wealth import WealthConversationORM
 from backend.app.services.ai import wealth_agent as agent
+from backend.app.schemas import wealth_agent as wealth_schemas
 from backend.app.services.ai import task_presentation
 from backend.app.routers.nova import WealthViewContext, wealth_card_view
 from backend.app.schemas.wealth_portfolio_candidates import CandidateFilter
@@ -16,13 +17,14 @@ from backend.app.domain.wealth_portfolio_candidates import ProductIndex, pipelin
 from tests.fixtures.wealth_portfolio_candidates_v1 import fixture_pool, NOW
 from tests.integration.test_nova_wealth import conversation, context, add_assessment
 from tests.integration.test_wealth_bank import store
+from tests.support.wealth_bank import patch_wealth_bank
 
 
 @pytest.fixture
 def bank(monkeypatch):
     bank = SimpleNamespace(assets=AsyncMock(return_value={'context_id':'test'}),
         call=AsyncMock(side_effect=AssertionError('a search must not resolve an exact product or execute')))
-    monkeypatch.setattr(agent, 'HttpWealthBankApi', lambda:bank)
+    patch_wealth_bank(monkeypatch, lambda:bank)
     return bank
 
 
@@ -32,7 +34,7 @@ async def test_new_chat_opens_name_search_without_picking_or_exact_resolution(st
     async with store() as db:
         await conversation(db)
         message = f'我要投资{query}'
-        args = agent.WealthPlanningArguments(kind='recommend', name_query=query, name_query_quote=message)
+        args = wealth_schemas.WealthPlanningArguments(kind='recommend', name_query=query)
         response = await agent.manage(args, replace(context(db), original_message=message))
         card = response['wealth_cards'][0]
         assert card['command']['kind'] == 'recommend'
@@ -50,13 +52,13 @@ async def test_new_chat_opens_name_search_without_picking_or_exact_resolution(st
 async def test_name_query_survives_assessment_and_continues_same_card(store, bank):
     async with store() as db:
         await conversation(db, assessed=False)
-        args = agent.WealthPlanningArguments(kind='recommend', name_query='华夏', name_query_quote='买华夏的基金')
+        args = wealth_schemas.WealthPlanningArguments(kind='recommend', name_query='华夏')
         opened = await agent.manage(args, replace(context(db), original_message='买华夏的基金'))
         card = opened['wealth_cards'][0]
         assert card['assessment_pending'] and card['command']['name_query'] == '华夏'
         add_assessment(db)
         await db.commit()
-        continued = await agent.manage(agent.WealthPlanningArguments(kind='recommend', task_id=card['task_id']),
+        continued = await agent.manage(wealth_schemas.WealthPlanningArguments(kind='recommend', task_id=card['task_id']),
             replace(context(db, 'after-assessment-search'), original_message='继续找候选'))
         assert len(continued['wealth_cards']) == 1
         assert continued['wealth_cards'][0]['command']['name_query'] == '华夏'
@@ -65,14 +67,13 @@ async def test_name_query_survives_assessment_and_continues_same_card(store, ban
 
 
 @pytest.mark.asyncio
-async def test_invented_search_is_dropped_without_inventing_a_product(store, bank):
+async def test_name_search_does_not_select_a_product(store, bank):
     async with store() as db:
         await conversation(db)
-        response = await agent.manage(agent.WealthPlanningArguments(kind='recommend',
-            name_query='华夏', name_query_quote='买华夏'), replace(context(db), original_message='买嘉实'))
-        assert response['wealth_cards'][0]['command']['name_query'] is None
+        response = await agent.manage(wealth_schemas.WealthPlanningArguments(kind='recommend',
+            name_query='华夏'), replace(context(db), original_message='买嘉实'))
+        assert response['wealth_cards'][0]['command']['name_query'] == '华夏'
         assert response['wealth_cards'][0]['command']['products'] == []
-        assert '未能从本轮原文核实' in response['reply']
         bank.call.assert_not_awaited()
 
 
@@ -104,12 +105,9 @@ def test_shared_matcher_handles_multiple_terms_case_and_fullwidth_codes():
     assert partial_code.matched_codes == []
 
 
-def test_model_extracted_name_terms_are_verified_individually_without_inventing_terms():
-    args = agent.WealthPlanningArguments(kind='recommend',name_query='华夏 成长',
-        name_query_quote='华夏的成长基金')
-    assert agent.verified_name_query(args,'我要买华夏的成长基金') == '华夏 成长'
-    args = args.model_copy(update={'name_query':'嘉实 成长'})
-    assert agent.verified_name_query(args,'我要买华夏的成长基金') is None
+def test_name_search_uses_structured_terms_without_source_excerpt():
+    args = wealth_schemas.WealthPlanningArguments(kind='recommend',name_query='华夏 成长')
+    assert agent.validated_name_query(args) == '华夏 成长'
 
 
 @pytest.mark.asyncio
@@ -117,8 +115,8 @@ async def test_manual_handoff_keeps_search_and_user_selection_context(store, ban
     async with store() as db:
         await conversation(db)
         ctx = replace(context(db), original_message='我要买华夏')
-        opened = await agent.manage(agent.WealthPlanningArguments(kind='recommend',
-            name_query='华夏',name_query_quote='买华夏'), ctx)
+        opened = await agent.manage(wealth_schemas.WealthPlanningArguments(kind='recommend',
+            name_query='华夏'), ctx)
         card = opened['wealth_cards'][0]
         selected = {'product_id':'MF002','product_version':1,'name':'本人已选产品'}
         view = WealthViewContext(version=card['version'],search_mode='name',name_query='华夏 成长',

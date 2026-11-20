@@ -28,3 +28,9 @@
 .picker-comparison table { border-collapse: collapse; font-size: 13px; width: 100%; }
 .picker-comparison td, .picker-comparison th { padding: 12px; border-bottom: 1px solid #e0e5ef; text-align: left; vertical-align: top; min-width: 135px; }
 @media (max-width: 680px) { .picker-cards { grid-template-columns: 1fr; } .picker-selection li { align-items: start; flex-wrap: wrap; } }
+
+.bucket-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 8px; }
+.bucket-tab { flex: 1 1 0; min-width: 88px; padding: 8px 12px; font-size: 13px; border: 1px solid #d7dff7; border-radius: 999px; background: #fff; color: #3157e8; cursor: pointer; }
+.bucket-tab.is-ready { border-color: #9fd6b7; }
+.bucket-tab.active { background: #3157e8; border-color: #3157e8; color: #fff; }
+.bucket-tabs + fieldset .picker-group { margin-top: 8px; }

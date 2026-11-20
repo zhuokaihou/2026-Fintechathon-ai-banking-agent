@@ -4,7 +4,6 @@ from copy import deepcopy
 from fractions import Fraction
 import pytest
 from backend.app.domain.wealth_portfolio_allocation import *
-from backend.app.domain.wealth_portfolio_dpp import *
 from backend.app.domain.wealth_portfolio_projection import *
 from backend.app.services.orchestration.wealth_portfolio_model import PortfolioModelProvider
 from backend.app.services.orchestration.wealth_portfolio_candidates import CandidateError
@@ -66,40 +65,10 @@ def test_explicit_p_unrepresentable_and_caps():
     with pytest.raises(ModelError,match='NO_CONFIGURABLE_ASSETS'):allocate(4,0,None)
 
 
-def test_fixed_text_counts_and_idf_no_cross_fields():
-    assert tokens({'objective':'ＡＢＡＢ！Z','strategy':'CD'})=={'ab':2,'ba':1,'z':1,'cd':1}
-    provider,_,facts,_=model_fixture();f,index,now=run(provider.candidates.current('fixture-user'))
-    from backend.app.domain.wealth_portfolio_candidates import pipeline
-    pool=pipeline(index,CandidateFilter(mode='general'),f,'fixture-user',now).family_candidates[:2]
-    pool[0].text_evidence={'objective':'ABAB','strategy':'Z'};pool[1].text_evidence={'objective':'AB','strategy':'Q'}
-    corpus=build_corpus(pool);assert corpus.idf['ab']==1 and corpus.idf['z']==pytest.approx(1+math.log(3/2))
-    assert corpus.counts[pool[0].family_id]['ab']==2
-    textnorm=math.sqrt((1+math.log(2))**2+(1+math.log(3/2))**2*2)
-    assert corpus.vectors[pool[0].family_id]['text:ab']==pytest.approx(math.sqrt(.8)*(1+math.log(2))/textnorm)
-    for v in corpus.vectors.values():assert dot(v,v)==pytest.approx(1)
-
-
 def determinant(A):
     if len(A)==0:return 1.
     if len(A)==1:return A[0][0]
     return sum((-1)**j*A[0][j]*determinant([row[:j]+row[j+1:] for row in A[1:]]) for j in range(len(A)))
-
-
-def test_DPP_matches_independent_determinant_and_stops_duplicates():
-    provider,_,_,_=model_fixture();facts,index,now=run(provider.candidates.current('fixture-user'))
-    from backend.app.domain.wealth_portfolio_candidates import pipeline
-    pool=pipeline(index,CandidateFilter(mode='general'),facts,'fixture-user',now).family_candidates;corpus=build_corpus(pool);result=greedy(corpus,set())
-    chosen=[]
-    for _ in range(3):
-        options={f:determinant([[dot(corpus.vectors[a],corpus.vectors[b]) for b in chosen+[f]] for a in chosen+[f]]) for f in corpus.vectors if f not in chosen}
-        winner=min(options,key=lambda f:(-options[f],f));chosen.append(winner)
-    assert result['items']==chosen and len(result['items'])==3
-    assert result['trace'][1]['residual_squared']<1 and result['trace'][1]['residual_squared']>1e-10
-    repeated=deepcopy(pool[:3])
-    for p in repeated:p.text_evidence=deepcopy(pool[0].text_evidence);p.issuer_identity=pool[0].issuer_identity;p.substantive_category=pool[0].substantive_category
-    c=build_corpus(repeated);assert len(greedy(c,set())['items'])==1 and len(mmr(c,set())['items'])==1
-    assert greedy(c,set())['stop_reason']=='feature_rank_exhausted'
-    assert greedy(c,set())['items']==[min(p.family_id for p in repeated)]
 
 
 def test_projection_non_equal_new_single_zero_cap_and_equal_baseline():
@@ -168,23 +137,6 @@ def test_selected_retained_across_deterministic_batches():
     nxt=run(engine.next_batch('fixture-user',NextBatchRequest(session_id=s['session_id'],expected_version=s['version'],cursor=s['cursor'])))
     assert nxt['session']['pool_version']==version and len(nxt['session']['selected'])==6
 
-def test_asset_missing_zero_unclassified_and_F08_F18_F10_preserved():
-    from backend.app.services.orchestration.wealth_portfolio import FixtureSnapshotSource,build_snapshot
-    from scripts.generate_wealth_portfolio_fixtures import generate
-    for name in ['F08','F18']:
-        s=build_snapshot(generate()[name]['input']['bundle']);assert s.total_assets_fen==1000000
-    assert not build_snapshot(generate()['F10']['input']['bundle']).valuation_complete
-    provider,_,_,b=model_fixture()
-    b['accounts'][0].update(balance_fen=0,available_fen=0);b['summary'].update(cash_balance_fen=0,available_cash_fen=0,total_assets_fen=0)
-    provider.asset_source=FixtureSnapshotSource(b)
-    assert run(provider.plan('fixture-user')).status=='no_configurable_assets'
-    provider,data,facts,b=model_fixture(4,True)
-    b['lots'][0].update(market_value_fen=None,nav=None,nav_date=None)
-    b['summary'].update(positions_market_value_fen=None,total_assets_fen=None,valuation_complete=False,missing_fields=['missing_NAV'])
-    provider.asset_source=FixtureSnapshotSource(b);r=run(provider.plan('fixture-user'));assert r.status=='unavailable' and r.plan is None
-    provider,data,facts,b=model_fixture(4,True);b['lots'][0]['category']='unknown';provider.asset_source=FixtureSnapshotSource(b)
-    r=run(provider.plan('fixture-user'));assert r.metadata['model']['eta']==0 and r.metadata['model']['h'] is None and r.metadata['eta_disabled_reasons']
-
 
 def test_overrisk_holding_maintenance_allowed_no_new_ac_bypass():
     provider,data,facts,b=model_fixture(2,True)
@@ -225,35 +177,12 @@ def test_output_other_share_null_keeps_internal_identity():
     assert item.evidence['default_share']['share_class']=='B'
 
 
-def test_dpp_corpus_data_version_changes_and_no_quadratic_gram():
-    provider,_,_,_=model_fixture();facts,index,now=run(provider.candidates.current('fixture-user'))
-    from backend.app.domain.wealth_portfolio_candidates import pipeline
-    pool=pipeline(index,CandidateFilter(mode='general'),facts,'fixture-user',now).family_candidates
-    selector=DppSelector();selector.select(pool,set(),3);v=selector.last_result['corpus_version'];selector.select(pool,{pool[0].family_id},3)
-    assert selector.builds==1 and selector.last_result['corpus_version']==v
-    changed=deepcopy(pool)
-    for p in changed:p.data_version='new-source-data'
-    selector.select(changed,set(),3);assert selector.builds==2 and selector.last_result['corpus_version']!=v
-    c=selector.corpus(changed);assert isinstance(c.vectors[pool[0].family_id],dict) and not hasattr(c,'gram')
-
-
 def test_normal_time_re_read_does_not_break_pool_version():
     from datetime import timedelta
     provider,_,_,_=model_fixture();e=provider.candidates;r=run(e.candidates('fixture-user',CandidateFilter(mode='general')));s=r['session']
     e.clock=lambda:NOW+timedelta(seconds=1)
     n=run(e.next_batch('fixture-user',NextBatchRequest(session_id=s['session_id'],expected_version=s['version'],cursor=s['cursor'])))
     assert n['items'] and e.indexes.loads==1
-
-
-def test_evaluation_empty_metrics_and_same_pool_baseline_failure():
-    from backend.app.domain.wealth_portfolio_evaluation import evaluate_selector,evaluate_weights
-    empty=evaluate_selector(build_corpus([]),'DPP',set(),set(),0)
-    assert empty['matching_compliance'] is None and empty['qualification_compliance'] is None and empty['display_coverage'] is None and empty['ILAD'] is None
-    fs=[WeightFamily('a','stable',100,[WeightPart('A',100,False,True)]),WeightFamily('b','stable',0,[WeightPart('B',0,True,True)])]
-    out=project_products(fs,600,1000);ev=evaluate_weights({'stable':out},{'a':100,'b':0,'unselected_old':300},1000,{'actual_p':None},None)
-    assert ev['equal_status']=='baseline_infeasible' and ev['equal_adjustment_proxy'] is None
-    assert ev['projection_adjustment_proxy']==pytest.approx(.4)
-    assert evaluate_weights({'stable':out},{},1000,{'actual_p':None},None,False)['projection_adjustment_proxy'] is None
 
 
 def decimal_solve(matrix,vector):
@@ -294,18 +223,6 @@ def test_independent_3d_high_precision_KKT_reference(level):
 def test_no_holding_permission_never_valid_maintain_target():
     with pytest.raises(ModelError,match='HOLDING_PERMISSION_UNPROVEN'):
         project_products([WeightFamily('f','stable',100,[WeightPart('A',100,True,False)])],100,1000)
-
-
-def test_declared_rank_two_and_numerical_kernel_errors():
-    provider,_,_,_=model_fixture();facts,index,now=run(provider.candidates.current('fixture-user'))
-    from backend.app.domain.wealth_portfolio_candidates import pipeline
-    pool=deepcopy(pipeline(index,CandidateFilter(mode='general'),facts,'fixture-user',now).family_candidates[:3])
-    for p in pool:p.issuer_identity='same';p.substantive_category='bond';p.text_evidence={'strategy':'AB'}
-    pool[-1].text_evidence={'strategy':'CD'};c=build_corpus(pool)
-    assert len(greedy(c,set())['items'])==2
-    with pytest.raises(ValueError,match='FEATURE_KERNEL_INVALID'):greedy(Corpus('bad',{'bad':{'x':2}},['x'],{'x':1},{'bad':{}},1),set())
-    for p in pool:p.text_evidence={'strategy':'！ -'}
-    with pytest.raises(ValueError,match='FEATURE_TEXT_EMPTY'):build_corpus(pool)
 
 
 def test_current_page_vs_new_explicit_preference_semantics():

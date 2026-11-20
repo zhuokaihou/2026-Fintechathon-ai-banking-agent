@@ -19,16 +19,6 @@ def month_index(at):
     return at.year * 12 + at.month
 
 
-def next_date(now, day, month_end):
-    for offset in range(3):
-        year, month = divmod(now.year * 12 + now.month - 1 + offset, 12)
-        month += 1
-        last = calendar.monthrange(year, month)[1]
-        at = now.replace(year=year, month=month, day=last if month_end else min(day, last), hour=12, minute=0, second=0, microsecond=0)
-        if at >= now:
-            return at
-
-
 async def save_stream(db, stream_id, values):
     values = {field: utc(value) if isinstance(value, datetime) else value for field, value in values.items()}
     stream = await db.get(Stream, stream_id)

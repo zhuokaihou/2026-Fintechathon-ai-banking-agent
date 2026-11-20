@@ -1,15 +1,13 @@
 import {requestFeedback} from '../utils/requestFeedback';
-import {useTaskField,useTaskPrefill} from './NovaTaskPresentation';
 import { useEffect, useState, type FormEvent } from 'react';
 import * as bank from '../services/bank';
 import * as cakeShop from '../services/cakeShop';
 import * as flowerShop from '../services/flowerShop';
-import { dismissNovaShopTask, linkNovaShopTask, type NovaChatShopTask } from '../services/nova';
+import { cancelNovaTaskCard, changeNovaTaskCard, type NovaChatShopTask } from '../services/nova';
 import { SecondFactor } from './SecondFactor';
 import { formatFen } from '../utils/money';
 
 type ShopKey = 'flower' | 'cake';
-type Product = { product_id: string; name: string; description: string; price_fen: number };
 const SHOP_API = { flower: flowerShop, cake: cakeShop };
 const SHOP_NAMES: Record<ShopKey, string> = { flower: '鲜花店', cake: '蛋糕店' };
 const ORDER_STATUS: Record<string, string> = {
@@ -21,18 +19,24 @@ const yuan = (fen: number) => formatFen(fen);
 const newId = () => crypto.randomUUID?.() ?? `id-${Date.now()}-${Math.random()}`;
 const errorText=requestFeedback;
 
-/** NOVA 下单的店铺订单：信息不全时补全下单；付款由本人在卡片中选择账户、确认并验证。 */
-export default function NovaShopCard({ task, sessionId, accounts, disabled, onUpdated, onActivity }: {
-  task: NovaChatShopTask; sessionId: string; accounts: bank.Account[]; disabled: boolean;
+/** NOVA 的店铺订单卡：字段、商品目录与付款账户都来自统一任务卡视图 task.card，本人与 NOVA 改的是同一张卡。
+ *  提交订单与 NOVA 提交走同一个服务端处理器；付款由本人在卡片中确认并验证。 */
+export default function NovaShopCard({ task, sessionId, disabled, onUpdated, onActivity }: {
+  task: NovaChatShopTask; sessionId: string; disabled: boolean;
   onUpdated: (tasks: NovaChatShopTask[]) => void; onActivity?: () => void;
 }) {
-  const [shop, setShop] = useTaskField<ShopKey | ''>('shop',task.shop ?? '');
-  const [products, setProducts] = useState<Product[]>([]);
-  const [productId, setProductId] = useTaskField('productId',task.prefill.product_id ?? '');
-  const [quantity, setQuantity] = useTaskField('quantity',task.prefill.quantity ? String(task.prefill.quantity) : '');
+  const card = task.card;
+  const fields = card?.fields;
+  const [shop, setShop] = useState<ShopKey | ''>(fields?.shop ?? '');
+  const [productId, setProductId] = useState(fields?.product_id ?? '');
+  const [quantity, setQuantity] = useState(fields?.quantity ? String(fields.quantity) : '');
+  // 卡片版本变化（本人或 NOVA 修改后）时，表单回到卡上的最新内容。
+  useEffect(() => {
+    setShop(task.card?.fields.shop ?? ''); setProductId(task.card?.fields.product_id ?? '');
+    setQuantity(task.card?.fields.quantity ? String(task.card.fields.quantity) : '');
+  }, [task.entry_id, card?.version]);
   const [order, setOrder] = useState(task.order ?? null);
-  const payable = accounts.filter(a => ['savings', 'checking'].includes(a.account_type));
-  const [accountId, setAccountId] = useTaskField('accountId','');
+  const accountId = fields?.payment_account_id ?? '';
   const [request, setRequest] = useState<bank.PaymentRequest | null>(null);
   const [payment, setPayment] = useState<bank.TaskSnapshot | null>(null);
   const [factor, setFactor] = useState<bank.SecondFactor | null>({ method: 'totp' });
@@ -40,17 +44,8 @@ export default function NovaShopCard({ task, sessionId, accounts, disabled, onUp
   useEffect(()=>{const clear=()=>setCode('');window.addEventListener('nova-clear-verification',clear);return()=>window.removeEventListener('nova-clear-verification',clear);},[]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(task.notice ?? '');
-  useTaskPrefill({...task.prefill,shop:task.shop},{product_id:v=>setProductId(String(v??'')),quantity:v=>setQuantity(String(v??'')),shop:v=>{if(v==='flower'||v==='cake')setShop(v);}});
 
   useEffect(() => { setOrder(task.order ?? null); }, [task.order?.order_id, task.order?.status]);
-  useEffect(() => { if (!accountId && payable[0]) setAccountId(payable[0].account_id); }, [accounts]);
-  // 表单阶段读取所选店铺的商品目录。
-  useEffect(() => {
-    if (order || !shop) return;
-    let live = true;
-    SHOP_API[shop].products().then(items => { if (live) setProducts(items); }).catch(err => { if (live) setError(errorText(err)); });
-    return () => { live = false; };
-  }, [shop, order?.order_id]);
   // 待付款订单读取银行付款申请，付款以银行状态为准。
   useEffect(() => {
     if (!order?.payment_request_id || order.status !== 'PENDING_PAYMENT') return;
@@ -61,7 +56,9 @@ export default function NovaShopCard({ task, sessionId, accounts, disabled, onUp
   }, [order?.payment_request_id, order?.status]);
 
   const off = busy || disabled;
-  const product = products.find(item => item.product_id === productId);
+  // 商品目录只用卡片上的选项；换了店铺但尚未保存时，按卡上该店铺的选项显示（保存后服务端给出新目录）。
+  const products = shop && shop === fields?.shop ? card?.options.products ?? [] : [];
+  const product = products.find(item => item.option_id === productId);
   const count = Number(quantity);
   const validCount = Number.isInteger(count) && count >= 1 && count <= 20;
 
@@ -75,17 +72,33 @@ export default function NovaShopCard({ task, sessionId, accounts, disabled, onUp
     const latest = await SHOP_API[task.shop].order(order.order_id);
     setOrder({ ...order, status: latest.status });
   };
-
+  /** 只提交本人改动的字段；submit=true 时按卡上内容提交订单。 */
+  const save = (submit: boolean) => act(async () => {
+    if (!card) return;
+    const set: Record<string, unknown> = {}, clear: string[] = [];
+    if (shop && shop !== (fields?.shop ?? '')) set.shop = shop;
+    if (productId !== (fields?.product_id ?? '')) { if (productId) set.product_id = productId; else clear.push('product_id'); }
+    if (quantity !== (fields?.quantity ? String(fields.quantity) : '')) { if (quantity) set.quantity = count; else clear.push('quantity'); }
+    if (!submit && !Object.keys(set).length && !clear.length) return;
+    const result = await changeNovaTaskCard(sessionId, 'shop', task.entry_id, card.version,
+      { ...(Object.keys(set).length ? { set } : {}), ...(clear.length ? { clear } : {}), ...(submit ? { submit: true } : {}) } as never);
+    onUpdated(result.shop_tasks ?? []);
+  });
+  const changeShop = (value: ShopKey) => act(async () => {
+    if (!card) return;
+    setShop(value); setProductId('');
+    const result = await changeNovaTaskCard(sessionId, 'shop', task.entry_id, card.version, { set: { shop: value } });
+    onUpdated(result.shop_tasks ?? []);
+  });
+  const changePayer = (value: string) => act(async () => {
+    if (!card) return;
+    const result = await changeNovaTaskCard(sessionId, 'shop', task.entry_id, card.version, { set: { payment_account_id: value } });
+    onUpdated(result.shop_tasks ?? []);
+  });
   const submitOrder = (event: FormEvent) => {
     event.preventDefault();
-    void act(async () => {
-      if (!shop || !product || !validCount) return;
-      const created = await SHOP_API[shop].createOrder({ product_id: product.product_id, quantity: count, idempotency_key: newId() });
-      onUpdated(await linkNovaShopTask(sessionId, task.entry_id, shop, created.order_id));
-      setOrder({ order_id: created.order_id, product_id: created.product_id, product_name: created.product_name,
-        quantity: created.quantity, unit_price_fen: created.unit_price_fen, total_fen: created.total_fen,
-        status: created.status, payment_request_id: created.payment_request_id });
-    });
+    if (!shop || !product || !validCount) return;
+    void save(true);
   };
   const advance = async (next: bank.TaskSnapshot) => {
     // 与银行页一致：本人授权后由银行受理；需要强验证时停在验证步骤。
@@ -104,7 +117,9 @@ export default function NovaShopCard({ task, sessionId, accounts, disabled, onUp
     if (!request) return;
     await bank.rejectPaymentRequest(request); setRequest(null); await refreshOrder();
   });
-  const dismiss = () => act(async () => { onUpdated(await dismissNovaShopTask(sessionId, task.entry_id)); });
+  const dismiss = () => act(async () => {
+    onUpdated((await cancelNovaTaskCard(sessionId, 'shop', task.entry_id, card?.version ?? 0)).shop_tasks ?? []);
+  });
 
   const allowed = payment?.allowed_actions ?? [];
   const shopName = (task.shop && SHOP_NAMES[task.shop]) || (shop && SHOP_NAMES[shop]) || '店铺';
@@ -115,11 +130,11 @@ export default function NovaShopCard({ task, sessionId, accounts, disabled, onUp
     </div></div>
 
     {!order && <form className="nova-collection-form" onSubmit={submitOrder}>
-      {!task.shop && <label>店铺<select value={shop} disabled={off} onChange={e => { setShop(e.target.value as ShopKey); setProductId(''); }}>
+      {!task.shop && <label>店铺<select value={shop} disabled={off} onChange={e => void changeShop(e.target.value as ShopKey)}>
         <option value="">请选择店铺</option><option value="flower">鲜花店</option><option value="cake">蛋糕店</option></select></label>}
       <label>商品<select value={productId} disabled={off || !shop} onChange={e => setProductId(e.target.value)}>
         <option value="">{shop ? '请选择商品' : '请先选择店铺'}</option>
-        {products.map(item => <option key={item.product_id} value={item.product_id}>{item.name} · {yuan(item.price_fen)}</option>)}</select></label>
+        {products.map(item => <option key={item.option_id} value={item.option_id}>{item.label} · {yuan(item.price_fen)}</option>)}</select></label>
       {product && <p className="hint">{product.description}</p>}
       <label>数量（1-20）<input type="number" min={1} max={20} step={1} value={quantity} disabled={off} placeholder="请输入数量" onChange={e => setQuantity(e.target.value)} /></label>
       {product && validCount && <p>合计 <strong>{yuan(product.price_fen * count)}</strong></p>}
@@ -136,8 +151,9 @@ export default function NovaShopCard({ task, sessionId, accounts, disabled, onUp
         <li><span>合计</span><span><strong>{yuan(order.total_fen)}</strong></span></li>
       </ul>
       {order.status === 'PENDING_PAYMENT' && !payment && request && ['PENDING', 'ACCEPTED'].includes(request.status) && <div className="nova-transfer-review">
-        <label>付款账户<select value={accountId} disabled={off} onChange={e => setAccountId(e.target.value)}>
-          {payable.map(a => <option key={a.account_id} value={a.account_id}>{a.card_number}</option>)}</select></label>
+        <label>付款账户<select value={accountId} disabled={off || !card?.payment_editable} onChange={e => void changePayer(e.target.value)}>
+          {(card?.options.payment_accounts ?? []).map(a => <option key={a.option_id} value={a.option_id}>
+            {a.label}{a.available_fen !== null ? ` · 可用 ${yuan(a.available_fen)}` : ''}</option>)}</select></label>
         <p className="hint">收款方：{request.requester_name}。下一步由银行生成付款单并评估风险，尚不会扣款。</p>
         <div className="nova-transfer-actions">
           <button type="button" className="secondary" disabled={off} onClick={() => void declineOrder()}>不付款</button>

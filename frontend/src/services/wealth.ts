@@ -65,14 +65,10 @@ export interface AssetSummary {
 }
 export interface DailyMetric { status: 'ok' | 'unavailable' | 'not_applicable'; label: string; value_percent: string | null;
   date: string | null; previous_date: string | null; reason: string | null; source: string }
-export interface CancellationEligibility { operation_id: string; eligibility: 'ALLOWED' | 'DENIED' | 'UNKNOWN'; reason: string;
-  order_digest: string; version_id: string; deadline: string | null; consequence: string }
-export interface OrderRow extends Order { object_type: 'orders'; product_id: string; product_version: number; product_name: string }
 export interface PositionRow { object_type: 'positions'; position_key: string; account_id: string; product_id: string; product_version: number;
   product_name: string; disclosure_version: number | null; share_class: string | null; lot_ids: string[]; lots: Assets['lots'];
   units: string; redeemable_units: string; held_units: string; locked_units: string; market_value_fen: number | null;
   unrealized_pnl_fen: number | null; cost_fen: number; total_ratio: string | null; nav: string | null; nav_date: string | null; daily_metric: DailyMetric | null }
-export interface OrderTableData { object_type: 'orders'; scope_key: string; rows: OrderRow[] }
  export interface PositionTableData { object_type: 'positions'; scope_key: string; rows: PositionRow[]; business_date?:string }
 export interface Assessment { assessment_id: string; capacity_level: number; purchase_allowed: boolean; confirmed: boolean; expires_at: string }
 export interface Questionnaire { version: string; profile_version: number; daily_limit?: number|null; rolling_year_limit?: number|null; notice?: string; questions: { id: string; title: string; options: string[] }[] }
@@ -85,18 +81,12 @@ export interface Preview { authorization_id: string; authorization_status: strin
   estimated_nav: string | null; estimated_nav_date: string | null; pricing_date: string; confirm_date: string; cash_date: string; expires_at: string }
 export interface PlanRequest { kind: 'new_cash' | 'adjustment'; account_id: string; version: number; budget_fen: number;
   reserve_fen: number | null; horizon_days: number; excluded_products: string[]; budget_source?: 'bank_available_cash' | 'user_specified' }
-export interface VerificationMode { mode: 'UNIFIED_MFA'; methods: ('totp' | 'sms')[]; sms_simulated: boolean; simulated: boolean; replacement_required: boolean }
 export interface PlanPreview { verification_reference_id: string; plan_id: string; version: number; items: Preview[] }
 export interface Plan { plan_id: string; version: number; status: string; stage: string; next_action?: string; last_error?:{code:string;message:string}; request: PlanRequest;
   history?: { version: number; stage: string; items: { command: Command; status: string; bank_result?: Order }[] }[];
   diagnostic?: { note: string; goal_shortfall_fen: number; allocation: { category: string; current_fen: number; target_percent: number; target_fen: number; difference_fen: number }[] };
   configuration: { investment_fen: number; retained_cash_fen: number; unallocated_fen: number; estimated_fee_fen?:number|null; account_remaining_cash_fen?:number; summary?:string[] };
   items: { command: Command; reason: string; status: string; bank_result?: Order }[] }
-export interface ExternalAsset { asset_id: string; label: string; category: string; amount_fen: number; currency: string }
-export interface Goal { goal_id: string; version: number; title: string; amount_fen: number; due_date: string; liquidity: string; priority: number;
-  allocations: { asset_ref: string; amount_fen: number }[] }
-export interface Profile { version: number; data: { monthly_income_fen?: number; monthly_expenses_fen?: number;
-  liabilities_fen?: number; external_assets?: ExternalAsset[]; updated_at?: string }; goals: Goal[] }
 export interface ChatReply { mode: string; kind: string; message: string; session_id?: string; version?: number;
   requirement_card?: {version:number;bank_cash:{available_fen:number;account_id:string;as_of:string}|null;fields:Record<string,{state:string;value?:unknown;resolved_fen?:number;resolved_days?:number;quote?:string}>};
   client_message_id?: string;

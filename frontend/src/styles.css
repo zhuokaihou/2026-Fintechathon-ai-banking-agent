@@ -189,6 +189,8 @@ button:not(:disabled):hover { transform: translateY(-1px); }
 .nova-card-actions button { min-height: 32px; padding: 5px 10px; border-radius: 999px; font-size: 12px; }
 .nova-card-actions button[aria-pressed="true"] { background: #2459cd; border-color: #2459cd; color: #fff; }
 .nova-card-actions button.card-danger:not([aria-pressed="true"]) { color: #b42318; border-color: #efccc9; }
+.nova-card-pending { color: #d97706; }
+.nova-card-actions button[aria-pressed="true"] .nova-card-pending { color: #fde68a; }
 .nova-collection-form > label { display: grid; gap: 5px; font-size: 13px; }
 .nova-collection-form input:not([type="checkbox"]), .nova-collection-form select { width: 100%; }
 .nova-collection-form fieldset { display: grid; gap: 6px; min-width: 0; border: 1px solid #d9e2ff; border-radius: 8px; }

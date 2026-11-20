@@ -117,73 +117,6 @@ async def test_all_day_timezone_dst_and_invalid_or_foreign_queries(store):
 
 
 @pytest.mark.asyncio
-async def test_offline_dates_names_and_multiple_matches(store, monkeypatch):
-    await seed()
-    monkeypatch.setattr(calendar_tools, 'utc_now', lambda: datetime(2026, 10, 14, 1, tzinfo=timezone.utc))
-    async with store() as db:
-        for question in ('明天有什么规划？', '2026年10月15日有什么安排？', '这一天有什么规划？'):
-            reply = await nova.chat(question, [], context=ctx(db))
-            assert reply['mode'] == 'offline' and reply['tool_calls'][0]['name'] == 'list_calendar_events'
-            assert '项目答辩' in reply['reply']
-        reply = await nova.chat('项目答辩什么时候举行？', [], context=ctx(db))
-        assert [c['name'] for c in reply['tool_calls']] == ['search_calendar_events', 'get_calendar_event']
-        assert '2026-10-15T09:00:00+08:00' in reply['reply']
-        await events.create_event('U1', CalendarEventCreate(title='项目答辩第二场', starts_at='2026-10-20T09:00:00+08:00'))
-        reply = await nova.chat('项目答辩什么时候举行？', [], context=ctx(db))
-        assert '多个匹配' in reply['reply'] and len(reply['tool_calls']) == 1
-        assert not (await nova.chat('删除明天的日程', [], context=ctx(db)))['tool_calls']
-
-
-@pytest.mark.asyncio
-async def test_authenticated_calendar_tool_loop_and_page_validation(store, monkeypatch):
-    point, _ = await seed()
-    class Model:
-        async def generate_structured(self, **kwargs):
-            schema = kwargs['schema']
-            if schema is nova_runtime.DependencyDecision:
-                return SimpleNamespace(data=schema(depends_on_prior_task=False, reason='独立查询'))
-            if schema is nova_runtime.ToolSelection:
-                assert point['event_id'] in json.dumps(kwargs['messages'])
-                assert 'user_id' not in json.dumps(kwargs['messages'])
-                return SimpleNamespace(data=schema(tool_names=['get_calendar_event']))
-            assert schema is nova_runtime.ToolPlan
-            return SimpleNamespace(data=schema(calls=[nova_runtime.PlannedCall(name='get_calendar_event', arguments={})]))
-        async def generate_with_tools(self, **kwargs):
-            return SimpleNamespace(data={'role': 'assistant', 'content': None, 'tool_calls': []})
-        async def generate_text(self, **kwargs):
-            assert any('"total": 1' in message['content'] for message in kwargs['messages'])
-            return SimpleNamespace(data='项目答辩10月15日上午9点举行。')
-    monkeypatch.setenv('LLM_MODE', 'model')
-    monkeypatch.setenv('LLM_API_KEY', 'test-secret')
-    model = Model()
-    monkeypatch.setattr(nova, 'llm', model)
-    monkeypatch.setattr(nova_runtime, 'llm', model)
-    app = FastAPI()
-    app.include_router(router)
-    async def get_session():
-        async with store() as db:
-            yield db
-    app.dependency_overrides[get_db] = get_session
-    try:
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
-            assert (await client.post('/api/v1/nova/chat', json={'message': '日程'})).status_code == 401
-            client.headers['Authorization'] = 'Bearer ' + create_access_token({'sub': 'U1'})
-            calendar = {'visible_month': '2026-10', 'selected_date': '2026-10-15', 'selected_event': {
-                'event_id': point['event_id'], 'starts_at': '2026-10-15T01:00:00Z'}}
-            reply = await client.post('/api/v1/nova/chat', json={'message': '这个活动什么时候举行？', 'page_context': {'page': 'thirdParty', 'calendar': calendar}})
-            assert reply.status_code == 200 and '项目答辩' in reply.json()['reply']
-            assert reply.json()['reply'] == '项目答辩10月15日上午9点举行。'
-            assert 'grounding' not in reply.json()
-            for patch in ({'timezone': 'bad-zone'}, {'selected_date': '2026-02-30'}, {'user_id': 'U2'},
-                          {'selected_event': {'event_id': point['event_id'], 'starts_at': '2026-10-15T09:00:00'}}):
-                assert (await client.post('/api/v1/nova/chat', json={'message': '日程', 'page_context': {
-                    'page': 'thirdParty', 'calendar': {**calendar, **patch}}})).status_code == 422
-            assert (await client.post('/api/v1/nova/chat', json={'message': '日程', 'page_context': {'page': 'home', 'calendar': calendar}})).status_code == 422
-    finally:
-        pass
-
-
-@pytest.mark.asyncio
 async def test_detail_uses_local_day_and_default_future_scope_does_not_hide_saved_records(store, monkeypatch):
     late = await events.create_event('U1', CalendarEventCreate(title='凌晨活动', starts_at='2026-10-15T23:00:00Z'))
     past = await events.create_event('U1', CalendarEventCreate(title='历史答辩', starts_at='2025-01-01T09:00:00Z'))
@@ -209,7 +142,7 @@ async def test_detail_uses_local_day_and_default_future_scope_does_not_hide_save
 async def test_calendar_mutation_requires_user_confirmation_and_supports_bulk_filter(store):
     from dataclasses import replace
     from backend.app.middleware.auth import get_current_user
-    from backend.app.services.ai.transfer_manager import get_session
+    from backend.app.services.ai.nova_session_view import get_session
     from backend.app.services.bank import nova_conversations
 
     async with store() as db:
@@ -217,14 +150,19 @@ async def test_calendar_mutation_requires_user_confirmation_and_supports_bulk_fi
         def at(request_id):
             return replace(ctx(db), session_id=session_id, request_id=request_id)
 
-        add = await nova.execute_tool(call('manipulate_calender_event', {
-            'action': 'add', 'title': '项目会', 'start_date': '2026-10-15', 'start_time': '09:00',
-            'end_time': '10:00'}), at('R1'))
-        assert add['task_opened'] and await db.scalar(select(func.count()).select_from(CalendarEventORM)) == 0
-        updated = await nova.execute_tool(call('manipulate_calender_event', {
-            'action': 'add', 'task_entry_id': add['entry_id'], 'location': '一号会议室'}), at('R1-update'))
-        assert updated['task_updated'] and updated['entry_id'] == add['entry_id']
-        assert updated['changes']['location'] == '一号会议室'
+        def card(action, payload, card_id=None):
+            arguments = {'card_type': 'calendar', 'action': action, 'calendar': payload}
+            if card_id:
+                arguments['card_id'] = card_id
+            return call('manage_task_card', arguments)
+
+        add = await nova.execute_tool(card('create', {'action': 'add', 'set': {
+            'title': '项目会', 'start_date': '2026-10-15', 'start_time': '09:00', 'end_time': '10:00'}}), at('R1'))
+        assert add['card']['fields']['title'] == '项目会', add
+        assert await db.scalar(select(func.count()).select_from(CalendarEventORM)) == 0
+        updated = await nova.execute_tool(card('update', {'set': {'location': '一号会议室'}}, add['card_id']), at('R1-update'))
+        assert updated['card_id'] == add['card_id'] and updated['changed'] == ['地点']
+        assert updated['card']['fields']['location'] == '一号会议室'
 
         app = FastAPI()
         app.include_router(router)
@@ -234,24 +172,38 @@ async def test_calendar_mutation_requires_user_confirmation_and_supports_bulk_fi
         app.dependency_overrides[get_db] = use_db
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
             base = f"/api/v1/nova/task-sessions/{session_id}/calendar-tasks/"
-            response = await client.post(base + add['entry_id'] + '/confirm', json={'changes': {}})
+            # 本人在卡片上改结束时间：与模型修改走同一个接口和处理器。
+            cards = f"/api/v1/nova/task-sessions/{session_id}/cards/calendar/"
+            edited = await client.post(cards + add['card_id'] + '/changes', json={
+                'request_id': 'user-edit-1', 'card_version': updated['card']['version'],
+                'changes': {'set': {'end_time': '10:30'}}})
+            assert edited.status_code == 200, edited.text
+            stale = await client.post(base + add['card_id'] + '/confirm', json={'card_version': updated['card']['version']})
+            assert stale.status_code == 409
+            response = await client.post(base + add['card_id'] + '/confirm', json={'card_version': edited.json()['card']['version']})
             assert response.status_code == 200, response.text
             assert len(response.json()['calendar_tasks'][0]['result']) == 1
+            assert response.json()['calendar_tasks'][0]['card']['status'] == 'COMPLETED'
+            created = await db.scalar(select(CalendarEventORM).where(CalendarEventORM.user_id == 'U1'))
+            assert events.utc(created.ends_at).astimezone(__import__('zoneinfo').ZoneInfo('Asia/Shanghai')).strftime('%H:%M') == '10:30'
+
             assert await db.scalar(select(func.count()).select_from(CalendarEventORM)) == 1
             await events.create_event('U1', CalendarEventCreate(title='项目会', starts_at='2026-10-16T09:00:00+08:00'))
             await events.create_event('U2', CalendarEventCreate(title='项目会', starts_at='2026-10-17T09:00:00+08:00'))
-            modify = await nova.execute_tool(call('manipulate_calender_event', {
-                'action': 'modify', 'match_title': '项目会', 'start_time': '11:00'}), at('R2'))
-            assert modify['matched_count'] == 2
-            assert all(item['starts_at_local'][11:16] == '09:00' for item in modify['targets'])
-            response = await client.post(base + modify['entry_id'] + '/confirm', json={'changes': {}})
+            modify = await nova.execute_tool(card('create', {'action': 'modify', 'targets': {'match_title': '项目会'},
+                                                                'set': {'start_time': '11:00'}}), at('R2'))
+            targets = modify['card']['options']['targets']
+            assert len(targets) == 2
+            assert all(item['starts_at_local'][11:16] == '09:00' for item in targets if item['starts_at_local'][:10] == '2026-10-16')
+            response = await client.post(base + modify['card_id'] + '/confirm', json={'card_version': modify['card']['version']})
             assert response.status_code == 200, response.text
             ours = (await db.scalars(select(CalendarEventORM).where(CalendarEventORM.user_id == 'U1'))).all()
             assert all(events.utc(item.starts_at).astimezone(__import__('zoneinfo').ZoneInfo('Asia/Shanghai')).hour == 11 for item in ours)
-            remove = await nova.execute_tool(call('manipulate_calender_event', {
-                'action': 'delete', 'match_title': '项目会', 'match_time': '11:00'}), at('R3'))
-            assert remove['matched_count'] == 2
-            response = await client.post(base + remove['entry_id'] + '/confirm', json={'changes': {}})
+            remove = await nova.execute_tool(card('create', {'action': 'delete', 'targets': {
+                'match_title': '项目会', 'match_time': '11:00'}}), at('R3'))
+            assert len(remove['card']['options']['targets']) == 2
+            assert remove['card']['editable'] is False
+            response = await client.post(base + remove['card_id'] + '/confirm', json={'card_version': remove['card']['version']})
             assert response.status_code == 200, response.text
             assert len((await get_session(db, 'U1', session_id))['calendar_tasks']) == 3
             assert await db.scalar(select(func.count()).select_from(CalendarEventORM).where(CalendarEventORM.user_id == 'U1')) == 0

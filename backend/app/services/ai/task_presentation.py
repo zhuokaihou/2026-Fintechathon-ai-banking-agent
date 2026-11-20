@@ -47,7 +47,7 @@ async def save_draft(ctx,key,draft):
 
 
 async def continuation_entry(ctx, kind):
-    if not ctx or ctx.task_switch_approved or ctx.execution_step or ctx.active_entry_type != kind:
+    if not ctx or ctx.execution_step or ctx.active_entry_type != kind:
         return None
     session=await ctx.db.get(NovaSessionORM,ctx.session_id,populate_existing=True)
     if not session or session.user_id!=ctx.user_id:
@@ -72,7 +72,7 @@ async def continuation_entry(ctx, kind):
 
 
 def replace_or_append(entries, entry, ctx, kind):
-    if getattr(ctx,'active_entry_type',None)==kind and ctx.active_entry_id and not ctx.task_switch_approved and not ctx.execution_step:
+    if getattr(ctx,'active_entry_type',None)==kind and ctx.active_entry_id and not ctx.execution_step:
         old=next((item for item in entries if item.get('entry_id')==ctx.active_entry_id
                   and not item.get('closed') and not item.get('agent_released')),None)
         if old:
@@ -87,7 +87,8 @@ async def released(ctx):
 
 
 async def inventory(ctx):
-    from .transfer_manager import get_session, ManagerError
+    from .transfer_manager import ManagerError
+    from .nova_session_view import get_session
     _, data = await task_flow.load(ctx)
     result = []
     try:
@@ -97,12 +98,14 @@ async def inventory(ctx):
             raise
         view = {}
     for kind, (group, field, title, destination) in GROUPS.items():
-        for item in view.get(group, []):
+        # Stored transfer drafts use "tasks"; the session response names them "transfer_tasks".
+        view_group = 'transfer_tasks' if kind == 'transfer' else group
+        for item in view.get(view_group, []):
             operation = item.get('operation') or item.get('task') or {}
             label = title
             if kind == 'card':
                 from ..card_operations import ACTION_LABELS
-                label = ACTION_LABELS.get(item.get('action'),title)
+                label = item.get('title') or ACTION_LABELS.get(item.get('action'), title)
             elif kind == 'transfer' and item.get('recipient'):
                 label += ' · '+item['recipient']
             status = item.get('status') or operation.get('status') or operation.get('outcome')
@@ -204,7 +207,7 @@ async def event(ctx,request_id,message):
 async def release(ctx, key, mode, request_id, draft=None):
     draft = draft or {}
     validate_draft(draft)
-    # Serialize simultaneous handoffs/switches against the owned conversation.
+    # Serialize simultaneous handoffs against the owned conversation.
     owner = await ctx.db.scalar(select(NovaConversationORM).where(
         NovaConversationORM.conversation_id == ctx.session_id,
         NovaConversationORM.user_id == ctx.user_id).with_for_update())
@@ -245,7 +248,7 @@ async def release(ctx, key, mode, request_id, draft=None):
         # Safe draft cancellation must use original business services. No
         # confirmed/unknown bank operation may be silently cancelled here.
         if item['type'] == 'wealth':
-            from .wealth_agent import assert_reversible, discard_prepared
+            from .wealth_cards import assert_reversible, discard_prepared
             card = await ctx.db.get(WealthConversationORM, item['id'], populate_existing=True)
             await assert_reversible(ctx.db, ctx.user_id, card.data)
             await discard_prepared(ctx.db,ctx.user_id,card.data.get('execution_plan_id'))
@@ -305,8 +308,6 @@ async def release(ctx, key, mode, request_id, draft=None):
             {**entry, 'agent_released': True} if entry[field] == item['id'] else entry
             for entry in session.state.get(group, [])]}
         session.version += 1
-        if item['type']=='transfer' and session.state.get('focus_task_id')==item['id']:
-            session.state={**session.state,'focus_task_id':None}
     data.setdefault('released', {})[key] = receipt
     data.pop('active', None)
     data.pop('pending', None)

@@ -15,11 +15,10 @@
 .nova-wealth-task-head{display:flex;align-items:center;gap:8px;border:1px solid #d8e1f3;border-radius:16px;padding:16px;background:#fff}
 .nova-wealth-task-head>div{flex:1}.nova-wealth-task-head h3{margin:0}.nova-card-remove{border:1px solid #e1e7f2;border-radius:50%;background:white;width:32px;height:32px;color:#64748b}
 .wealth-step-card{border:1px solid #d8e1f3;border-radius:16px;margin:14px 0;padding:14px;background:white;min-width:0}
-.wealth-step-card.is-focused{border-color:#5066f5;box-shadow:0 0 0 2px #5066f515}.wealth-step-card>header{display:flex;align-items:center;justify-content:space-between;gap:8px}.wealth-step-card>header>strong{font-size:17px}
+.wealth-step-card.is-focused{border-color:#7135bb;box-shadow:0 0 0 2px #7135bb15}.wealth-step-card>header{display:flex;align-items:center;justify-content:space-between;gap:8px}.wealth-step-card>header>strong{font-size:17px}
 .nova-wealth-card .structured-actions>fieldset{border:0;padding:0;margin:0}.nova-wealth-card .structured-actions>fieldset>legend{display:none}
 .nova-wealth-card .product-picker{border:0;padding:0}.nova-wealth-card .picker-group,.nova-wealth-card .picker-selection{border:0;padding:0;margin:0}
 .nova-wealth-card .picker-group>.consumer-card-head h3{display:none}.nova-wealth-card .picker-cards{grid-template-columns:1fr}
-.nova-wealth-card .nova-wealth-more{border:0;margin:4px 0;font-size:12px}
 .nova-history-item{display:flex;align-items:center;min-width:0;gap:4px}.nova-history-item>button:first-child{flex:1;min-width:0}.nova-history-item .nova-history-remove{flex:0 0 28px;width:28px;min-width:28px;padding:0;font-size:18px}
 .agent-panel{isolation:isolate}
 .agent-panel:has(.nova-delete-backdrop){z-index:30}
@@ -52,3 +51,19 @@
  .nova-wealth-card .wealth-step-actions{gap:0}
  .nova-wealth-card .wealth-step-actions button{padding:4px;font-size:11px}
 }
+
+/* 顶部节点进度条：一个节点对应一个要填写的表单页；已完成的可点回重填，未完成的不能跳过。 */
+.nova-wealth-progress{list-style:none;display:flex;margin:10px 0 0;padding:12px 8px;border:1px solid #d8e1f3;border-radius:16px;background:#fff;overflow-x:auto;gap:0}
+.nova-wealth-progress>li{flex:1 1 0;min-width:52px;position:relative;display:flex;justify-content:center}
+.nova-wealth-progress>li+li::before{content:"";position:absolute;top:13px;right:calc(50% + 14px);left:calc(-50% + 14px);height:2px;background:#d8e1f3}
+.nova-wealth-progress>li.is-done+li::before{background:#7135bb}
+.nova-wealth-card.wealth-page .nova-wealth-progress button{display:flex;flex-direction:column;align-items:center;gap:4px;border:0;background:transparent;padding:0;margin:0;min-height:0;color:#64748b;font-size:11px;line-height:1.3;cursor:default;box-shadow:none}
+.nova-wealth-card.wealth-page .nova-wealth-progress button:not(:disabled){cursor:pointer;color:#643198}
+.nova-wealth-card.wealth-page .nova-wealth-progress button:not(:disabled):hover .nova-wealth-progress-dot{box-shadow:0 0 0 3px #7135bb33}
+.nova-wealth-card.wealth-page .nova-wealth-progress button:disabled{opacity:1}
+.nova-wealth-progress-dot{width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;border:2px solid #d8e1f3;background:#fff;font-weight:600;font-size:12px;box-sizing:border-box}
+.nova-wealth-progress .is-done .nova-wealth-progress-dot{background:#7135bb;border-color:#7135bb;color:#fff}
+.nova-wealth-progress .is-current .nova-wealth-progress-dot{border-color:#7135bb;color:#7135bb}
+.nova-wealth-card.wealth-page .nova-wealth-progress .is-current button{color:#172033;font-weight:600}
+.nova-wealth-card.wealth-page .nova-wealth-progress button:hover,.nova-wealth-card.wealth-page .nova-wealth-progress button:disabled{background:transparent;border-color:transparent;box-shadow:none}
+.nova-wealth-progress-label{text-align:center;word-break:keep-all;overflow-wrap:anywhere}

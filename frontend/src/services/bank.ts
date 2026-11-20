@@ -85,12 +85,6 @@ export interface TransferHistoryRecipient { user_id: string; account_id: string;
 export interface TransferContact {
   contact_id: string; name: string; nickname: string | null; phone_masked: string | null; card_masked: string | null; bank: string;
 }
-export const lookupPhoneRecipients = (phone: string) =>
-  apiClient.post<PhoneRecipientCandidate[]>('/users/recipients/phone', { phone }).then(r => r.data);
-export const lookupCardRecipients = (cardNumber: string) =>
-  apiClient.post<PhoneRecipientCandidate[]>('/users/recipients/card', { card_number: cardNumber }).then(r => r.data);
-export const lookupSavedNameRecipients = (name: string) =>
-  apiClient.post<PhoneRecipientCandidate[]>('/users/recipients/saved-name', { name }).then(r => r.data);
 export const resolveTransferRecipient = (name: string, mode: 'card' | 'phone', number: string, accountId?: string | null) =>
   apiClient.post<PhoneRecipientCandidate>('/users/recipients/resolve', { name, mode, number: number || null, account_id: accountId || null }).then(r => r.data);
 export const listContacts = () => apiClient.get<TransferContact[]>('/users/contacts').then(r => r.data);
@@ -134,9 +128,6 @@ export const simulateSubscriptionCharge = (subscription: Subscription, idempoten
     state_version: subscription.state_version,
     idempotency_key: idempotencyKey,
   }).then(r => r.data);
-export const createPaymentRequest = (payload: {
-  payer_user_id: string; receive_account_id: string; amount: number; note?: string; idempotency_key: string;
-}) => apiClient.post<PaymentRequest>('/payment-requests', payload).then(r => r.data);
 export const createPaymentRequestBatch = (payload: {
   payer_user_ids: string[]; receive_account_id: string; amount: number;
   split_equally: boolean; note?: string; idempotency_key: string;
@@ -200,7 +191,7 @@ export const modifyTask = (task: TaskSnapshot, payload: {
 }).then(r => r.data);
 
 export type CardAction = 'card_apply_virtual' | 'card_set_transaction_limits' | 'card_adjust_credit_limit' | 'card_unlock'
-  | 'card_report_lost' | 'card_lock' | 'card_cancel_virtual' | 'card_reissue' | 'card_set_channels';
+  | 'card_report_lost' | 'card_lock' | 'card_cancel_virtual' | 'card_reissue' | 'card_set_channels' | 'card_batch_update';
 export type CardStatus = 'ACTIVE' | 'LOCKED' | 'LOST' | 'CANCELLED';
 export type CardChannelSwitch = 'online_enabled' | 'atm_enabled' | 'overseas_enabled' | 'contactless_enabled';
 export type CardTransactionChannel = 'online' | 'pos' | 'contactless' | 'atm' | 'overseas';
@@ -220,6 +211,8 @@ export interface CardOperation {
   requires_confirmation: boolean; requires_mfa: boolean; digest: string; card_id?: string | null;
   card?: BankCard | null; changes: CardChange[]; result?: BankCard | null; error_code?: string | null;
   failed_verifications: number; expires_at: string; allowed_actions: string[]; message: string;
+  /** 批量修改包含的动作（已按办理顺序）；单项操作为空。 */
+  batch_actions?: CardAction[];
 }
 export interface CardOperationRequest {
   operation_id: string; action: CardAction; card_id?: string; account_id?: string;

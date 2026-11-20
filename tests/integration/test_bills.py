@@ -240,7 +240,7 @@ async def test_growth_rule_uses_exact_ratio_not_rounded_display(db):
 
 @pytest.mark.asyncio
 async def test_demo_expected_totals(db):
-    from backend.app.services.bank.bill_demo import demo_transactions
+    from tests.support.bill_demo import demo_transactions
     rows = demo_transactions()
     mapping = {"A001": "A1", "A002": "A2", "A003": "A3"}
     for row in rows:
