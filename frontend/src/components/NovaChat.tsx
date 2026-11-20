@@ -497,7 +497,10 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
       const finished = requestId;
       updateDraft(() => ({ role: 'assistant', content: reply.reply, request_id: finished, details: reply }));
       setBusinessTurn({ reply, sessionId: session, requestId: finished });
-      if(voiceModeRef.current&&openRef.current&&reply.voice_reply)void speech.play(finished,reply.voice_reply);
+      if(voiceModeRef.current&&openRef.current){
+        if(reply.voice_reply)void speech.play(finished,reply.voice_reply);
+        else setVoiceReplyError({id:finished,message:'语音稿暂时不可用，请点击重试。'});
+      }
       void listNovaConversations().then(setConversations).catch(() => {});
     } catch (failure: unknown) {
       if (!controller.signal.aborted && graphSession.current === session) {
@@ -558,7 +561,10 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
         updateDraft(() => ({ role: 'assistant', content: reply.reply, request_id: taskRequest.request_id, details: reply }));
         const sessionId = taskRequest.session_id;
         if (sessionId) setBusinessTurn({reply,sessionId,requestId:taskRequest.request_id});
-        if(voiceModeRef.current&&openRef.current&&reply.voice_reply)void speech.play(taskRequest.request_id,reply.voice_reply);
+        if(voiceModeRef.current&&openRef.current){
+          if(reply.voice_reply)void speech.play(taskRequest.request_id,reply.voice_reply);
+          else setVoiceReplyError({id:taskRequest.request_id,message:'语音稿暂时不可用，请点击重试。'});
+        }
         void listNovaConversations().then(setConversations).catch(() => {});
       }
     } catch (failure: unknown) {
