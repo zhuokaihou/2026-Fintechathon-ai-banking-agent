@@ -46,3 +46,14 @@ async def test_spoken_reply_model_failure_does_not_replace_text(monkeypatch):
 async def test_spoken_reply_offline_does_not_guess(monkeypatch):
     monkeypatch.setattr(voice_reply, 'get_mode', lambda: 'offline')
     assert await voice_reply.compose('转账', {'reply': '请稍后重试'}) is None
+
+
+def test_wealth_voice_uses_the_same_required_fields_as_visible_card():
+    wealth = {'task_id': 'NW-demo', 'version': 1, 'request_id': 'current',
+              'command': {'kind': 'planning', 'products': []},
+              'view_context': {'selection_hint': {'missing': ['growth'], 'description': '至少一只'}},
+              'form': {}}
+    assert voice_reply._relevant_cards({'wealth_cards': [wealth]}, 'current') == [{
+        'kind': 'wealth_planning', 'status': 'DRAFT',
+        'missing_fields': ['进取候选池至少选择一只产品'],
+    }]

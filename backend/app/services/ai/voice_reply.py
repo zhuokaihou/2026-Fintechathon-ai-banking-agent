@@ -39,7 +39,15 @@ def _relevant_cards(reply: dict, request_id: str | None) -> list[dict]:
             origin = item.get('origin_request_id') or item.get('request_id')
             if origin and request_id and origin != request_id:
                 continue
-            cards.append(_card_facts(item))
+            if group == 'wealth_cards':
+                # Wealth persists its own form; use the same public card projection as the UI.
+                from .task_cards.wealth import card_view
+                try:
+                    cards.append(_card_facts(card_view(item)))
+                except (KeyError, TypeError, ValueError):
+                    logger.warning('理财卡语音视图不可用', exc_info=True)
+            else:
+                cards.append(_card_facts(item))
     for call in reply.get('tool_calls') or []:
         if isinstance(call, dict) and isinstance(call.get('result'), dict):
             result = call['result']
