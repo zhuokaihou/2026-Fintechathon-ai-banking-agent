@@ -2,7 +2,7 @@ import { Fragment, useEffect, useRef, useState } from 'react';
 import { auditEvents, auditObject, auditTrace, exportAudit } from '../../services/audit';
 import type { AuditEvent, AuditFilters, AuditPage } from '../../services/audit';
 import { beijingTime } from '../../utils/time';
-import { actionLabel, domains, evidenceSummary, outcomes, permissionLabel, phases } from './view';
+import { actionLabel, domains, evidenceSummary, outcomeLabel, outcomes, permissionLabel, phases } from './view';
 import './styles.css';
 
 const day = (offset: number) => beijingTime(Date.now() + offset * 86400000).slice(0, 10);
@@ -127,7 +127,7 @@ export default function Audit() {
       {page && !page.items.length && <p className="audit-empty">这个范围内还没有操作记录。可调整日期或业务筛选后查询。</p>}
       {!!page?.items.length && <div className="audit-table-wrap"><table><thead><tr><th>时间</th><th>操作</th><th>业务</th><th>结果</th><th>授权要求</th><th>操作者</th><th>详情</th></tr></thead><tbody>{page.items.map(event => <Fragment key={event.event_id}><tr className={selected?.event_id === event.event_id ? 'selected' : ''}>
         <td>{beijingTime(event.occurred_at)}</td><td><strong>{actionLabel(event)}</strong><small>{phases[event.phase] || event.phase}{event.legacy ? ' · 历史资料不完整' : ''}</small></td>
-        <td>{domains[event.domain] || event.domain}</td><td><span className={`audit-outcome ${event.outcome}`}>{outcomes[event.outcome] || event.outcome}</span></td><td>{permissionLabel(event.permission_level)}</td>
+        <td>{domains[event.domain] || event.domain}</td><td><span className={`audit-outcome ${event.outcome}`}>{outcomeLabel(event)}</span></td><td>{permissionLabel(event.permission_level)}</td>
         <td>{event.actor_type === 'user' ? event.actor_id === event.subject_user_id ? '本人' : '其他参与方' : event.actor_type === 'unknown' ? '历史未记录' : '系统处理'}</td><td><button className="secondary" disabled={loading} onClick={() => void show(event)} aria-expanded={selected?.event_id === event.event_id} aria-label={`查看${actionLabel(event)}的链路`}>查看链路</button></td>
       </tr>{selected?.event_id === event.event_id && <tr className="audit-detail-row"><td colSpan={7}><section className="audit-detail" aria-busy={detailBusy}>
       <div className="audit-heading"><div><h2>决策与执行链路</h2></div><span className="audit-refresh-status" role="status">{detailBusy?'正在读取链路…':''}</span><button className="secondary" onClick={() => { detailGeneration.current++; setSelected(null); }}>收起</button></div>
@@ -135,7 +135,7 @@ export default function Audit() {
       {detailError && <p role="alert">{detailError}</p>}
       {(detail?.truncated || detail?.next_cursor) && <p className="notice">本次显示部分步骤。请按关联对象缩小范围，或按日期分段导出完整记录。</p>}
       <ol className="audit-timeline">{detail?.items.map(event => <li key={event.event_id}>
-        <div className="audit-step-heading"><strong>{actionLabel(event)}</strong><span className={`audit-outcome ${event.outcome}`}>{outcomes[event.outcome] || event.outcome}</span></div>
+        <div className="audit-step-heading"><strong>{actionLabel(event)}</strong><span className={`audit-outcome ${event.outcome}`}>{outcomeLabel(event)}</span></div>
         <p className="hint">{beijingTime(event.occurred_at)} · {phases[event.phase] || event.phase}{event.duration_ms != null ? ` · ${event.duration_ms} 毫秒` : ''}</p>
         {evidenceSummary(event).map((text, index) => <p key={index}>{text}</p>)}
         {event.legacy && <p className="notice">此记录产生于统一审计启用前，部分决策和验证步骤未留存。</p>}

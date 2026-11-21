@@ -1,5 +1,5 @@
 import type { AuditEvent } from '../../services/audit';
-import { formatFen } from '../../utils/money';
+import { formatFen } from '../../utils/money.ts';
 
 export const domains: Record<string, string> = {
   transfer: '转账', payments: '付款与退款', wealth: '理财', cards: '卡片', subscriptions: '订阅',
@@ -22,6 +22,7 @@ const actions: Record<string, string> = {
   verify_task: '验证转账身份', submit_transfer: '银行处理转账', 'transfer.risk': '转账风险校验',
   chat: '助手处理需求', route_request: '确定任务与依赖', execute_tool: '调用业务工具',
   'agent.tool_policy': '核验工具权限', 'agent.security': '请求安全校验', 'answer.evidence': '核对回答依据',
+  'agent.scope_check': 'NOVA 范围检查',
   CONFIRMED: '本人确认', MFA_VERIFIED: '身份验证通过', CREATED: '创建任务',
   transfer: '转账', bank_transfer: '银行处理转账', investment_accept: '银行受理理财', investment_verification: '理财身份验证',
   investment_pricing: '理财计价', investment_cash: '理财资金入账', investment_quick_cash: '快速赎回到账',
@@ -46,8 +47,46 @@ export function actionLabel(event: AuditEvent): string {
 export function permissionLabel(level: string): string {
   return ({ green: '自动执行', yellow: '本人确认', red: '强验证', delegated: '关联授权', unknown: '未定级' } as Record<string, string>)[level] || level;
 }
+export function outcomeLabel(event: AuditEvent): string {
+  if (event.action === 'agent.scope_check') {
+    const dispositions: Record<string, string> = {
+      pass_original: '已放行', scope_guidance: '已做范围引导', check_failed: '检查未完成',
+    };
+    const disposition = event.facts.decision;
+    if (typeof disposition === 'string' && dispositions[disposition]) return dispositions[disposition];
+  }
+  return outcomes[event.outcome] || event.outcome;
+}
+
+const scopeReasons: Record<string, string> = {
+  supported: '现有服务或业务续接', banking_knowledge: '一般银行知识',
+  adjacent_unavailable: '相关服务，当前尚未接入', off_topic: '整体需求超出服务范围',
+  unclear: '需求或指代待澄清', mixed: '包含不同类型的诉求', check_incomplete: '未获得有效判断',
+};
+const scopeDecisionTypes: Record<string, string> = {
+  allow: '范围内', guide: '需说明服务范围', clarify: '需澄清', partial: '混合诉求', unknown: '未完成分类',
+};
+
 export function evidenceSummary(event: AuditEvent): string[] {
   const facts = event.facts;
+  if (event.action === 'agent.scope_check') {
+    // Render controlled codes only. Classification prose and the original input
+    // are neither evidence labels nor a substitute for the actual disposition.
+    const notes: string[] = [];
+    if (typeof facts.decision_type === 'string' && scopeDecisionTypes[facts.decision_type]) {
+      notes.push(`分类：${scopeDecisionTypes[facts.decision_type]}`);
+    }
+    if (typeof facts.reason_code === 'string' && scopeReasons[facts.reason_code]) {
+      notes.push(`依据：${scopeReasons[facts.reason_code]}`);
+    }
+    if (typeof facts.policy_version === 'string') notes.push(`范围规则版本：${facts.policy_version}`);
+    if (typeof facts.model === 'string') notes.push(`判断模型：${facts.model}`);
+    if (typeof event.duration_ms === 'number' && Number.isFinite(event.duration_ms) && event.duration_ms >= 0) {
+      notes.push(`检查耗时：${event.duration_ms} 毫秒`);
+    }
+    if (event.facts.decision === 'check_failed') notes.push('本次检查未完成，未将输入判为无关或安全违规。');
+    return notes;
+  }
   const params = (facts.params || facts.after || {}) as Record<string, unknown>;
   const result = (facts.result || {}) as Record<string, unknown>;
   const values = { ...params, ...result, ...facts };

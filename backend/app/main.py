@@ -64,6 +64,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             logger.info("统一 LLM 服务：mode=%s provider=%s model=%s", mode, settings.provider, settings.model)
         else:
             logger.info("统一 LLM 服务：mode=offline")
+        from .services.ai import scope_guard
+        await scope_guard.initialize()
         logger.info("正在初始化数据库...")
         if os.getenv('WEALTH_CATALOG_AUTO_UPGRADE','false').lower()=='true':
             from .services.bank.wealth_compact_upgrade import prepare_deployment

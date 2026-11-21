@@ -301,6 +301,11 @@ async def chat(message: str, history: list[dict], *, model=None, context: ToolCo
     # 业务对话只走任务图运行时；它需要会话来保存任务空间。HTTP 入口会在缺少会话时先创建。
     if context is None or not context.session_id:
         raise ValueError("NOVA_SESSION_REQUIRED")
+    from . import scope_guard
+    scope_reply = await scope_guard.check(message, history, context=context, model=model)
+    if scope_reply is not None:
+        await _stream_reply(on_event, scope_reply)
+        return scope_reply
     from .nova_runtime import chat as runtime_chat
     result = await runtime_chat(message, history, model=model, context=context, on_event=on_event)
     if not result.pop('_reply_streamed', False):
