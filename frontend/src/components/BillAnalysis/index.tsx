@@ -26,10 +26,9 @@ const currentMonth=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai'
 const initialQuery=():bills.BillQuery=>({period:'month',date:currentMonth()});
 const dateTime=(value:string)=>new Date(value).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
 const defaultOpen:Record<string,boolean>={anomalies:true,subscriptions:false,recurring:true,cashflow:false,history:false,merchants:true,rules:false};
-const quickQuestions:Record<string,string>={overview:'解释当前筛选的账单，并说明支出变化的主要依据',transactions:'查看当前筛选的交易明细',budgets:'查看当前预算月份的预算使用情况与超支预警',anomalies:'查看当前账期尚待核对的异常及其依据',subscriptions:'核对当前账期的订阅扣费及差异',recurring:'查看我的周期收支及纳入预测的设置',cashflow:'估计未来30天的储蓄现金流，说明计划与历史估计的区别',history:'查看我保存的基准预测与实际收支的偏差',merchants:'查看我的商户与别名目录',rules:'查看我的商户分类规则和流水标签'};
 
-type Props={navigation?:{id:string;target:BillResultTarget;action?:NovaBillAction};accounts:Account[];revision:number;onViewCashflows?:()=>void;onContextChange?:(context:NovaPageContext)=>void;onManageSubscription?:(id:string)=>void;onAskNova:(text:string,context:NovaPageContext)=>void};
-export default function BillAnalysis({navigation,accounts,revision,onViewCashflows,onContextChange,onManageSubscription,onAskNova}:Props) {
+type Props={navigation?:{id:string;target:BillResultTarget;action?:NovaBillAction};accounts:Account[];revision:number;onViewCashflows?:()=>void;onContextChange?:(context:NovaPageContext)=>void;onManageSubscription?:(id:string)=>void};
+export default function BillAnalysis({navigation,accounts,revision,onViewCashflows,onContextChange,onManageSubscription}:Props) {
  const [section,setSection]=useState<BillSection>('overview');
  const [expanded,setExpanded]=useState(defaultOpen),[focused,setFocused]=useState<Record<string,string>>({checks:'anomalies',forecast:'recurring',organize:'merchants'});
  const [selections,setSelections]=useState<Record<string,BillSelection|null>>({});
@@ -96,10 +95,8 @@ export default function BillAnalysis({navigation,accounts,revision,onViewCashflo
    if(focusWorkspaceTarget(navigationFocus))setNavigationFocus(undefined);
  }, [navigationFocus, result, section]);
  const selectTransaction=(key:string,id:string)=>selectAt(key,{type:'transaction',id},'已选中一笔流水');
- const selectedTransaction=selected?.type==='transaction'?selected.id:null;
  const toggle=(id:string,open:boolean)=>{setExpanded(items=>({...items,[id]:open}));if(open)setFocused(items=>({...items,[section]:id}));};
  const focus=(group:string,id:string)=>setFocused(items=>items[group]===id?items:{...items,[group]:id});
- const ask=()=>onAskNova(selected?.type==='transaction'?'解释这笔选中的流水及其分类、标签和关联记录':selected?.type==='budget'?'查看这个预算的使用情况和预警':selected?.type==='anomaly'?'解释这项异常及其核对依据':selected?.type==='recurring'?'解释这项周期收支及是否纳入预测':selected?.type==='merchant'?'查看这个商户的别名与分类规则':selected?.type==='tag'?'解释这个标签的关联流水范围':selected?.type==='category_rule'?'查看这个商户的分类规则':quickQuestions[featureKey]||quickQuestions[section],pageContext);
  const transactionSelection=selections.transactions;
  const reportContent=result?<>
       <div className="bill-metrics">{[
@@ -122,7 +119,6 @@ export default function BillAnalysis({navigation,accounts,revision,onViewCashflo
 
   <div className="bill-task-bar">
     <BillTabs items={sections} value={section} onChange={value=>setSection(value as BillSection)} label="账单功能导航" prefix="bill"/>
-    <button type="button" className="secondary bill-ask-nova" onClick={ask}>让 NOVA 分析当前内容</button>
   </div>
   {selected&&<div className="bill-selection" role="status"><span>{selectionLabels[featureKey]||'已选择当前对象'} · 已同步给 NOVA</span><button type="button" className="text-button" onClick={()=>selectAt(featureKey,null)}>清除选择</button></div>}
   <div hidden={!historical} className="bill-report-scope">
@@ -147,12 +143,12 @@ export default function BillAnalysis({navigation,accounts,revision,onViewCashflo
     <NovaBillCard card={manualReview.card} disabled={false} onActivity={changed}
       onUpdated={card=>setManualReview(current=>current?.card.action_id===card.action_id?{...current,card}:current)}/>
   </div>}
-  <BillPanel active={section==='overview'} id="bill-panel-overview" labelledBy="bill-tab-overview"><div className="card bill-block" data-bill-feature="overview">{reportContent}{result&&<ChangeExplanationPanel result={result} selectedId={selectedTransaction} onSelect={id=>selectTransaction('overview',id)}/>}<p className="hint">{onViewCashflows&&<button type="button" className="text-button" onClick={onViewCashflows}>查看含理财申赎的资金流水</button>}</p></div></BillPanel>
+  <BillPanel active={section==='overview'} id="bill-panel-overview" labelledBy="bill-tab-overview"><div className="card bill-block" data-bill-feature="overview">{reportContent}{result&&<ChangeExplanationPanel result={result}/>}<p className="hint">{onViewCashflows&&<button type="button" className="text-button" onClick={onViewCashflows}>查看含理财申赎的资金流水</button>}</p></div></BillPanel>
   <BillPanel active={section==='transactions'} id="bill-panel-transactions" labelledBy="bill-tab-transactions"><div className="card bill-block" data-bill-feature="transactions">{result&&<Transactions result={result} accounts={accounts} filter={detailFilter} page={page} onPage={value=>{setPage(value);selectAt('transactions',null);}} selected={transactionSelection?.type==='transaction'?transactionSelection.id:null} onSelect={id=>selectTransaction('transactions',id)} onReset={()=>drill()} revision={revision+metadataRevision} onSaved={changed}/>}</div></BillPanel>
   <BillPanel active={section==='budgets'} id="bill-panel-budgets" labelledBy="bill-tab-budgets"><div className="card bill-block" data-bill-feature="budgets"><form className="bill-inline-scope" onSubmit={event=>{event.preventDefault();setBudgetMonth(budgetMonthDraft);selectAt('budgets',null);}}><label>预算月份<input type="month" required min="2000-01" max="2099-12" value={budgetMonthDraft} onChange={e=>setBudgetMonthDraft(e.target.value)}/></label><button>查看本月预算</button></form><p className="hint">当前预算月份：{budgetMonth}。预算独立于历史报告的分类和标签筛选。</p><BudgetPanel month={budgetMonth} accounts={accounts} revision={revision+metadataRevision} onChanged={changed} onSelect={item=>selectAt('budgets',item?{type:'budget',id:item.budget_id}:null,item?`${item.month} · ${item.category?labels[item.category]:'总预算'}`:'')}/></div></BillPanel>
   <BillPanel active={section==='checks'} id="bill-panel-checks" labelledBy="bill-tab-checks">
    <BillDisclosure id="anomalies" title="异常核对" description="查看提示与依据，记录核对状态和备注。" open={expanded.anomalies} onToggle={open=>toggle('anomalies',open)} onFocus={()=>focus('checks','anomalies')}>{result&&<AnomalyPanel result={result} onChanged={changed} onDrill={item=>drill(item.category||undefined,item.tx_ids.join(',')||undefined,item.title)} selectedId={selections.anomalies?.id} onSelect={item=>selectAt('anomalies',item?{type:'anomaly',id:item.anomaly_id}:null,item?.title)}/>}</BillDisclosure>
-   <BillDisclosure id="subscriptions" title="订阅扣费核对" description="区分已发生扣费与订阅计划，核对涨价和重复扣费。" open={expanded.subscriptions} onToggle={open=>toggle('subscriptions',open)} onFocus={()=>focus('checks','subscriptions')}>{result&&<SubscriptionInsightsPanel result={result} revision={revision+metadataRevision} selectedId={selections.subscriptions?.type==='transaction'?selections.subscriptions.id:null} onSelect={id=>selectTransaction('subscriptions',id)} onManage={onManageSubscription}/>}</BillDisclosure>
+   <BillDisclosure id="subscriptions" title="订阅扣费核对" description="区分已发生扣费与订阅计划，核对涨价和重复扣费。" open={expanded.subscriptions} onToggle={open=>toggle('subscriptions',open)} onFocus={()=>focus('checks','subscriptions')}>{result&&<SubscriptionInsightsPanel result={result} revision={revision+metadataRevision} onManage={onManageSubscription}/>}</BillDisclosure>
   </BillPanel>
   <BillPanel active={section==='forecast'} id="bill-panel-forecast" labelledBy="bill-tab-forecast">
    <BillDisclosure id="recurring" title="周期收支" description="建立或编辑固定收支，选择纳入预测的记录。" open={expanded.recurring} onToggle={open=>toggle('recurring',open)} onFocus={()=>focus('forecast','recurring')}><RecurringManagement accounts={accounts} revision={revision+metadataRevision} onChanged={changed} onManage={onManageSubscription} onSelect={id=>selectAt('recurring',id?{type:'recurring',id}:null,id?'已选择一项周期收支':'')}/></BillDisclosure>

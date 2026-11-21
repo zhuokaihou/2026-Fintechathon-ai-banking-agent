@@ -124,6 +124,8 @@ async def seed_bank_data() -> None:
             ("A007", "U006", "savings", "6222****7760", 30000.0),
             ("A008", "U007", "savings", "6222****7788", 10000.0),
             ("A009", "U008", "savings", "6222****7799", 10000.0),
+            ("A010", "U002", "savings", "6222****7761", 10000.0),
+            ("A011", "U001", "savings", "6222****8843", 10000.0),
         ]
         for account_id, user_id, kind, card_number, balance in account_specs:
             if await session.get(AccountORM, account_id) is None:

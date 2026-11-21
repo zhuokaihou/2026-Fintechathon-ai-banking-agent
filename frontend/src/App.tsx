@@ -31,6 +31,7 @@ import { SecondFactor } from './components/SecondFactor';
 import { beijingTime, fromBeijingInput } from './utils/time';
 import { counterpartyLabel } from './utils/customerLabels';
 import { formatFen, formatYuan, maskCard } from './utils/money';
+import { canPayTransfer } from './utils/accountType';
 import { isOutgoing, transactionStatus, transactionTypeLabel } from './utils/transactionLabels';
 
 const Audit = lazy(() => import('./components/Audit'));
@@ -354,7 +355,7 @@ function App() {
       setRecipientNumbers({card,phone});
       setRecipientAccountIds({card:card?target:'',phone:phone?target:''});
       setAmount(text(draft.amount));setNote(text(draft.note));
-      if(known(draft.payer))setFromAccount(draft.payer as string);
+      if(known(draft.payer)&&accounts.some(a=>a.account_id===draft.payer&&canPayTransfer(a.account_type)))setFromAccount(draft.payer as string);
       setTransferMode(draft.executionMode==='scheduled'?'scheduled':'instant');setScheduledAt(text(draft.scheduledAt));
       setTransferError('');
       setTransferFocus('form');
@@ -429,7 +430,8 @@ function App() {
       setAccounts(a); setRecipients(r); setTransferHistoryRecipients(recentRecipients); setTransactions(h); setPaymentRequests(requests); setSubscriptions(subscriptionItems);
       setBankRevision(value => value + 1);
       const defaultFrom = a.find(acc => acc.account_type === 'savings')?.account_id || a[0]?.account_id || '';
-      setFromAccount(current => current && a.some(acc => acc.account_id === current) ? current : defaultFrom);
+      const defaultPayer = a.find(acc => canPayTransfer(acc.account_type))?.account_id || '';
+      setFromAccount(current => current && a.some(acc => acc.account_id === current && canPayTransfer(acc.account_type)) ? current : defaultPayer);
       setRequestPayerIds(current => current.filter(id => r.some(rec => rec.user_id === id) || recentRecipients.some(rec => rec.user_id === id)));
       setRequestAccountId(current => current && a.some(acc => acc.account_id === current) ? current : defaultFrom);
       bank.totpStatus().then(s => setTotpEnabled(s.enabled)).catch(() => {});
@@ -858,6 +860,7 @@ function App() {
   const ledgerPageIndex = Math.min(ledgerPage, ledgerPages - 1);
   const ledgerRows = transactions.slice(ledgerPageIndex * LEDGER_PAGE_SIZE, (ledgerPageIndex + 1) * LEDGER_PAGE_SIZE);
   const accountName = (type: string) => type === 'savings' ? '活期账户' : type === 'credit' ? '信用账户' : '银行账户';
+  const transferPayers = accounts.filter(a => canPayTransfer(a.account_type));
   const payerOption = (a: bank.Account) => `${accountName(a.account_type)} ${maskCard(a.card_number)} · 可用 ${formatFen(a.available_fen ?? Math.round(a.balance * 100))}`;
 
   const openSection = (section: BankingSection, target: string | false = 'top', onDocked?: () => void) => {
@@ -991,7 +994,7 @@ function App() {
         {bankingSection === 'wealth' && showWealthPreview && PortfolioConsumerPreview && <Suspense fallback={<section className="card">正在加载开发预览…</section>}><PortfolioConsumerPreview onReturn={()=>setShowWealthPreview(false)} accounts={accounts} revision={bankRevision} onActivity={load} userId={user.user_id} /></Suspense>}
         {bankingSection === 'wealth' && !showWealthPreview && <>{wealthConsumerPreviewEnabled&&<button className="secondary" onClick={()=>setShowWealthPreview(true)}>返回理财开发预览（保留输入）</button>}<Suspense fallback={<section className="card"><p>正在加载理财模拟…</p></section>}>{workspaceReady===user.user_id?<Wealth key={user.user_id} assetSummary={assetSummary} userId={user.user_id} accounts={accounts} revision={bankRevision} onActivity={load} />:<section className="card">{workspaceError?<><p role="alert">{workspaceError}</p><button onClick={()=>{workspaceBoot.current=null;setWorkspaceRetry(n=>n+1);}}>重新开启操作轮次</button></>:<p role="status">正在开启新的理财操作轮次…</p>}</section>}</Suspense></>}
         {bankingSection === 'audit' && <Suspense fallback={<section className="card"><p>正在加载操作记录…</p></section>}><Audit key={user.user_id} /></Suspense>}
-        {bankingSection === 'insights' && <><Suspense fallback={<section className="card"><p>正在加载账单分析…</p></section>}><BillAnalysis navigation={billNavigation} key={user.user_id} accounts={accounts} revision={bankRevision} onViewCashflows={() => openSection('home','overview-ledger')} onContextChange={updateBillPageContext} onManageSubscription={reviewBillSubscription} onAskNova={(text, context) => { setNovaPrompts(items => [...items,{id:crypto.randomUUID(),text,context,userId:user.user_id}]); showWorkbench(); setAgentOpen(true); }} /></Suspense></>}
+        {bankingSection === 'insights' && <><Suspense fallback={<section className="card"><p>正在加载账单分析…</p></section>}><BillAnalysis navigation={billNavigation} key={user.user_id} accounts={accounts} revision={bankRevision} onViewCashflows={() => openSection('home','overview-ledger')} onContextChange={updateBillPageContext} onManageSubscription={reviewBillSubscription} /></Suspense></>}
 
         {bankingSection === 'transfer' && <div className="transfers-page">
           <section className="transfer-board">
@@ -1001,7 +1004,7 @@ function App() {
       <div className="transfer-compose-stack"><div className="transfer-compose"><div hidden={reviewHandoff}><div className="transfer-heading"><h2 id="transfer-focus-form" tabIndex={-1}>新建转账</h2></div>
       {recipientPanel && <TransferContacts key={user.user_id} userId={user.user_id} mode={recipientPanel} onChoose={chooseTransferRecipient} onChanged={load} />}
       <form className="transfer-form" onSubmit={submitTransfer} noValidate>
-        <label className="span-2">付款账户<select value={fromAccount} onChange={e => setFromAccount(e.target.value)}>{accounts.map(a => <option value={a.account_id} key={a.account_id}>{payerOption(a)}</option>)}</select></label>
+        <label className="span-2">付款账户<select value={fromAccount} onChange={e => setFromAccount(e.target.value)}>{transferPayers.map(a => <option value={a.account_id} key={a.account_id}>{payerOption(a)}</option>)}</select></label>
         <div className="span-2 transfer-recipient-actions"><div className="transfer-heading-actions transfer-text-actions"><button type="button" className="secondary" aria-expanded={recipientPanel === 'people'} onClick={() => setRecipientPanel(current => current === 'people' ? null : 'people')}>选择收款人</button><button type="button" className="secondary" aria-expanded={recipientPanel === 'settings'} onClick={() => setRecipientPanel(current => current === 'settings' ? null : 'settings')}>管理</button></div></div>
         <label className="span-2">收款人户名或备注名<input maxLength={64} value={recipientName} onChange={e => { setRecipientName(e.target.value); setRecipientAccountIds({ card: '', phone: '' }); }} placeholder="输入真实户名或已保存的备注名" /></label>
         <div className="span-2 transfer-field">
@@ -1045,7 +1048,7 @@ function App() {
 
               </section>
               <section className="transfer-panel" role="tabpanel" id="payments-panel-requests" aria-labelledby="payments-tab-requests" hidden={transferTab !== 'requests'}>
-<div className="transfer-request-list" id="payment-requests" tabIndex={-1}><h2>收款申请</h2>{paymentRequests.some(request => ['PENDING', 'ACCEPTED'].includes(request.status) && request.payer_user_id === user.user_id) && <label>付款账户<select value={fromAccount} onChange={e => setFromAccount(e.target.value)}>{accounts.map(a => <option value={a.account_id} key={a.account_id}>{a.card_number}（{formatYuan(a.balance)}）</option>)}</select></label>}{overviewError && paymentRequests.length === 0 ? <p role="alert">{overviewError}</p> : overviewLoading && paymentRequests.length === 0 ? <p role="status">正在读取收款申请…</p> : paymentRequests.length === 0 ? <p className="hint">暂无收款申请</p> : <ul className="history">{paymentRequests.map(request => {
+<div className="transfer-request-list" id="payment-requests" tabIndex={-1}><h2>收款申请</h2>{paymentRequests.some(request => ['PENDING', 'ACCEPTED'].includes(request.status) && request.payer_user_id === user.user_id) && <label>付款账户<select value={fromAccount} onChange={e => setFromAccount(e.target.value)}>{transferPayers.map(a => <option value={a.account_id} key={a.account_id}>{a.card_number}（{formatYuan(a.balance)}）</option>)}</select></label>}{overviewError && paymentRequests.length === 0 ? <p role="alert">{overviewError}</p> : overviewLoading && paymentRequests.length === 0 ? <p role="status">正在读取收款申请…</p> : paymentRequests.length === 0 ? <p className="hint">暂无收款申请</p> : <ul className="history">{paymentRequests.map(request => {
         const incoming = request.payer_user_id === user.user_id;
         const canPay = incoming && ['PENDING', 'ACCEPTED'].includes(request.status);
         return <li id={'payment-request-'+request.payment_request_id} className={highlightedPaymentRequest === request.payment_request_id ? 'payment-request-highlight' : ''} key={request.payment_request_id} tabIndex={-1}><span>{incoming ? `${request.requester_name} 向你收款` : `向 ${request.payer_name} 收款`} {request.note && `· ${request.note}`}<small>{paymentRequestStatus[request.status] ?? request.status} · {beijingTime(request.created_at)}</small></span><strong>{formatYuan(request.amount)}</strong>{(linkedPaymentTask?.requestId !== request.payment_request_id || activeTask?.phase === 'FINISHED') && (canPay || request.status === 'PENDING') && <div className="confirm">{canPay ? <><button disabled={isActing} onClick={() => actOnPaymentRequest(request, 'accept')}>{request.status === 'ACCEPTED' ? '继续付款' : '核对付款'}</button>{request.status === 'PENDING' && <button className="secondary" disabled={isActing} onClick={() => actOnPaymentRequest(request, 'reject')}>拒绝</button>}</> : <button className="secondary" disabled={isActing} onClick={() => actOnPaymentRequest(request, 'cancel')}>取消</button>}</div>}{linkedPaymentTask?.requestId === request.payment_request_id && transferTask}</li>;
@@ -1061,7 +1064,7 @@ function App() {
 
       {overviewError && !subscriptions.length ? <p role="alert">{overviewError} <button className="secondary" onClick={() => void load()}>重试</button></p> : overviewLoading && !subscriptions.length ? <p role="status">正在读取订阅…</p> : activeSubscriptions.length === 0 ? <p className="hint">暂无生效中的订阅</p> : <ul className="history">{activeSubscriptions.map(subscription => {
         const active = subscription.status === 'ACTIVE';
-        return <li key={subscription.subscription_id} id={'subscription-' + subscription.subscription_id} tabIndex={-1} className={selectedSubscriptionId === subscription.subscription_id ? 'nova-selected-row' : undefined}><span><strong>{subscription.merchant_name}</strong><small>{subscription.debit_account_label} · 每月 {formatYuan(subscription.amount)}</small><small>{active ? `计划扣费：${beijingTime(subscription.next_charge_at)}` : `已于 ${subscription.cancelled_at ? beijingTime(subscription.cancelled_at) : '-'} 取消`}</small>{subscription.source_transaction_id && <small>识别依据：已有历史扣费</small>}</span><div className="subscription-action"><button className="secondary" aria-pressed={selectedSubscriptionId === subscription.subscription_id} onClick={() => setSelectedSubscriptionId(selectedSubscriptionId === subscription.subscription_id ? undefined : subscription.subscription_id)}>{selectedSubscriptionId === subscription.subscription_id ? '已选中供 NOVA 查询' : '选择供 NOVA 查询'}</button><strong className={active ? 'in' : 'hint'}>{active ? '生效中' : '已取消'}</strong>{active ? <><button disabled={isActing} onClick={() => { setPendingSubscription(null); setPendingChargeSubscription(subscription); setSubscriptionChargeId(newId()); }}>模拟扣费</button><button className="secondary" disabled={isActing} onClick={async () => {
+        return <li key={subscription.subscription_id} id={'subscription-' + subscription.subscription_id} tabIndex={-1} className={selectedSubscriptionId === subscription.subscription_id ? 'nova-selected-row' : undefined}><span><strong>{subscription.merchant_name}</strong><small>{subscription.debit_account_label} · 每月 {formatYuan(subscription.amount)}</small><small>{active ? `计划扣费：${beijingTime(subscription.next_charge_at)}` : `已于 ${subscription.cancelled_at ? beijingTime(subscription.cancelled_at) : '-'} 取消`}</small>{subscription.source_transaction_id && <small>识别依据：已有历史扣费</small>}</span><div className="subscription-action"><strong className={active ? 'in' : 'hint'}>{active ? '生效中' : '已取消'}</strong>{active ? <><button disabled={isActing} onClick={() => { setPendingSubscription(null); setPendingChargeSubscription(subscription); setSubscriptionChargeId(newId()); }}>模拟扣费</button><button className="secondary" disabled={isActing} onClick={async () => {
           setIsActing(true); setPendingSubscription(null); setSubscriptionCancellationToken('');
           setPendingChargeSubscription(null); setSubscriptionChargeId('');
           try {

@@ -238,7 +238,6 @@ export default function Calendar({ revision, onContextChange }: { revision: numb
             {eventDate(item) !== selected && <small>开始于 {eventDate(item)}</small>}
             {item.location && <p className="calendar-location">地点：{item.location}</p>}
             {item.description && <p className="calendar-description">{item.description}</p>}
-            <button className="secondary" type="button" aria-pressed={selectedEventKey === eventKey(item)} onClick={() => setSelectedEventKey(current => current === eventKey(item) ? null : eventKey(item))}>{selectedEventKey === eventKey(item) ? '已选中 · 可问 NOVA' : '选择这个活动'}</button>
             <button className="calendar-delete" disabled={busy||loading||!!loadError} onClick={() => setDeleting(item)}>删除{item.recurring ? '整个重复日程' : '事件'}</button>
           </li>)}</ul>}
       </aside>

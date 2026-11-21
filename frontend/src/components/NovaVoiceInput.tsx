@@ -9,19 +9,53 @@ type Phase=NovaVoicePhase;
 type Notice={text:string;temporary?:boolean};
 const NOTICE_DURATION_MS=4000;
 
-/** Push to talk: transcribe on release and hand the text to NOVA for one normal turn. */
-export default function NovaVoiceInput({disabled,cancelSignal,onText,onBusy,onPhaseChange,onStart}:{disabled:boolean;cancelSignal?:number;onText:(text:string)=>boolean;onBusy:(busy:boolean)=>void;onPhaseChange?:(phase:Phase)=>void;onStart?:()=>void}){
+const MIC_CONSTRAINTS:MediaStreamConstraints={audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}};
+
+/**
+ * Push to talk: transcribe on release and hand the text to NOVA for one normal turn.
+ * warm=true（语音模式）时麦克风在两次录音之间保持打开，按下即可开始录音，
+ * 避免每次重新打开设备造成开头语音丢失；退出语音模式或卸载时关闭麦克风。
+ */
+export default function NovaVoiceInput({disabled,warm=false,cancelSignal,onText,onBusy,onPhaseChange,onStart}:{disabled:boolean;warm?:boolean;cancelSignal?:number;onText:(text:string)=>boolean;onBusy:(busy:boolean)=>void;onPhaseChange?:(phase:Phase)=>void;onStart?:()=>void}){
   const [phase,setPhase]=useState<Phase>('idle');
   const [status,setStatus]=useState<VoiceStatus|null>(null);
   const [checking,setChecking]=useState(true),[notice,setNotice]=useState<Notice|null>(null),[seconds,setSeconds]=useState(0);
   const live=useRef(true),generation=useRef(0),stream=useRef<MediaStream|null>(null),recorder=useRef<MediaRecorder|null>(null);
+  const opening=useRef<Promise<MediaStream>|null>(null);
   const request=useRef<AbortController|null>(null),timer=useRef<ReturnType<typeof setInterval>|null>(null);
   const held=useRef(false);
+  const warmRef=useRef(warm);warmRef.current=warm;
   const callbacks=useRef({onText,onBusy,onPhaseChange,onStart});callbacks.current={onText,onBusy,onPhaseChange,onStart};
   const supported=typeof window!=='undefined'&&window.isSecureContext&&!!navigator.mediaDevices?.getUserMedia&&typeof MediaRecorder!=='undefined';
+  /** 关闭麦克风；正在打开的请求返回后也会被立即关闭。 */
+  const closeMic=()=>{
+    opening.current=null;
+    stream.current?.getTracks().forEach(track=>track.stop());stream.current=null;
+  };
+  /** 结束一次录音：停计时；不在语音模式时才关闭麦克风。 */
   const release=()=>{
     if(timer.current){clearInterval(timer.current);timer.current=null;}
-    stream.current?.getTracks().forEach(track=>track.stop());stream.current=null;
+    if(!warmRef.current)closeMic();
+  };
+  /** 复用仍可用的麦克风流；没有时打开一次，并发调用共用同一个打开请求。 */
+  const openMic=():Promise<MediaStream>=>{
+    const current=stream.current;
+    if(current&&current.getAudioTracks().some(track=>track.readyState==='live'))return Promise.resolve(current);
+    if(current)closeMic();
+    if(!opening.current){
+      const pending:Promise<MediaStream>=navigator.mediaDevices.getUserMedia(MIC_CONSTRAINTS).then(microphone=>{
+        if(opening.current!==pending||!live.current){
+          microphone.getTracks().forEach(track=>track.stop());
+          throw new DOMException('麦克风已关闭','AbortError');
+        }
+        opening.current=null;stream.current=microphone;
+        // 设备被拔出或被系统收回时丢弃旧流，下次按下重新打开。
+        microphone.getAudioTracks().forEach(track=>track.addEventListener('ended',()=>{if(stream.current===microphone)stream.current=null;}));
+        return microphone;
+      },error=>{if(opening.current===pending)opening.current=null;throw error;});
+      opening.current=pending;
+    }
+    return opening.current;
   };
   const changePhase=(next:Phase)=>{setPhase(next);callbacks.current.onBusy(next!=='idle');callbacks.current.onPhaseChange?.(next);};
   const cancel=()=>{
@@ -40,10 +74,15 @@ export default function NovaVoiceInput({disabled,cancelSignal,onText,onBusy,onPh
   };
   useEffect(()=>{
     live.current=true;void check();
-    return()=>{live.current=false;generation.current++;request.current?.abort();if(recorder.current?.state==='recording')recorder.current.stop();release();callbacks.current.onBusy(false);};
+    return()=>{live.current=false;generation.current++;request.current?.abort();if(recorder.current?.state==='recording')recorder.current.stop();release();closeMic();callbacks.current.onBusy(false);};
   },[]);
   useEffect(()=>{if(disabled&&phase!=='idle')cancel();},[disabled]);
   useEffect(()=>{if(phase!=='idle')cancel();},[cancelSignal]);
+  // 进入语音模式即预先打开麦克风；退出时（不在录音中）关闭。打开失败留到按下时再提示。
+  useEffect(()=>{
+    if(!warm){if(recorder.current?.state!=='recording')closeMic();return;}
+    if(supported&&status?.ready)openMic().catch(()=>{});
+  },[warm,status?.ready]);
   useEffect(()=>{
     if(!notice?.temporary)return;
     const timeout=window.setTimeout(()=>setNotice(current=>current===notice?null:current),NOTICE_DURATION_MS);
@@ -55,20 +94,19 @@ export default function NovaVoiceInput({disabled,cancelSignal,onText,onBusy,onPh
     callbacks.current.onStart?.();
     const id=++generation.current;setNotice(null);setSeconds(0);changePhase('permission');
     try{
-      const microphone=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}});
+      const microphone=await openMic();
       if(!live.current||generation.current!==id||!held.current){
-        microphone.getTracks().forEach(t=>t.stop());
+        if(!warmRef.current)closeMic();
         if(live.current&&generation.current===id){changePhase('idle');setNotice({text:'麦克风已就绪，请再次按住说话。',temporary:true});}
         return;
       }
-      stream.current=microphone;
       const mime=recordingMime(t=>MediaRecorder.isTypeSupported(t));
       const device=new MediaRecorder(microphone,mime?{mimeType:mime}:undefined);recorder.current=device;
       const chunks:Blob[]=[];let size=0,tooLarge=false;const started=Date.now();
       device.ondataavailable=event=>{
         if(event.data.size){size+=event.data.size;if(size>VOICE_MAX_BYTES){tooLarge=true;if(device.state==='recording')device.stop();}else chunks.push(event.data);}
       };
-      device.onerror=()=>{if(live.current&&generation.current===id){cancel();setNotice({text:'录音失败，请检查麦克风后重试。'});}};
+      device.onerror=()=>{if(live.current&&generation.current===id){cancel();closeMic();setNotice({text:'录音失败，请检查麦克风后重试。'});}};
       device.onstop=async()=>{
         release();recorder.current=null;
         if(!live.current||generation.current!==id)return;
@@ -99,12 +137,13 @@ export default function NovaVoiceInput({disabled,cancelSignal,onText,onBusy,onPh
     }
   };
   const stop=()=>{held.current=false;if(recorder.current?.state==='recording')recorder.current.stop();};
-  const label=phase==='recording'?'松开发送':phase==='processing'?'正在识别':'按住说话，松开发送';
+  const label=phase==='permission'?'正在打开麦克风，请稍候':phase==='recording'?'请说话，松开发送':phase==='processing'?'正在识别':'按住说话，松开发送';
   const message=!supported?'当前浏览器不支持录音，请使用新版Chrome/Edge并通过localhost或HTTPS访问。':
-    phase==='recording'?`正在录音 ${seconds}/${VOICE_MAX_SECONDS}秒，松开发送。`:notice?.text||(!status?.ready?status?.message:'');
+    phase==='permission'?'正在打开麦克风，按钮变红后再开始说话…':
+    phase==='recording'?`请说话：正在录音 ${seconds}/${VOICE_MAX_SECONDS}秒，松开发送。`:notice?.text||(!status?.ready?status?.message:'');
   return <div className="nova-voice-accessory">
     {!checking&&status&&!status.ready&&supported?<button type="button" className="nova-voice-button" disabled={disabled} onClick={()=>void check()} aria-label="重试语音服务" title={status.message}>重试语音</button>:
-      <button type="button" className={`nova-voice-button ${phase==='recording'?'is-recording':''}`} disabled={disabled||checking||!supported||(!status?.ready&&phase==='idle')} aria-label={checking?'正在检查语音服务':label} aria-pressed={phase==='recording'} onPointerDown={event=>{if(event.button!==0)return;event.preventDefault();held.current=true;event.currentTarget.setPointerCapture(event.pointerId);void start();}} onPointerUp={event=>{if(event.currentTarget.hasPointerCapture(event.pointerId))event.currentTarget.releasePointerCapture(event.pointerId);stop();}} onPointerCancel={cancel} onKeyDown={event=>{if((event.key===' '||event.key==='Enter')&&!event.repeat){event.preventDefault();held.current=true;void start();}}} onKeyUp={event=>{if(event.key===' '||event.key==='Enter'){event.preventDefault();stop();}}} onBlur={()=>{if(held.current)cancel();}} title={checking?'正在检查语音服务':label}>
+      <button type="button" className={`nova-voice-button ${phase==='recording'?'is-recording':phase==='permission'?'is-preparing':''}`} disabled={disabled||checking||!supported||(!status?.ready&&phase==='idle')} aria-label={checking?'正在检查语音服务':label} aria-pressed={phase==='recording'} onPointerDown={event=>{if(event.button!==0)return;event.preventDefault();held.current=true;event.currentTarget.setPointerCapture(event.pointerId);void start();}} onPointerUp={event=>{if(event.currentTarget.hasPointerCapture(event.pointerId))event.currentTarget.releasePointerCapture(event.pointerId);stop();}} onPointerCancel={cancel} onKeyDown={event=>{if((event.key===' '||event.key==='Enter')&&!event.repeat){event.preventDefault();held.current=true;void start();}}} onKeyUp={event=>{if(event.key===' '||event.key==='Enter'){event.preventDefault();stop();}}} onBlur={()=>{if(held.current)cancel();}} title={checking?'正在检查语音服务':label}>
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg>
       </button>}
     {message&&<span className="nova-voice-notice" role="status">{message}</span>}

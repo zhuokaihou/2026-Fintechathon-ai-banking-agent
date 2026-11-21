@@ -41,14 +41,18 @@ export function useNovaSpeech(scope:string){
   const sources=useRef<Set<AudioBufferSourceNode>>(new Set());
   const activeRef=useRef<string|null>(null);
 
+  // 停止朗读只停掉音源、保留 AudioContext 复用：每次按麦克风都重建音频通道
+  // 会让部分耳机重新切换音频模式，拖慢录音开始。通道只在切换会话或卸载时关闭。
   const stop=useCallback(()=>{
     controller.current?.abort();controller.current=null;
     for(const source of sources.current){try{source.stop();}catch{}}
     sources.current.clear();
-    if(audioContext.current){void audioContext.current.close().catch(()=>{});audioContext.current=null;}
     activeRef.current=null;setActive(null);
   },[]);
-  useEffect(()=>()=>stop(),[scope,stop]);
+  useEffect(()=>()=>{
+    stop();
+    if(audioContext.current){void audioContext.current.close().catch(()=>{});audioContext.current=null;}
+  },[scope,stop]);
 
   const prepare=()=>{
     if(typeof AudioContext==='undefined')return;
@@ -67,7 +71,8 @@ export function useNovaSpeech(scope:string){
     activeRef.current=id;setActive(id);
     try{
       if(typeof AudioContext==='undefined')throw new Error('当前浏览器不支持实时朗读。');
-      const context=audioContext.current??new AudioContext();audioContext.current=context;
+      const reusable=audioContext.current&&audioContext.current.state!=='closed'?audioContext.current:null;
+      const context=reusable??new AudioContext();audioContext.current=context;
       await context.resume();
       for(const segment of segments){
         let nextStart=context.currentTime+0.05;

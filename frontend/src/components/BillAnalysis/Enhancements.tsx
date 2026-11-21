@@ -11,13 +11,13 @@ const labels: Record<string, string> = { dining: '餐饮', shopping: '购物', t
 const time = (s: string) => new Date(s).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
 const errorText = (e: unknown) => (e as { response?: { data?: { detail?: { message?: string } } } })?.response?.data?.detail?.message || '读取失败，请重试。';
 
-function Evidence({ current, previous, onSelect, selectedId }: { current: bills.Evidence[]; previous: bills.Evidence[]; onSelect: (id: string) => void; selectedId: string | null }) {
-  return <details className="insight-evidence"><summary>查看本期与上期流水依据</summary>{([['本期', current], ['上期', previous]] as [string, bills.Evidence[]][]).map(([label, rows]) => <div key={label}><strong>{label}</strong>{rows.length === 0 ? <p className="hint">当前对比范围没有对应流水</p> : rows.map(tx => <div className="insight-evidence-row" key={tx.tx_id}><span>{time(tx.timestamp)} · {money(tx.amount_fen)}<small>本人账户流水</small></span><button className="secondary" aria-pressed={selectedId === tx.tx_id} onClick={() => onSelect(tx.tx_id)}>{selectedId === tx.tx_id ? '已选中 · 可问 NOVA' : '选中供 NOVA 解释'}</button></div>)}</div>)}</details>;
+function Evidence({ current, previous }: { current: bills.Evidence[]; previous: bills.Evidence[] }) {
+  return <details className="insight-evidence"><summary>查看本期与上期流水依据</summary>{([['本期', current], ['上期', previous]] as [string, bills.Evidence[]][]).map(([label, rows]) => <div key={label}><strong>{label}</strong>{rows.length === 0 ? <p className="hint">当前对比范围没有对应流水</p> : rows.map(tx => <div className="insight-evidence-row" key={tx.tx_id}><span>{time(tx.timestamp)} · {money(tx.amount_fen)}<small>本人账户流水</small></span></div>)}</div>)}</details>;
 }
 
-type EvidenceProps = { result: bills.BillAnalysis; selectedId: string | null; onSelect: (id: string) => void; onManage?: (id: string) => void; revision?: number };
+type EvidenceProps = { result: bills.BillAnalysis; onManage?: (id: string) => void; revision?: number };
 
-export function ChangeExplanationPanel({result,onSelect,selectedId}: EvidenceProps) {
+export function ChangeExplanationPanel({result}: EvidenceProps) {
   const explanation = result.change_explanation;
   return <>
     <section className="bill-enhancement" aria-labelledby="bill-drivers"><h3 id="bill-drivers">消费变化追溯</h3>
@@ -26,14 +26,14 @@ export function ChangeExplanationPanel({result,onSelect,selectedId}: EvidencePro
       {explanation.drivers.map((driver, i) => <details className="bill-driver" key={`${driver.category}-${driver.merchant}`} open={i === 0}>
         <summary>{driver.merchant} · {labels[driver.category]} <strong>{money(driver.change_fen)}</strong>{driver.new_large_single && <span className="bill-badge">本期新出现单笔大额</span>}</summary>
         <p>本期 {money(driver.current_fen)}／{driver.current_count} 笔；上期 {money(driver.previous_fen)}／{driver.previous_count} 笔。</p><p>{driver.explanation}</p>
-        <Evidence current={driver.current_evidence} previous={driver.previous_evidence} onSelect={onSelect} selectedId={selectedId} />
+        <Evidence current={driver.current_evidence} previous={driver.previous_evidence} />
       </details>)}
       {explanation.notices.length > 0 && <ExplanationPopover label="变化分解说明" wide><ul>{explanation.notices.map(n => <li key={n}>{n}</li>)}</ul></ExplanationPopover>}
     </section>
   </>;
 }
 
-export function SubscriptionInsightsPanel({result,onSelect,selectedId,onManage,revision}: EvidenceProps) {
+export function SubscriptionInsightsPanel({result,onManage,revision}: EvidenceProps) {
   const [subscriptionSnapshot, setSubscriptionSnapshot] = useState<{scope:string;data:bills.SubscriptionInsights}|null>(null);
   const scope=JSON.stringify([result.query.period,result.query.date,result.query.account_id??null]);
   const subscriptions=subscriptionSnapshot?.scope===scope?subscriptionSnapshot.data:null;
@@ -53,7 +53,7 @@ export function SubscriptionInsightsPanel({result,onSelect,selectedId,onManage,r
       {subError && <p className="error" role="alert">{subError} <button onClick={() => setRetry(n => n + 1)}>重试</button></p>}
       {subscriptions && <>{subscriptions.items.length === 0 && <p className="bill-empty">未找到此范围的订阅关系或扣费</p>}{subscriptions.items.map(item => <article className={`bill-subscription-insight ${item.flags.length ? 'needs-review' : ''}`} key={`${item.account_id}-${item.merchant}`}>
         <h4>{item.merchant} <small>本人账户</small></h4><p>本期实际 {money(item.current_fen)}／{item.current_count} 笔 · 上期实际 {money(item.previous_fen)}／{item.previous_count} 笔 · 当前人民币月费计划 {money(item.configured_monthly_fen)}</p>
-        {item.explanations.map(n => <p key={n}>{n}</p>)}<Evidence current={item.current_evidence} previous={item.previous_evidence} onSelect={onSelect} selectedId={selectedId} />
+        {item.explanations.map(n => <p key={n}>{n}</p>)}<Evidence current={item.current_evidence} previous={item.previous_evidence} />
         {item.active_subscription_ids.map((id, index) => <button key={id} className="secondary" disabled={!onManage||subBusy||!!subError} onClick={() => onManage?.(id)}>核对第 {index + 1} 项订阅</button>)}
       </article>)}{subscriptions.notices.length > 0 && <ExplanationPopover label="订阅核对说明" wide><ul>{subscriptions.notices.map(n => <li key={n}>{n}</li>)}</ul></ExplanationPopover>}</>}
     </section>

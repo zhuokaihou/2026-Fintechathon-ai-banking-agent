@@ -197,7 +197,6 @@ function Storefront({ revision, onGoBank, shopType, onContextChange }: Pick<Prop
                     {[1, 2, 3, 4, 5].map(value => <option key={value} value={value}>{value}</option>)}
                   </select>
                 </label>
-                <button className="secondary" type="button" aria-pressed={selected?.type === 'product' && selected.id === product.product_id} onClick={() => setSelected(current => current?.type === 'product' && current.id === product.product_id ? null : { type: 'product', id: product.product_id })}>{selected?.type === 'product' && selected.id === product.product_id ? '已选中 · 可问 NOVA' : '选择商品问 NOVA'}</button>
                 <button onClick={() => openConfirmation(product)}>购买{category}</button>
               </div>
             </article>;
@@ -218,7 +217,6 @@ function Storefront({ revision, onGoBank, shopType, onContextChange }: Pick<Prop
               </div>
               <div className="order-summary">
                 <strong>{formatYuan(order.total)}</strong>
-                <button className="secondary" type="button" aria-pressed={selected?.type === 'order' && selected.id === order.order_id} onClick={() => setSelected(current => current?.type === 'order' && current.id === order.order_id ? null : { type: 'order', id: order.order_id })}>{selected?.type === 'order' && selected.id === order.order_id ? '已选中 · 可问 NOVA' : '选择订单问 NOVA'}</button>
                 <span className={`order-status ${order.status.toLowerCase()}`}>
                   {statusText[order.status]}
                 </span>

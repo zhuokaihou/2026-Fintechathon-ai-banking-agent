@@ -165,6 +165,15 @@ async def require_ordinary_accounts(db: AsyncSession,account_ids: list[str]) -> 
         raise BankError('理财沙箱资金不可用于普通转账或AA','ACCOUNT_CONTEXT_UNSUPPORTED',409)
 
 
+# 转账付款方只能是借记类账户；信用账户不支持转出（信用卡转账/取现）。收款方不受此限制。
+TRANSFER_PAYER_ACCOUNT_TYPES = ("savings", "checking")
+
+
+def require_transfer_payer_type(account: AccountORM) -> None:
+    if account.account_type not in TRANSFER_PAYER_ACCOUNT_TYPES:
+        raise BankError("信用账户不能用于转账付款，请选择活期账户", "PAYER_ACCOUNT_TYPE_UNSUPPORTED", 422)
+
+
 @audited("transfer")
 async def validate_transfer_parties(
     db: AsyncSession,
@@ -192,6 +201,7 @@ async def validate_transfer_parties(
     receiver, receiver_user = receiver_row
     if sender_user.user_id != subject_user_id:
         raise BankError("付款账户不属于当前用户", "PAYER_FORBIDDEN", 403)
+    require_transfer_payer_type(sender)
     if sender_user.status != "active" or receiver_user.status != "active":
         raise BankError("客户当前不可用", "CUSTOMER_INACTIVE", 403)
     if recipient_phone is not None:
@@ -232,6 +242,7 @@ async def resolve_transfer_parties(
             .where(
                 AccountORM.user_id == subject_user_id,
                 AccountORM.status == "active",
+                AccountORM.account_type.in_(TRANSFER_PAYER_ACCOUNT_TYPES),
                 AccountORM.account_id.not_in(isolated_account_ids()),
             )
             .order_by(AccountORM.account_id)
@@ -354,6 +365,7 @@ async def submit_transfer(
         await require_ordinary_accounts(db,[command.from_account,command.to_account])
         if sender.user_id != context.subject_user_id:
             raise BankError("无权使用付款账户", "PAYER_FORBIDDEN", 403)
+        require_transfer_payer_type(sender)
         if sender_user.status != "active" or receiver_user.status != "active":
             raise BankError("客户当前不可用", "CUSTOMER_INACTIVE", 403)
         if command.recipient_phone is not None:
@@ -532,7 +544,9 @@ async def transfer_directory(
     if subject is None or subject.status != "active":
         raise BankError("付款用户不可用", "PAYER_INACTIVE", 403)
     payers = (await db.execute(select(AccountORM).where(
-        AccountORM.user_id == subject_user_id, AccountORM.status == "active",AccountORM.account_id.not_in(isolated_account_ids())
+        AccountORM.user_id == subject_user_id, AccountORM.status == "active",
+        AccountORM.account_type.in_(TRANSFER_PAYER_ACCOUNT_TYPES),
+        AccountORM.account_id.not_in(isolated_account_ids())
     ).order_by(AccountORM.account_id))).scalars().all()
 
     users = (await db.execute(select(UserORM).where(
@@ -602,7 +616,7 @@ PAYER_TYPE_LABELS = {"savings": "debit", "checking": "debit", "credit": "credit"
 
 
 async def transfer_payer_accounts(db: AsyncSession, *, subject_user_id: str) -> list[dict]:
-    """本人可作为转账付款方的全部账户（与转账目录的付款账户范围一致，含信用卡）。
+    """本人可作为转账付款方的全部账户（与转账目录的付款账户范围一致，不含信用账户）。
 
     尾号使用与银行确认信息相同的转账卡号；available_fen 与银行执行时的余额校验口径一致。
     """
@@ -612,6 +626,7 @@ async def transfer_payer_accounts(db: AsyncSession, *, subject_user_id: str) -> 
         return []
     accounts = (await db.scalars(select(AccountORM).where(
         AccountORM.user_id == subject_user_id, AccountORM.status == "active",
+        AccountORM.account_type.in_(TRANSFER_PAYER_ACCOUNT_TYPES),
         AccountORM.account_id.not_in(isolated_account_ids()),
     ).order_by(AccountORM.account_id))).all()
     return [{"account_id": account.account_id, "account_type": account.account_type,

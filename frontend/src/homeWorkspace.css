@@ -1010,6 +1010,11 @@
 .home-workspace .agent-panel.has-conversation .agent-compose {
   margin-bottom:0; pointer-events:auto; box-shadow:0 8px 28px #39305e20;
 }
+/* 浮动输入区整体不拦截点击（让下方消息可点）；输入框以外的可操作控件需单独恢复。 */
+.home-workspace .agent-panel.has-conversation .nova-voice-mode-bar button,
+.home-workspace .agent-panel.has-conversation .nova-composer-side-help {
+  pointer-events:auto;
+}
 .home-workspace .agent-panel.has-conversation > .agent-body {
   padding-block-end:calc(var(--nova-composer-height, 94px) + 12px);
   scroll-padding-block-end:calc(var(--nova-composer-height, 94px) + 12px);
