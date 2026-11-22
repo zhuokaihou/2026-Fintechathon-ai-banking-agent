@@ -270,13 +270,32 @@ async def run(context: ToolContext, client, space: dict, catalog: dict, allowed:
             response = await client.generate_text(messages=[*_flatten(messages), {'role': 'system', 'content':
                 '依据本轮对话中的可信工具结果和任务图节点状态回答用户；未完成或等待本人确认的节点不能说已完成。'
                 '已生成的任务卡若仍缺字段，说明请本人在卡片上补填。任务图：' +
-                json.dumps(result['task_graphs'], ensure_ascii=False)}], max_tokens=MAX_REPLY_TOKENS)
+                json.dumps(result['task_graphs'], ensure_ascii=False)}], max_tokens=MAX_REPLY_TOKENS,
+                on_delta=_delta_sink(result, on_event))
             result['reply'] = response.data
         except LLMError as error:
             # 业务步骤已按任务图执行并保存；这里只是总结回复没能生成，不能说成任务状态异常。
             task_graph.logger.warning('NOVA graph summary reply unavailable: %s', error.code)
             result['reply'] = _reply_failure(error)
     return result
+
+
+def _delta_sink(result: dict, on_event, prefix: str = ''):
+    """Push reply text to the client as the model writes it and remember what was shown.
+
+    nova._stream_reply compares the shown text with the final reply and resends it after a
+    reset when they differ (a failed or replaced reply), so the client always ends on the
+    final reply. `prefix` separates this text from reply text shown before it.
+    """
+    if on_event is None:
+        return None
+
+    async def on_delta(text: str) -> None:
+        nonlocal prefix
+        text, prefix = prefix + text, ''
+        result['_streamed'] = result.get('_streamed', '') + text
+        await on_event({'type': 'delta', 'text': text})
+    return on_delta
 
 
 def _reply_failure(error: LLMError) -> str:
@@ -340,7 +359,8 @@ class _Run:
         try:
             response = await self.client.generate_text(messages=[*_flatten(self.messages), marker,
                 *([related] if related else []),
-                {'role': 'system', 'content': instruction}], max_tokens=MAX_REPLY_TOKENS)
+                {'role': 'system', 'content': instruction}], max_tokens=MAX_REPLY_TOKENS,
+                on_delta=_delta_sink(self.result, self.on_event, '\n\n' if self.result['reply'] else ''))
         except LLMError as error:
             # 只有这个文字节点失败；前置节点的结果已保存，图中其他节点照常推进。
             task_graph.logger.warning('NOVA graph text node %s/%s unavailable: %s',

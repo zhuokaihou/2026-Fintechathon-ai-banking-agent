@@ -1424,3 +1424,44 @@ async def test_node_sees_live_results_of_cards_linked_to_its_prerequisites(monke
     message = await graph_runner._related_cards_message(None, graph, graph['nodes'][2])
     assert seen == [['T1', 'T1']] and 'SUCCEEDED' in message['content'] and '以此为准' in message['content']
     assert await graph_runner._related_cards_message(None, graph, graph['nodes'][0]) is None
+
+
+@pytest.mark.asyncio
+async def test_summary_and_answer_text_stream_as_the_model_writes_them(context, monkeypatch):
+    async def execute(call, _context):
+        return {"data": {"total_fen": 120000}}
+
+    monkeypatch.setattr(nova, "execute_tool", execute)
+
+    class StreamingModel(GraphModel):
+        async def generate_text(self, **kwargs):
+            pieces = ['本月支出', '1200元。']
+            if kwargs.get('on_delta') is not None:
+                for piece in pieces:
+                    await kwargs['on_delta'](piece)
+            return SimpleNamespace(data=''.join(pieces))
+
+    async def run(plan, request_id):
+        events = []
+
+        async def on_event(event):
+            events.append(event)
+
+        model = StreamingModel([plan], node_calls={'n1': [PlannedCall(name='get_bill_analysis', arguments={})],
+                                                   'n2': [PlannedCall(name='get_budget_status', arguments={})]})
+        result = await nova_runtime.chat('看本月支出', [], model=model,
+                                         context=replace(context, request_id=request_id), on_event=on_event)
+        await nova._stream_reply(on_event, result)  # what nova.chat does after the runtime
+        return result, [event for event in events if event['type'] in {'delta', 'reset'}]
+
+    # Two queries end in the summary reply, streamed piece by piece and not resent afterwards.
+    result, events = await run(draft(node('n1', '汇总本月支出', domains=['bills']),
+                                     node('n2', '查看现有预算', domains=['planning'])), 'r-stream-1')
+    assert result['reply'] == '本月支出1200元。' and '_streamed' not in result
+    assert events == [{'type': 'delta', 'text': '本月支出'}, {'type': 'delta', 'text': '1200元。'}]
+
+    # An answer node streams its own text; the summary is then not generated.
+    result, events = await run(draft(node('n1', '汇总本月支出', domains=['bills']),
+                                     node('n2', '说明支出', kind='answer', depends_on=['n1'])), 'r-stream-2')
+    assert result['reply'] == '本月支出1200元。'
+    assert [event['text'] for event in events] == ['本月支出', '1200元。']

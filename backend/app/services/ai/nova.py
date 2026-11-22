@@ -39,10 +39,20 @@ logger = logging.getLogger(__name__)
 
 
 async def _stream_reply(on_event: EventCallback | None, result: dict) -> None:
-    """非模型流式路径仍逐段发送最终正文。"""
+    """Make the client end on the final reply.
+
+    Model text already streamed as it was generated (`_streamed`) is skipped when it equals
+    the final reply; otherwise a reset clears it and the final reply is sent in segments,
+    as for replies that were not generated as a stream.
+    """
+    streamed = result.pop('_streamed', '')
     if on_event is None or result.get('mode') != 'model':
         return
     reply = result.get('reply') or ''
+    if streamed:
+        if streamed == reply:
+            return
+        await on_event({'type': 'reset'})
     for offset in range(0, len(reply), 18):
         await on_event({'type': 'delta', 'text': reply[offset:offset + 18]})
         if offset + 18 < len(reply):

@@ -209,9 +209,9 @@ MAX_DIRECT_STEPS = 3
 
 
 async def _direct_reply(client, messages: list[dict], context: ToolContext, trace: list[dict],
-                        on_event=None) -> str:
+                        on_event=None, result: dict | None = None) -> str:
     """Answer a turn that touches no task. Only the basic tools are offered; nothing is changed."""
-    from .graph_runner import MAX_REPLY_TOKENS, _reply_failure, _tool_content
+    from .graph_runner import MAX_REPLY_TOKENS, _delta_sink, _reply_failure, _tool_content
     from .nova import TOOL_REGISTRY, execute_tool
     tools = [TOOL_REGISTRY[name]['schema'] for name in DIRECT_TOOLS if name in TOOL_REGISTRY]
     conversation = [*messages, {'role': 'system', 'content':
@@ -222,7 +222,8 @@ async def _direct_reply(client, messages: list[dict], context: ToolContext, trac
         for step in range(MAX_DIRECT_STEPS + 1):
             assistant = (await client.generate_with_tools(
                 messages=conversation, tools=tools, max_tokens=MAX_REPLY_TOKENS,
-                tool_choice='auto' if step < MAX_DIRECT_STEPS else 'none')).data
+                tool_choice='auto' if step < MAX_DIRECT_STEPS else 'none',
+                on_delta=_delta_sink(result, on_event) if result is not None else None)).data
             calls = assistant.get('tool_calls') or []
             if not calls:
                 return assistant.get('content') or ''
@@ -316,7 +317,7 @@ async def chat(message: str, history: list[dict], *, model=None,
                         return result
                     if direct:
                         # 本轮与任何任务无关（问候、问能力、一般问答）：不动任务空间，直接回答。
-                        result['reply'] = await _direct_reply(client, messages, context, trace, on_event)
+                        result['reply'] = await _direct_reply(client, messages, context, trace, on_event, result)
                         return result
                     if updated is not None:
                         #对于space中这一轮没做修改的graphs，会换回原来数据库中储存的版本
