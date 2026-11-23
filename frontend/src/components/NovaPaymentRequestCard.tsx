@@ -1,3 +1,4 @@
+import { trackCardSave } from './NovaTaskPresentation';
 import { useState } from 'react';
 import * as bank from '../services/bank';
 import { cancelNovaTaskCard, changeNovaTaskCard, getNovaTaskSession, NovaPaymentRequestTask, NovaTaskSession } from '../services/nova';
@@ -39,7 +40,7 @@ export default function NovaPaymentRequestCard({ task, sessionId, disabled, onUp
   async function edit(changes: Parameters<typeof changeNovaTaskCard>[4]) {
     if (busy || disabled) return;
     setBusy(true); setError('');
-    try { onUpdated(await changeNovaTaskCard(sessionId, 'payment_request', task.entry_id, card.version, changes)); }
+    try { onUpdated(await trackCardSave(changeNovaTaskCard(sessionId, 'payment_request', task.entry_id, card.version, changes))); }
     catch (failure) { setError(message(failure)); await refresh().catch(() => {}); }
     finally { setBusy(false); }
   }

@@ -1,3 +1,4 @@
+import { trackCardSave } from './NovaTaskPresentation';
 import {requestFeedback} from '../utils/requestFeedback';
 import { useEffect, useState } from 'react';
 import * as bank from '../services/bank';
@@ -33,8 +34,11 @@ export default function NovaSubscriptionCancelCard({ task, sessionId, disabled, 
     setBusy(true); setError('');
     try { await step(); } catch (err) { setError(errorText(err)); } finally { setBusy(false); }
   };
-  const select = () => act(async () => {
-    onUpdated((await changeNovaTaskCard(sessionId, 'subscription', task.entry_id, card.version, { set: { subscription_id: choice } })).subscription_tasks ?? []);
+  /** 选定即写回卡片，与 NOVA 的 set subscription_id 是同一个操作。 */
+  const select = (value = choice) => act(async () => {
+    if (!value) return;
+    onUpdated((await trackCardSave(changeNovaTaskCard(sessionId, 'subscription', task.entry_id, card.version,
+      { set: { subscription_id: value } }))).subscription_tasks ?? []);
   });
   const dismiss = () => act(async () => {
     onUpdated((await cancelNovaTaskCard(sessionId, 'subscription', task.entry_id, card.version)).subscription_tasks ?? []);
@@ -65,7 +69,7 @@ export default function NovaSubscriptionCancelCard({ task, sessionId, disabled, 
     </div></div>
 
     {!subscription && <form className="nova-collection-form" onSubmit={event => { event.preventDefault(); void select(); }}>
-      <label>选择要取消的订阅<select value={choice} disabled={off} onChange={e => setChoice(e.target.value)}>
+      <label>选择要取消的订阅<select value={choice} disabled={off} onChange={e => { setChoice(e.target.value); void select(e.target.value); }}>
         <option value="">{choices.length ? '请选择订阅' : '没有生效中的订阅'}</option>
         {choices.map(item => <option key={item.option_id} value={item.option_id}>{item.label} · {optionAmount(item)}</option>)}
       </select></label>

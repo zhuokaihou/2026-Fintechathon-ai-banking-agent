@@ -605,11 +605,26 @@ async def transfer_directory(
             {"account_id": account.account_id,
              "recipient_user_id": account.user_id,
              "recipient_name": by_id[account.user_id].name,
+             "account_type": account.account_type,
              "phone_masked": mask_phone(by_id[account.user_id].phone) if recipient_phone else None,
              "label": f"{by_id[account.user_id].name} · {account.account_type}账户"}
             for account in accounts
         ],
     }
+
+
+def default_receiving_accounts(recipients: list[dict]) -> list[dict]:
+    """按手机号或姓名转账时，每位收款人只入账到其默认收款账户（首个活期账户）。
+
+    指定完整银行卡号时由调用方按卡号筛选具体账户，不经过这里。
+    """
+    chosen: dict[str, dict] = {}
+    for row in recipients:
+        current = chosen.get(row["recipient_user_id"])
+        if current is None or (current.get("account_type") not in TRANSFER_PAYER_ACCOUNT_TYPES
+                               and row.get("account_type") in TRANSFER_PAYER_ACCOUNT_TYPES):
+            chosen[row["recipient_user_id"]] = row
+    return list(chosen.values())
 
 
 PAYER_TYPE_LABELS = {"savings": "debit", "checking": "debit", "credit": "credit"}

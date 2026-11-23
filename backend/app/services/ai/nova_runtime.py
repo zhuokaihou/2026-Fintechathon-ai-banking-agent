@@ -247,11 +247,13 @@ async def _direct_reply(client, messages: list[dict], context: ToolContext, trac
 
 
 async def chat(message: str, history: list[dict], *, model=None,
-               context: ToolContext, on_event=None) -> dict:
+               context: ToolContext, on_event=None, card_edits: list[dict] | None = None) -> dict:
     from .nova import TOOL_REGISTRY
 
     from .execution_queue import focus as queue_focus
-    context = await queue_focus(context)
+    from . import perf_timing
+    with perf_timing.span("执行队列聚焦 queue_focus"):
+        context = await queue_focus(context)
 
     trace: list[dict] = []
     result: dict = {"reply": "", "mode": "model", "tool_calls": trace}
@@ -266,15 +268,21 @@ async def chat(message: str, history: list[dict], *, model=None,
     catalog = describe_capabilities(business_tools)
     trace.append({"name": "describe_bank_capabilities", "result": catalog, "internal": True})
     debug_trace.record("capability_catalog", catalog)
-    active_tasks = await inspect_active_tasks(context)
+    with perf_timing.span("读取未完成任务 inspect_active_tasks"):
+        active_tasks = await inspect_active_tasks(context)
     status = {"recent_turns": history[-10:],
               "target_execute_task_ids": active_tasks["target_execute_task_ids"],
               "unfinished_execute_tasks": active_tasks["unfinished_execute_tasks"]}
     if context.history_index:
         status["closed_task_index"] = context.history_index
+    from .card_edits import context_message
+    edit_message = context_message(card_edits or [])
     messages = [{"role": "system", "content": GRAPH_SYSTEM_PROMPT if task_graph.enabled() else SYSTEM_PROMPT},
+                *([edit_message] if edit_message else []),
                 {"role": "user", "content": json.dumps({"system_status": status,
                     "message": message, "page_context": context.page.model_dump(mode="json", exclude_none=True)}, ensure_ascii=False)}]
+    if edit_message:
+        debug_trace.record("user_card_edits", card_edits)
     debug_trace.record("runtime_context", {"system_status": status, "allowed_business_tools": sorted(business_tools),
                                            "page_context": context.page.model_dump(mode="json", exclude_none=True)})
     waiting_user = False
@@ -287,14 +295,16 @@ async def chat(message: str, history: list[dict], *, model=None,
                 # 整个对话维护一个任务空间：本轮先由模型给出对空间的增量更新并持久化，再由节点调度器执行。
                 from ..bank import nova_task_graphs
                 # 检查当前这一次request_id有没有自己的快照（如果是请求重试，这里就会有，否则是None）
-                space = await nova_task_graphs.for_request(context.db, context.user_id,
-                                                           context.session_id, context.request_id)
+                with perf_timing.span("读取任务空间"):
+                    space = await nova_task_graphs.for_request(context.db, context.user_id,
+                                                               context.session_id, context.request_id)
                 if space is None:
                     # 读取上一轮存的space
-                    space = await nova_task_graphs.space(context.db, context.user_id, context.session_id)
-                    # 读取所有任务卡的状态
-                    live_states = ((context.card_states_cache if context.card_states_cache is not None
-                                    else await task_graph_status.card_states(context)) if space['graphs'] else {})
+                    with perf_timing.span("读取上一轮任务空间与卡片状态"):
+                        space = await nova_task_graphs.space(context.db, context.user_id, context.session_id)
+                        # 读取所有任务卡的状态
+                        live_states = ((context.card_states_cache if context.card_states_cache is not None
+                                        else await task_graph_status.card_states(context)) if space['graphs'] else {})
 
                     view = {**space, 'graphs': []}
                     for item in space['graphs']:
@@ -308,15 +318,17 @@ async def chat(message: str, history: list[dict], *, model=None,
                         view['graphs'].append(derived)
                     
                     # 返回更新后的图； 如果用户意思模糊不知道怎么更新，写clarification
-                    updated, clarification, direct = await task_graph.update(client, messages, catalog, view,
-                                                                             context.request_id)
+                    with perf_timing.span("任务规划 task_graph.update"):
+                        updated, clarification, direct = await task_graph.update(client, messages, catalog, view,
+                                                                                 context.request_id)
                     if clarification:
                         waiting_user = True
                         result['reply'] = clarification
                         return result
                     if direct:
                         # 本轮与任何任务无关（问候、问能力、一般问答）：不动任务空间，直接回答。
-                        result['reply'] = await _direct_reply(client, messages, context, trace, on_event)
+                        with perf_timing.span("直接回答 direct_reply"):
+                            result['reply'] = await _direct_reply(client, messages, context, trace, on_event)
                         return result
                     if updated is not None:
                         #对于space中这一轮没做修改的graphs，会换回原来数据库中储存的版本
@@ -338,7 +350,8 @@ async def chat(message: str, history: list[dict], *, model=None,
                 from .graph_runner import run as run_graph
                 graph_handled = True
                 try: #按照规划图执行：
-                    return await run_graph(context, client, space, catalog, allowed, messages, on_event)
+                    with perf_timing.span("执行任务图 graph_runner"):
+                        return await run_graph(context, client, space, catalog, allowed, messages, on_event)
                 except Exception:
                     graph_handled = False
                     raise
@@ -350,8 +363,9 @@ async def chat(message: str, history: list[dict], *, model=None,
         raise
     finally:
         if not graph_handled:
-            finish = await llm_finish_tool(context, trace, waiting_user=waiting_user,
-                                           failed=runtime_failed)
+            with perf_timing.span("收尾 llm_finish_tool"):
+                finish = await llm_finish_tool(context, trace, waiting_user=waiting_user,
+                                               failed=runtime_failed)
             trace.append({"name": "llm_finish_tool", "result": finish})
             debug_trace.record("runtime_finish", finish)
     return result

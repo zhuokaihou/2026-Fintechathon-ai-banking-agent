@@ -1,9 +1,10 @@
 import {requestFeedback} from '../utils/requestFeedback';
-import {useTaskField} from './NovaTaskPresentation';
-import { useEffect, useState, type FormEvent } from 'react';
+import {trackCardSave, useTaskField} from './NovaTaskPresentation';
+import {useCardAutosave} from './useCardAutosave';
+import { useState, type FormEvent } from 'react';
 import AddContactForm from './AddContactForm';
 import { type NovaCollectionCard as CollectionCard, type NovaTaskSession,
-  changeNovaTaskCard, refreshNovaCollection, sendNovaCollection } from '../services/nova';
+  type NovaCardChanges, changeNovaTaskCard, refreshNovaCollection, sendNovaCollection } from '../services/nova';
 import { fenToYuanText, yuanTextToFen } from '../utils/money';
 
 type Props = { card: CollectionCard; session: NovaTaskSession;manual?:boolean;
@@ -12,14 +13,17 @@ type Props = { card: CollectionCard; session: NovaTaskSession;manual?:boolean;
 
 const errorText=requestFeedback;
 
+type Values = { account: string; amount: string; split: boolean; note: string };
+
 /** 收款草稿卡：付款人、账户、金额、方式、备注都来自统一任务卡视图 card.card，本人与 NOVA 改的是同一张卡。
- *  勾选付款人立即写入卡片；发出申请时先保存其余改动，再按卡上内容发出。 */
+ *  每项改完即写回卡片（下拉框、勾选立即保存；金额与备注在离开输入框或回车时保存），
+ *  这样 NOVA 读卡时看到的就是本人卡上的内容；发出申请只按卡上已保存的内容发出。 */
 export default function NovaCollectionCard({ card, session, onUpdated, onActivity, disabled }: Props) {
   const view = card.card;
   const fields = view?.fields;
   const payers = view?.options.payers ?? [];
   const selected = payers.filter(item => item.selected).map(item => item.option_id);
-  const initial = { account: fields?.receive_account_id ?? '', amount: fenToYuanText(fields?.amount_fen),
+  const initial: Values = { account: fields?.receive_account_id ?? '', amount: fenToYuanText(fields?.amount_fen),
     split: !!fields?.split_equally, note: fields?.note ?? '' };
   const [account, setAccount] = useTaskField('account',initial.account);
   const [amount, setAmount] = useTaskField('amount',initial.amount);
@@ -27,10 +31,33 @@ export default function NovaCollectionCard({ card, session, onUpdated, onActivit
   const [note, setNote] = useTaskField('note',initial.note);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  // 卡片版本变化（本人或 NOVA 修改后）时，表单回到卡上的最新内容。
-  useEffect(() => {
-    setAccount(initial.account); setAmount(initial.amount); setSplit(initial.split); setNote(initial.note);
-  }, [card.collection_id, view?.version]);
+  const editor = useCardAutosave<Values, NovaCardChanges>({
+    resetKey: card.collection_id, version: view?.version, initial, values: { account, amount, split, note },
+    setters: { account: setAccount, amount: setAmount, split: setSplit, note: setNote },
+    enabled: !disabled && card.status === 'DRAFT' && !!view,
+    build: (next, saved) => {
+      const set: Record<string, unknown> = {}, clear: string[] = [];
+      if (next.account !== saved.account && next.account) set.receive_account_id = next.account;
+      if (next.amount.trim() !== saved.amount) {
+        if (!next.amount.trim()) clear.push('amount');
+        else {
+          const fen = yuanTextToFen(next.amount);
+          if (fen === null) return '请填写有效的收款金额（最多两位小数）';
+          set.amount_fen = fen;
+        }
+      }
+      if (next.split !== saved.split) set.split_equally = next.split;
+      if (next.note.trim() !== saved.note) { if (next.note.trim()) set.note = next.note.trim(); else clear.push('note'); }
+      return Object.keys(set).length || clear.length
+        ? { ...(Object.keys(set).length ? { set } : {}), ...(clear.length ? { clear } : {}) } : null;
+    },
+    save: async (changes, version) => {
+      const updated = await changeNovaTaskCard(session.session_id, 'collection', card.collection_id, version, changes);
+      onUpdated(updated);
+      return updated.card?.version;
+    },
+  });
+  const { autosave, persist, saving } = editor;
 
   async function refresh() {
     onUpdated(await refreshNovaCollection(session.session_id, card.collection_id));
@@ -42,31 +69,18 @@ export default function NovaCollectionCard({ card, session, onUpdated, onActivit
     try { await step(); } catch (cause) { setError(errorText(cause)); }
     finally { setBusy(false); }
   }
+
   /** 勾选与取消勾选与 NOVA 的 select/deselect 是同一个卡片操作。 */
   const toggle = (optionId: string, checked: boolean) => run(async () => {
-    onUpdated(await changeNovaTaskCard(session.session_id, 'collection', card.collection_id, view!.version,
-      checked ? { select: [optionId] } : { deselect: [optionId] }));
+    const version = await persist() ?? view!.version;
+    onUpdated(await trackCardSave(changeNovaTaskCard(session.session_id, 'collection', card.collection_id, version,
+      checked ? { select: [optionId] } : { deselect: [optionId] })));
   });
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     await run(async () => {
-      let version = view!.version;
-      const set: Record<string, unknown> = {}, clear: string[] = [];
-      if (account !== initial.account && account) set.receive_account_id = account;
-      if (amount.trim() !== initial.amount) {
-        const fen = yuanTextToFen(amount);
-        if (fen === null) throw new Error('请填写有效的收款金额（最多两位小数）');
-        set.amount_fen = fen;
-      }
-      if (split !== initial.split) set.split_equally = split;
-      if (note.trim() !== initial.note) { if (note.trim()) set.note = note.trim(); else clear.push('note'); }
-      if (Object.keys(set).length || clear.length) {
-        const saved = await changeNovaTaskCard(session.session_id, 'collection', card.collection_id, version,
-          { ...(Object.keys(set).length ? { set } : {}), ...(clear.length ? { clear } : {}) });
-        onUpdated(saved);
-        version = saved.card?.version ?? version;
-      }
+      const version = await persist() ?? view!.version;
       onUpdated(await sendNovaCollection(session.session_id, card.collection_id, version));
       onActivity?.();
     });
@@ -94,20 +108,21 @@ export default function NovaCollectionCard({ card, session, onUpdated, onActivit
           </label>)}
         </fieldset>
         {unresolvedNames.length > 0 && <p className="hint">同名联系人需先明确勾选其中一位：{unresolvedNames.join('、')}</p>}
-        <label>收款账户<select value={account} onChange={event => setAccount(event.target.value)} disabled={busy || disabled}>
+        <label>收款账户<select value={account} onChange={event => { setAccount(event.target.value); autosave({ account: event.target.value }); }} disabled={busy || disabled}>
           <option value="">请选择银行卡</option>
           {(view?.options.receive_accounts ?? []).map(item => <option key={item.option_id} value={item.option_id}>
             {item.label}
           </option>)}
         </select></label>
         <label>{split ? 'AA 总金额（元）' : '每人收款金额（元）'}<input required type="number" min="0.01" step="0.01"
-          value={amount} onChange={event => setAmount(event.target.value)} disabled={busy || disabled} placeholder="请输入金额" /></label>
+          value={amount} onChange={event => setAmount(event.target.value)} onBlur={() => autosave()} disabled={busy || disabled} placeholder="请输入金额" /></label>
         <label className="nova-collection-check"><input type="checkbox" checked={split} disabled={busy || disabled}
-          onChange={event => setSplit(event.target.checked)} />AA 均分总额</label>
+          onChange={event => { setSplit(event.target.checked); autosave({ split: event.target.checked }); }} />AA 均分总额</label>
         {split && selected.length > 0 && cents > 0 && cents % selected.length !== 0 &&
           <p className="error">总金额无法精确均分到分，请调整金额。</p>}
-        <label>备注（可选）<input maxLength={256} value={note} onChange={event => setNote(event.target.value)} disabled={busy || disabled} /></label>
+        <label>备注（可选）<input maxLength={256} value={note} onChange={event => setNote(event.target.value)} onBlur={() => autosave()} disabled={busy || disabled} /></label>
         <button type="submit" disabled={!ready || busy || disabled}>{busy ? '正在发出…' : '发出收款申请'}</button>
+        {saving && <p className="hint" role="status">正在保存到卡片…</p>}
       </form>
       {unknownNames.map(name => <section className="nova-collection-contact" key={name}>
         <h4>添加联系人：{name}</h4>
@@ -115,6 +130,6 @@ export default function NovaCollectionCard({ card, session, onUpdated, onActivit
         <AddContactForm initialName={name} onAdded={refresh} />
       </section>)}
     </>}
-    {error && <p className="error" role="alert">{error}</p>}
+    {(error || editor.error) && <p className="error" role="alert">{error || editor.error}</p>}
   </article>;
 }

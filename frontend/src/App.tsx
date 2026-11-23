@@ -13,6 +13,7 @@ import {AUTHENTICATION_EXPIRED_EVENT,authenticationExpiredMessage} from './utils
 import BeijingClock from './components/BeijingClock';
 import SecurityNotice from './components/SecurityNotice';
 import TransferContacts, { type TransferChoice } from './components/TransferContacts';
+import ContactManager from './components/ContactManager';
 import AddContactForm from './components/AddContactForm';
 import AssetSummaryCard from './components/AssetSummary';
 import {useAssetSummary} from './components/AssetSummary/useAssetSummary';
@@ -78,7 +79,7 @@ const paymentRequestStatus: Record<bank.PaymentRequest['status'], string> = {
   PENDING: '待付款', ACCEPTED: '待确认付款', PAID: '已付款',
   REJECTED: '已拒绝', CANCELLED: '已取消', EXPIRED: '已过期',
 };
-const transferTabs = [['transfer', '转账'], ['collection', '发起收款'], ['requests', '收款申请']] as const;
+const transferTabs = [['transfer', '转账'], ['collection', '发起收款'], ['requests', '收款申请'], ['contacts', '管理联系人']] as const;
 type TransferTab = typeof transferTabs[number][0];
 
 // 侧栏导航图标：只是彩色圆角方块里的白色线条，方块颜色仍由 data-destination 决定。
@@ -1054,6 +1055,9 @@ function App() {
         return <li id={'payment-request-'+request.payment_request_id} className={highlightedPaymentRequest === request.payment_request_id ? 'payment-request-highlight' : ''} key={request.payment_request_id} tabIndex={-1}><span>{incoming ? `${request.requester_name} 向你收款` : `向 ${request.payer_name} 收款`} {request.note && `· ${request.note}`}<small>{paymentRequestStatus[request.status] ?? request.status} · {beijingTime(request.created_at)}</small></span><strong>{formatYuan(request.amount)}</strong>{(linkedPaymentTask?.requestId !== request.payment_request_id || activeTask?.phase === 'FINISHED') && (canPay || request.status === 'PENDING') && <div className="confirm">{canPay ? <><button disabled={isActing} onClick={() => actOnPaymentRequest(request, 'accept')}>{request.status === 'ACCEPTED' ? '继续付款' : '核对付款'}</button>{request.status === 'PENDING' && <button className="secondary" disabled={isActing} onClick={() => actOnPaymentRequest(request, 'reject')}>拒绝</button>}</> : <button className="secondary" disabled={isActing} onClick={() => actOnPaymentRequest(request, 'cancel')}>取消</button>}</div>}{linkedPaymentTask?.requestId === request.payment_request_id && transferTask}</li>;
       })}</ul>}</div>
 
+              </section>
+              <section className="transfer-panel" role="tabpanel" id="payments-panel-contacts" aria-labelledby="payments-tab-contacts" hidden={transferTab !== 'contacts'}>
+                {transferTab === 'contacts' && <ContactManager key={user.user_id} userId={user.user_id} onChanged={load} onTransfer={choice => { setTransferTab('transfer'); chooseTransferRecipient(choice); }} />}
               </section>
             </div>
       <div className="card transfer-accounts"><h2>我的账户</h2>{overviewError && <p role="alert">{overviewError} <button type="button" className="secondary" onClick={() => void load()}>重试</button></p>}{overviewLoading && !accounts.length && <p role="status">正在读取账户…</p>}{accounts.map(a => <div className="account" key={a.account_id}><span>{accountName(a.account_type)} · {a.card_number}</span>{a.transfer_card_number && <small>模拟收款卡号：{a.transfer_card_number}</small>}<strong>{formatYuan(a.balance)}</strong>{a.available_fen != null && <small>可用 {formatYuan((a.available_fen / 100))} · 占款 {formatYuan(((a.held_fen || 0) / 100))}</small>}<small>今日已转 {formatYuan(a.daily_transfer_used)} / {formatYuan(a.daily_transfer_limit)}</small></div>)}</div>

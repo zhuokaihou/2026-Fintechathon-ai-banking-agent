@@ -20,6 +20,14 @@ type RecordItem={meta:TaskMeta;node:ReactNode;host:HTMLDivElement;anchor:HTMLEle
 const TaskCompletionContext=createContext<(()=>void)|null>(null);
 export const useTaskCompletion=()=>useContext(TaskCompletionContext);
 const DraftContext=createContext<Record<string,unknown>|null>(null);
+/** 任务卡字段“改完即写回”的保存请求；发消息前先等它们落库，模型读卡时才能看到本人刚改的内容。 */
+const pendingCardSaves=new Set<Promise<unknown>>();
+export function trackCardSave<T>(save:Promise<T>):Promise<T>{
+ pendingCardSaves.add(save);
+ void save.catch(()=>{}).finally(()=>pendingCardSaves.delete(save));
+ return save;
+}
+export const settleCardSaves=()=>Promise.allSettled([...pendingCardSaves]);
 export function useTaskField<T>(key:string,initial:T|(()=>T)):[T,Dispatch<SetStateAction<T>>]{
  const draft=useContext(DraftContext),restored=useRef(draft?.[key] as T|undefined);
  const [value,setValue]=useState<T>(()=>restored.current!==undefined?restored.current:typeof initial==='function'?(initial as ()=>T)():initial);
@@ -153,6 +161,7 @@ export function NovaPresentationProvider({children}:{children:ReactNode}){
   await write;
  };
  const flush=async(session:string)=>{
+  await settleCardSaves();
   await draftWrites.current;
   const item=candidate(session);
   if(item)await saveDraft(item.meta.key);

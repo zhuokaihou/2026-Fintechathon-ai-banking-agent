@@ -1,7 +1,8 @@
 import {requestFeedback} from '../utils/requestFeedback';
 import { useEffect, useState, type FormEvent } from 'react';
 import * as bank from '../services/bank';
-import { cancelNovaTaskCard, changeNovaTaskCard, type NovaChatScheduledTask } from '../services/nova';
+import { cancelNovaTaskCard, changeNovaTaskCard, type NovaCardChanges, type NovaChatScheduledTask } from '../services/nova';
+import { useCardAutosave } from './useCardAutosave';
 import { beijingTime } from '../utils/time';
 import { fenToYuanText, yuanTextToFen } from '../utils/money';
 
@@ -28,11 +29,6 @@ export default function NovaScheduledTaskCard({ task, sessionId, disabled, onUpd
   const [time, setTime] = useState(initial.time);
   const [lockAmount, setLockAmount] = useState(initial.lockAmount);
   const [lockAccount, setLockAccount] = useState(initial.lockAccount);
-  // 卡片版本变化（本人或 NOVA 修改后）时，表单回到卡上的最新内容。
-  useEffect(() => {
-    setDescription(initial.description); setDay(initial.day); setTime(initial.time);
-    setLockAmount(initial.lockAmount); setLockAccount(initial.lockAccount);
-  }, [task.entry_id, card?.version]);
   const [view, setView] = useState<bank.ScheduledTask | null>(task.task ?? null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(card?.notice ?? task.notice ?? '');
@@ -43,6 +39,35 @@ export default function NovaScheduledTaskCard({ task, sessionId, disabled, onUpd
   useEffect(() => { setView(task.task ?? null); }, [task.task?.task_id, task.task?.status]);
 
   const off = busy || disabled;
+  /** 字段改完即写回卡片（文本与金额离开输入框时，日期、时间、账户变化时）；“保存定时任务”才按卡上内容创建任务。 */
+  const editor = useCardAutosave<typeof initial, NovaCardChanges>({
+    resetKey: task.entry_id, version: card?.version, initial, values: { description, day, time, lockAmount, lockAccount },
+    setters: { description: setDescription, day: setDay, time: setTime, lockAmount: setLockAmount, lockAccount: setLockAccount },
+    enabled: !disabled && !!card && !view,
+    build: (next, saved) => {
+      const set: Record<string, unknown> = {}, clear: string[] = [];
+      if (next.description.trim() !== saved.description && next.description.trim()) set.description = next.description.trim();
+      if (next.day !== saved.day && next.day) set.run_date = next.day;
+      if (next.time !== saved.time && next.time) set.run_time = next.time;
+      if (next.lockAmount.trim() !== saved.lockAmount) {
+        if (!next.lockAmount.trim()) clear.push('lock_amount_fen');
+        else {
+          const fen = yuanTextToFen(next.lockAmount);
+          if (fen === null) return '请填写有效的锁定金额（最多两位小数）';
+          set.lock_amount_fen = fen;
+        }
+      }
+      const account = next.lockAccount || lockable[0]?.option_id || '';
+      if (next.lockAmount.trim() && account && account !== saved.lockAccount) set.lock_account_id = account;
+      return Object.keys(set).length || clear.length
+        ? { ...(Object.keys(set).length ? { set } : {}), ...(clear.length ? { clear } : {}) } : null;
+    },
+    save: async (changes, version) => {
+      const result = await changeNovaTaskCard(sessionId, 'scheduled', task.entry_id, version, changes);
+      onUpdated(result.scheduled_tasks ?? []);
+      return result.card?.version;
+    },
+  });
   const missing = [!description.trim() && '任务内容', !day && '执行日期', !time && '执行时间'].filter(Boolean) as string[];
   const act = async (step: () => Promise<void>) => {
     if (off) return;
@@ -50,26 +75,13 @@ export default function NovaScheduledTaskCard({ task, sessionId, disabled, onUpd
     try { await step(); } catch (err) { setError(errorText(err)); } finally { setBusy(false); }
   };
 
-  /** 只提交本人改动的字段，并按卡上内容创建任务；创建被拒绝时字段仍保存在卡上，原因显示在卡片提示中。 */
+  /** 先写回尚未保存的改动，再按卡上内容创建任务；创建被拒绝时字段仍保存在卡上，原因显示在卡片提示中。 */
   const save = (event: FormEvent) => {
     event.preventDefault();
     void act(async () => {
       if (missing.length || !card) return;
-      const set: Record<string, unknown> = {}, clear: string[] = [];
-      if (description.trim() !== initial.description) set.description = description.trim();
-      if (day !== initial.day) set.run_date = day;
-      if (time !== initial.time) set.run_time = time;
-      if (lockAmount.trim() !== initial.lockAmount) {
-        if (!lockAmount.trim()) clear.push('lock_amount_fen');
-        else {
-          const fen = yuanTextToFen(lockAmount);
-          if (fen === null) throw new Error('请填写有效的锁定金额（最多两位小数）');
-          set.lock_amount_fen = fen;
-        }
-      }
-      if (lockAmount.trim() && accountId !== initial.lockAccount) set.lock_account_id = accountId;
-      const result = await changeNovaTaskCard(sessionId, 'scheduled', task.entry_id, card.version,
-        { ...(Object.keys(set).length ? { set } : {}), ...(clear.length ? { clear } : {}), submit: true } as never);
+      const version = await editor.persist() ?? card.version;
+      const result = await changeNovaTaskCard(sessionId, 'scheduled', task.entry_id, version, { submit: true } as never);
       onUpdated(result.scheduled_tasks ?? []);
       if (lockAmount.trim()) onActivity?.();
     });
@@ -109,11 +121,11 @@ export default function NovaScheduledTaskCard({ task, sessionId, disabled, onUpd
         {view.can_cancel && <button type="button" className="secondary" disabled={off} onClick={() => void end(false)}>{lock ? '取消任务并退回资金' : '取消任务'}</button>}
       </div>
     </> : <form className="nova-collection-form" onSubmit={save}>
-      <label>任务内容<textarea rows={2} maxLength={2000} value={description} disabled={off} placeholder="例如：查询本月支出并帮我制定预算" onChange={e => setDescription(e.target.value)} /></label>
-      <label>执行日期<input type="date" value={day} disabled={off} onChange={e => setDay(e.target.value)} /></label>
-      <label>执行时间（北京时间）<input type="time" value={time} disabled={off} onChange={e => setTime(e.target.value)} /></label>
-      <label>锁定活期资金（元，可选）<input type="number" min="0.01" step="0.01" value={lockAmount} disabled={off} placeholder="不锁定可留空" onChange={e => setLockAmount(e.target.value)} /></label>
-      {lockAmount.trim() && <label>从账户<select value={accountId} disabled={off} onChange={e => setLockAccount(e.target.value)}>
+      <label>任务内容<textarea rows={2} maxLength={2000} value={description} disabled={off} placeholder="例如：查询本月支出并帮我制定预算" onChange={e => setDescription(e.target.value)} onBlur={() => editor.autosave()} /></label>
+      <label>执行日期<input type="date" value={day} disabled={off} onChange={e => { setDay(e.target.value); editor.autosave({ day: e.target.value }); }} /></label>
+      <label>执行时间（北京时间）<input type="time" value={time} disabled={off} onChange={e => { setTime(e.target.value); editor.autosave({ time: e.target.value }); }} /></label>
+      <label>锁定活期资金（元，可选）<input type="number" min="0.01" step="0.01" value={lockAmount} disabled={off} placeholder="不锁定可留空" onChange={e => setLockAmount(e.target.value)} onBlur={() => editor.autosave()} /></label>
+      {lockAmount.trim() && <label>从账户<select value={accountId} disabled={off} onChange={e => { setLockAccount(e.target.value); editor.autosave({ lockAccount: e.target.value }); }}>
         {lockable.map(a => <option key={a.option_id} value={a.option_id}>{a.label}{typeof a.available_fen === 'number' ? ` · 可用 ${yuan(a.available_fen)}` : ''}</option>)}</select></label>}
       <p className="hint">保存时立即锁定资金；可自由支配余额不足则保存失败。</p>
       <div className="nova-transfer-actions">
@@ -121,6 +133,8 @@ export default function NovaScheduledTaskCard({ task, sessionId, disabled, onUpd
         <button type="submit" disabled={off || missing.length > 0}>{busy ? '正在保存…' : '保存定时任务'}</button>
       </div>
     </form>}
+    {editor.saving && <p className="hint" role="status">正在保存到卡片…</p>}
+    {editor.error && <p className="error" role="alert">{editor.error}</p>}
     {error && <p className={view ? 'error' : 'hint'} role="alert">{error}</p>}
   </article>;
 }

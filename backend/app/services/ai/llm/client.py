@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 from .config import LLMSettings, get_mode, get_settings
 from .errors import LLMError
-from .. import debug_trace
+from .. import debug_trace, perf_timing
 from ....security.agent_guard import (
     protect_messages, strict_json, MAX_ARGUMENT_BYTES, MAX_RESPONSE_BYTES,
 )
@@ -177,7 +177,17 @@ class LLMService:
             self._idle.set()
         return self._client
 
-    async def _generate(
+    async def _generate(self, messages: list[dict[str, Any]], **kwargs) -> LLMResult[Any]:
+        kind = "结构化" if kwargs.get("structured") else "工具调用" if kwargs.get("tools") is not None else "文本"
+        size = sum(len(str(m.get("content") or "")) for m in messages if isinstance(m, dict))
+        with perf_timing.span(f"LLM {kind}", 输入字符=size, 消息数=len(messages),
+                              工具数=len(kwargs.get("tools") or [])):
+            result = await self._generate_raw(messages, **kwargs)
+            usage = (result.evidence or {}).get("usage") or {}
+            perf_timing.annotate(输入token=usage.get("prompt_tokens"), 输出token=usage.get("completion_tokens"))
+            return result
+
+    async def _generate_raw(
         self, messages: list[dict[str, Any]], *, structured: bool,
         max_tokens: int | None, temperature: float | None,
         tools: list[dict[str, Any]] | None = None,
@@ -237,11 +247,13 @@ class LLMService:
             # 总超时包括并发排队和网络等待（流式还包括读完全部增量）；不自动重试请求。
             async with asyncio.timeout(settings.timeout):
                 async with slots:
+                    perf_timing.mark("拿到并发槽")
                     if on_delta is None:
                         async with client.stream(
                             'POST', settings.base_url + '/chat/completions', json=body,
                             headers={'Authorization': 'Bearer ' + settings.api_key},
                         ) as response:
+                            perf_timing.mark("收到响应头")
                             if response.status_code != 200:
                                 raise LLMError('MODEL_HTTP_' + str(response.status_code))
                             raw = bytearray()

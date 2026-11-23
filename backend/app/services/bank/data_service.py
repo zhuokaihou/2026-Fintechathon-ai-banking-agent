@@ -31,7 +31,7 @@ from ...security.totp import (
     qr_data_uri,
     verify_code,
 )
-from .transfer_service import BankError, transfer_directory, _daily_used_fen
+from .transfer_service import BankError, default_receiving_accounts, transfer_directory, _daily_used_fen
 from .phone import mask_phone, normalize_phone
 from .available_funds import available_cash, held_cash
 from .transfer_cards import transfer_card_number
@@ -541,7 +541,7 @@ async def lookup_recipient_phone(subject_user_id: str, phone: str) -> list[dict]
         )
     return [
         {"account_id": row["account_id"], "label": row["label"], "name": row["recipient_name"]}
-        for row in result["recipients"]
+        for row in default_receiving_accounts(result["recipients"])
     ]
 
 

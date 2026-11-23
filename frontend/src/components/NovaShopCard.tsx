@@ -3,7 +3,9 @@ import { useEffect, useState, type FormEvent } from 'react';
 import * as bank from '../services/bank';
 import * as cakeShop from '../services/cakeShop';
 import * as flowerShop from '../services/flowerShop';
-import { cancelNovaTaskCard, changeNovaTaskCard, type NovaChatShopTask } from '../services/nova';
+import { cancelNovaTaskCard, changeNovaTaskCard, type NovaCardChanges, type NovaChatShopTask } from '../services/nova';
+import { trackCardSave } from './NovaTaskPresentation';
+import { useCardAutosave } from './useCardAutosave';
 import { SecondFactor } from './SecondFactor';
 import { formatFen } from '../utils/money';
 
@@ -27,14 +29,11 @@ export default function NovaShopCard({ task, sessionId, disabled, onUpdated, onA
 }) {
   const card = task.card;
   const fields = card?.fields;
-  const [shop, setShop] = useState<ShopKey | ''>(fields?.shop ?? '');
-  const [productId, setProductId] = useState(fields?.product_id ?? '');
-  const [quantity, setQuantity] = useState(fields?.quantity ? String(fields.quantity) : '');
-  // 卡片版本变化（本人或 NOVA 修改后）时，表单回到卡上的最新内容。
-  useEffect(() => {
-    setShop(task.card?.fields.shop ?? ''); setProductId(task.card?.fields.product_id ?? '');
-    setQuantity(task.card?.fields.quantity ? String(task.card.fields.quantity) : '');
-  }, [task.entry_id, card?.version]);
+  const initial = { shop: (fields?.shop ?? '') as ShopKey | '', productId: fields?.product_id ?? '',
+    quantity: fields?.quantity ? String(fields.quantity) : '' };
+  const [shop, setShop] = useState<ShopKey | ''>(initial.shop);
+  const [productId, setProductId] = useState(initial.productId);
+  const [quantity, setQuantity] = useState(initial.quantity);
   const [order, setOrder] = useState(task.order ?? null);
   const accountId = fields?.payment_account_id ?? '';
   const [request, setRequest] = useState<bank.PaymentRequest | null>(null);
@@ -72,27 +71,48 @@ export default function NovaShopCard({ task, sessionId, disabled, onUpdated, onA
     const latest = await SHOP_API[task.shop].order(order.order_id);
     setOrder({ ...order, status: latest.status });
   };
-  /** 只提交本人改动的字段；submit=true 时按卡上内容提交订单。 */
+  /** 店铺、商品、数量改完即写回卡片（下拉框变化时、数量离开输入框时）；“提交订单”才按卡上内容下单。 */
+  const editor = useCardAutosave<typeof initial, NovaCardChanges>({
+    resetKey: task.entry_id, version: card?.version, initial, values: { shop, productId, quantity },
+    setters: { shop: setShop, productId: setProductId, quantity: setQuantity },
+    enabled: !disabled && !!card && !order,
+    build: (next, saved) => {
+      const set: Record<string, unknown> = {}, clear: string[] = [];
+      const shopChanged = !!next.shop && next.shop !== saved.shop;
+      if (shopChanged) set.shop = next.shop;
+      if (next.productId !== saved.productId) {
+        if (next.productId) set.product_id = next.productId; else if (!shopChanged) clear.push('product_id');
+      }
+      if (next.quantity !== saved.quantity) {
+        const value = Number(next.quantity);
+        if (!next.quantity) clear.push('quantity');
+        else if (!Number.isInteger(value) || value < 1 || value > 20) return '数量需为 1-20 的整数';
+        else set.quantity = value;
+      }
+      return Object.keys(set).length || clear.length
+        ? { ...(Object.keys(set).length ? { set } : {}), ...(clear.length ? { clear } : {}) } : null;
+    },
+    save: async (changes, version) => {
+      const result = await changeNovaTaskCard(sessionId, 'shop', task.entry_id, version, changes);
+      onUpdated(result.shop_tasks ?? []);
+      return result.card?.version;
+    },
+  });
+  /** 先写回尚未保存的改动，再按卡上内容提交订单。 */
   const save = (submit: boolean) => act(async () => {
     if (!card) return;
-    const set: Record<string, unknown> = {}, clear: string[] = [];
-    if (shop && shop !== (fields?.shop ?? '')) set.shop = shop;
-    if (productId !== (fields?.product_id ?? '')) { if (productId) set.product_id = productId; else clear.push('product_id'); }
-    if (quantity !== (fields?.quantity ? String(fields.quantity) : '')) { if (quantity) set.quantity = count; else clear.push('quantity'); }
-    if (!submit && !Object.keys(set).length && !clear.length) return;
-    const result = await changeNovaTaskCard(sessionId, 'shop', task.entry_id, card.version,
-      { ...(Object.keys(set).length ? { set } : {}), ...(clear.length ? { clear } : {}), ...(submit ? { submit: true } : {}) } as never);
+    const version = await editor.persist() ?? card.version;
+    if (!submit) return;
+    const result = await changeNovaTaskCard(sessionId, 'shop', task.entry_id, version, { submit: true } as never);
     onUpdated(result.shop_tasks ?? []);
   });
-  const changeShop = (value: ShopKey) => act(async () => {
-    if (!card) return;
+  const changeShop = (value: ShopKey) => {
     setShop(value); setProductId('');
-    const result = await changeNovaTaskCard(sessionId, 'shop', task.entry_id, card.version, { set: { shop: value } });
-    onUpdated(result.shop_tasks ?? []);
-  });
+    editor.autosave({ shop: value, productId: '' });
+  };
   const changePayer = (value: string) => act(async () => {
     if (!card) return;
-    const result = await changeNovaTaskCard(sessionId, 'shop', task.entry_id, card.version, { set: { payment_account_id: value } });
+    const result = await trackCardSave(changeNovaTaskCard(sessionId, 'shop', task.entry_id, card.version, { set: { payment_account_id: value } }));
     onUpdated(result.shop_tasks ?? []);
   });
   const submitOrder = (event: FormEvent) => {
@@ -130,13 +150,13 @@ export default function NovaShopCard({ task, sessionId, disabled, onUpdated, onA
     </div></div>
 
     {!order && <form className="nova-collection-form" onSubmit={submitOrder}>
-      {!task.shop && <label>店铺<select value={shop} disabled={off} onChange={e => void changeShop(e.target.value as ShopKey)}>
+      {!task.shop && <label>店铺<select value={shop} disabled={off} onChange={e => changeShop(e.target.value as ShopKey)}>
         <option value="">请选择店铺</option><option value="flower">鲜花店</option><option value="cake">蛋糕店</option></select></label>}
-      <label>商品<select value={productId} disabled={off || !shop} onChange={e => setProductId(e.target.value)}>
+      <label>商品<select value={productId} disabled={off || !shop} onChange={e => { setProductId(e.target.value); editor.autosave({ productId: e.target.value }); }}>
         <option value="">{shop ? '请选择商品' : '请先选择店铺'}</option>
         {products.map(item => <option key={item.option_id} value={item.option_id}>{item.label} · {yuan(item.price_fen)}</option>)}</select></label>
       {product && <p className="hint">{product.description}</p>}
-      <label>数量（1-20）<input type="number" min={1} max={20} step={1} value={quantity} disabled={off} placeholder="请输入数量" onChange={e => setQuantity(e.target.value)} /></label>
+      <label>数量（1-20）<input type="number" min={1} max={20} step={1} value={quantity} disabled={off} placeholder="请输入数量" onChange={e => setQuantity(e.target.value)} onBlur={() => editor.autosave()} /></label>
       {product && validCount && <p>合计 <strong>{yuan(product.price_fen * count)}</strong></p>}
       <p className="hint">提交订单后，店铺会向银行发起付款申请，此时不会扣款；付款需你在本卡片中确认。</p>
       <div className="nova-transfer-actions">
@@ -177,6 +197,8 @@ export default function NovaShopCard({ task, sessionId, disabled, onUpdated, onA
       </div>}
       {payment?.phase === 'FINISHED' && <p>{payment.message}</p>}
     </>}
+    {editor.saving && <p className="hint" role="status">正在保存到卡片…</p>}
+    {editor.error && <p className="error" role="alert">{editor.error}</p>}
     {error && <p className={order ? 'error' : 'hint'} role="alert">{error}</p>}
   </article>;
 }

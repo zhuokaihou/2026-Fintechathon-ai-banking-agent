@@ -19,7 +19,7 @@ from ..services.ai.nova_tools import ToolContext
 from ..services.ai import nova
 from ..services.ai import voice_reply
 from ..services.ai import history_scope
-from ..services.ai import debug_trace
+from ..services.ai import debug_trace, perf_timing
 from ..services.ai.llm import LLMError
 from ..services.ai.nlu import UnderstandingError
 from ..services.ai.transfer_manager import ManagerError
@@ -417,35 +417,54 @@ async def chat_stream(request: ChatRequest, current_user: dict = Depends(get_cur
 
     认证与参数错误仍在开始推送前以 HTTP 状态码返回；done 的内容与 /chat 的响应体相同。
     """
+    timing = perf_timing.new(request.request_id)
+    timing_tokens = perf_timing.activate(timing)
     try:
         #取出历史对话，request验证码信息脱敏
-        request, history, full_history = await _prepare(request, current_user["user_id"], db)
+        with perf_timing.span("准备会话与历史 _prepare"):
+            request, history, full_history = await _prepare(request, current_user["user_id"], db)
     except (ManagerError, UnderstandingError, TaskError, BankApiError, BankError,
             bank_conversations.ConversationError) as error:
+        perf_timing.deactivate(timing_tokens)
         await db.rollback()
         raise _transfer_error(error) from error
+    timing["request_id"] = request.request_id
     queue: asyncio.Queue[dict | None] = asyncio.Queue()
+    with perf_timing.span("读取引用上下文 reference_context"):
+        reference_results = await nova_reference_context.load(db,current_user['user_id'],request.session_id)
+    perf_timing.deactivate(timing_tokens)
     context = ToolContext(
         current_user["user_id"], db, request.page_context,
         original_message=request.message,
         request_id=request.request_id,
         session_id=request.session_id,
         session_version=request.session_version,
-        reference_results=await nova_reference_context.load(db,current_user['user_id'],request.session_id),
+        reference_results=reference_results,
         bank_api=get_bank_api(),
     )
 
+    async def emit(event: dict) -> None:
+        if event.get("type") != "delta" or not timing.get("first_delta"):
+            if event.get("type") == "delta":
+                timing["first_delta"] = True
+            perf_timing.mark(f"→前端 {event.get('type')}" + (f" {event['name']}" if event.get("name") else ""))
+        await queue.put(event)
+
     async def run() -> None:
+        tokens = perf_timing.activate(timing)
         try:
             with debug_trace.capture(current_user['user_id'], request.request_id, request.debug, request.session_id):
                 debug_trace.record('user_request', {'message': request.message, 'page_context': request.page_context.model_dump(), 'history': history})
                 # 默认上下文只含未结束任务图的对话；已结束的任务留索引，由 read_task_history 按需读取
-                scoped_history, scoped = await history_scope.apply(context, full_history)
+                with perf_timing.span("历史范围裁剪 history_scope"):
+                    scoped_history, scoped = await history_scope.apply(context, full_history)
                 debug_trace.record('history_scope', {'history': scoped_history,
                                                      'closed_task_index': scoped.history_index})
                 # 送进对话
-                result = await nova.chat(bank_conversations.redact(request.message), scoped_history, context=scoped, on_event=queue.put)
-                result = await _finish(request, current_user["user_id"], db, result)
+                with perf_timing.span("nova.chat"):
+                    result = await nova.chat(bank_conversations.redact(request.message), scoped_history, context=scoped, on_event=emit)
+                with perf_timing.span("附加任务状态并保存对话 _finish"):
+                    result = await _finish(request, current_user["user_id"], db, result)
                 debug_trace.record('final_response', result)
             await queue.put({"type": "done", **jsonable_encoder(result)})
         except LLMError as error:
@@ -455,6 +474,8 @@ async def chat_stream(request: ChatRequest, current_user: dict = Depends(get_cur
             await queue.put({"type": "error", "code": "NOVA_STREAM_FAILED",
                              "message": "NOVA 暂时无法完成查询，请稍后重试。"})
         finally:
+            perf_timing.log(timing)
+            perf_timing.deactivate(tokens)
             await queue.put(None)
 
     async def events():

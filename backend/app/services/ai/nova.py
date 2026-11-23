@@ -43,6 +43,8 @@ async def _stream_reply(on_event: EventCallback | None, result: dict) -> None:
     if on_event is None or result.get('mode') != 'model':
         return
     reply = result.get('reply') or ''
+    from . import perf_timing
+    perf_timing.mark("开始逐段推送正文", 字数=len(reply), 段数=-(-len(reply) // 18))
     for offset in range(0, len(reply), 18):
         await on_event({'type': 'delta', 'text': reply[offset:offset + 18]})
         if offset + 18 < len(reply):
@@ -183,6 +185,12 @@ TOOL_REGISTRY = build_tool_registry() # 返回全部工具
 
 @audited("assistant")
 async def execute_tool(call: dict, context: ToolContext | None = None) -> dict:
+    from . import perf_timing
+    with perf_timing.span(f"工具 {call['function']['name']}"):
+        return await _execute_tool(call, context)
+
+
+async def _execute_tool(call: dict, context: ToolContext | None = None) -> dict:
     name = call["function"]["name"]
     tool = TOOL_REGISTRY.get(name)
     if tool is None:
@@ -302,12 +310,21 @@ async def chat(message: str, history: list[dict], *, model=None, context: ToolCo
     if context is None or not context.session_id:
         raise ValueError("NOVA_SESSION_REQUIRED")
     from . import scope_guard
-    scope_reply = await scope_guard.check(message, history, context=context, model=model)
+    from . import perf_timing
+    with perf_timing.span("安全护栏 scope_guard"):
+        scope_reply = await scope_guard.check(message, history, context=context, model=model)
     if scope_reply is not None:
         await _stream_reply(on_event, scope_reply)
         return scope_reply
     from .nova_runtime import chat as runtime_chat
-    result = await runtime_chat(message, history, model=model, context=context, on_event=on_event)
+    from . import card_edits
+    edits = await card_edits.pending(context)
+    with perf_timing.span("Agent 运行时"):
+        result = await runtime_chat(message, history, model=model, context=context, on_event=on_event,
+                                    card_edits=edits)
+    # 本人改卡记录已在这一轮交给模型；之后再改的会在下一轮出现。
+    await card_edits.consume(context, edits)
     if not result.pop('_reply_streamed', False):
-        await _stream_reply(on_event, result)
+        with perf_timing.span("伪流式推送正文"):
+            await _stream_reply(on_event, result)
     return result

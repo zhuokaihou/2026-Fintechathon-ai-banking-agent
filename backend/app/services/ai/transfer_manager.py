@@ -16,7 +16,7 @@ from ...domain.time import utc_now
 from ...integrations.bank_api import BankApi, BankApiError
 from ..bank.nova_transfer_facts import known_recipients as _known, card_matches as _card_match, historical_recipient
 from ..bank.transfer_cards import transfer_card_number
-from ..bank.transfer_service import BankError, transfer_directory
+from ..bank.transfer_service import BankError, default_receiving_accounts, transfer_directory
 from ..bank.nova_conversations import redact as redact_sensitive
 from ..orchestration import TaskError, create_transfer_task, modify_task, task_snapshot
 from .scheduled_funding import fund_transfer_task
@@ -261,6 +261,8 @@ async def _resolve(db: AsyncSession, bank: BankApi, user_id: str, task: dict) ->
         if phone and card:
             card_ids = {row["account_id"] for row in await _card_match(db, user_id, card, verified_name)}
             recipients = [row for row in recipients if row["account_id"] in card_ids]
+        elif phone and history_recipient is None:
+            recipients = default_receiving_accounts(recipients)
         if not recipients:
             missing.append("有效收款人（请核对姓名与完整号码）")
         elif slots.get("to_account") in {row["account_id"] for row in recipients}:

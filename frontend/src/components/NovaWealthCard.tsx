@@ -1,4 +1,4 @@
-import {useNovaPresentation,useTaskCompletion} from './NovaTaskPresentation';
+import {trackCardSave,useNovaPresentation,useTaskCompletion} from './NovaTaskPresentation';
 import Modal from './Modal';
 import {WealthStepContext} from './Wealth/AgentStepCard';
 import {useEffect,useRef,useState,useCallback} from 'react';
@@ -109,7 +109,7 @@ export default function NovaWealthCard({card,userId,disabled,onUpdated,onActivit
    if(!cardType)return;
    setError('');
    try{
-    const result=await changeNovaTaskCard(current.current.nova_session_id,cardType,current.current.task_id,current.current.version,changes as never,crypto.randomUUID(),90000);
+    const result=await trackCardSave(changeNovaTaskCard(current.current.nova_session_id,cardType,current.current.task_id,current.current.version,changes as never,crypto.randomUUID(),90000));
     const cards=(result as unknown as {wealth_cards?:Card[]}).wealth_cards;
     const next=cards?.find(c=>c.task_id===current.current.task_id);if(next)current.current=next;
     if(cards)onUpdated(cards);

@@ -3,7 +3,7 @@ import hashlib
 import json
 from dataclasses import replace
 
-from . import debug_trace, task_graph, task_graph_status
+from . import debug_trace, perf_timing, task_graph, task_graph_status
 from .llm import LLMError
 from .nova_tools import ToolContext
 from .task_cards import READ_ONLY_SCHEMA, TOOL_NAME as CARD_TOOL
@@ -59,8 +59,9 @@ def _ready_all(graph: dict) -> list[dict]:
 
 async def _save(context: ToolContext, space: dict, on_event=None) -> dict:
     from ..bank import nova_task_graphs
-    saved = await nova_task_graphs.save(context.db, context.user_id, context.session_id, context.request_id, space)
-    await context.db.commit()
+    with perf_timing.span("保存任务空间 _save"):
+        saved = await nova_task_graphs.save(context.db, context.user_id, context.session_id, context.request_id, space)
+        await context.db.commit()
     if on_event is not None:
         await on_event({'type': 'plan', 'graphs': [task_graph_status.derive(graph, None)
                                                    for graph in task_graph.turn_graphs(saved)]})
@@ -254,7 +255,8 @@ async def run(context: ToolContext, client, space: dict, catalog: dict, allowed:
         live_states = {}
         failed = True
         result['reply'] = '任务图状态暂时无法核对，已停止后续操作；请刷新任务状态后重试。'
-    finish = await runtime.llm_finish_tool(context, trace, waiting_user=waiting, failed=failed)
+    with perf_timing.span("收尾 llm_finish_tool"):
+        finish = await runtime.llm_finish_tool(context, trace, waiting_user=waiting, failed=failed)
     trace.append({'name': 'llm_finish_tool', 'result': finish})
     for graph in graphs:
         graph['outcome'] = _outcome(graph)
@@ -267,10 +269,11 @@ async def run(context: ToolContext, client, space: dict, catalog: dict, allowed:
         result['reply'] = called[0]['result'].get('trusted_reply') or ''
     if not result['reply']:
         try:
-            response = await client.generate_text(messages=[*_flatten(messages), {'role': 'system', 'content':
-                '依据本轮对话中的可信工具结果和任务图节点状态回答用户；未完成或等待本人确认的节点不能说已完成。'
-                '已生成的任务卡若仍缺字段，说明请本人在卡片上补填。任务图：' +
-                json.dumps(result['task_graphs'], ensure_ascii=False)}], max_tokens=MAX_REPLY_TOKENS)
+            with perf_timing.span("生成总结回复"):
+                response = await client.generate_text(messages=[*_flatten(messages), {'role': 'system', 'content':
+                    '依据本轮对话中的可信工具结果和任务图节点状态回答用户；未完成或等待本人确认的节点不能说已完成。'
+                    '已生成的任务卡若仍缺字段，说明请本人在卡片上补填。任务图：' +
+                    json.dumps(result['task_graphs'], ensure_ascii=False)}], max_tokens=MAX_REPLY_TOKENS)
             result['reply'] = response.data
         except LLMError as error:
             # 业务步骤已按任务图执行并保存；这里只是总结回复没能生成，不能说成任务状态异常。
@@ -311,6 +314,10 @@ class _Run:
             await self.node(graph, ready[0])
 
     async def node(self, graph: dict, node: dict) -> None:
+        with perf_timing.span(f"节点 {node['kind']}:{node['id']}"):
+            await self._node(graph, node)
+
+    async def _node(self, graph: dict, node: dict) -> None:
         self.active = [node]
         if node['kind'] in {'answer', 'clarify'}:
             await self.text_node(graph, node)
@@ -364,6 +371,7 @@ class _Run:
         from sqlalchemy.ext.asyncio import async_sessionmaker
         from . import nova_runtime as runtime
 
+        perf_timing.mark("并行查询节点", 个数=len(nodes))
         self.active = list(nodes)
         factory = async_sessionmaker(bind=self.context.db.bind, expire_on_commit=False)
         base = list(self.messages)
@@ -374,6 +382,7 @@ class _Run:
                 node['status'] = 'failed'
                 return [], self.context
             branch = [*base]
+            perf_timing.mark(f"并行节点开始 {node['kind']}:{node['id']}")
             runtime.append_tool_skills(branch, tools, set(self.loaded_skills), set(node['domains']))
             start = len(branch)
             branch.append(_node_marker(graph, node))

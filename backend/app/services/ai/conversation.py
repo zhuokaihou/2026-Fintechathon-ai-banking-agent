@@ -10,6 +10,7 @@ from uuid import uuid4
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 from ...integrations.bank_api import BankApi, BankApiError
+from ..bank.transfer_service import default_receiving_accounts
 from sqlalchemy.exc import IntegrityError
 
 from ...models.conversation import ChatReceiptORM, ConversationORM
@@ -179,7 +180,7 @@ async def process_message(db: AsyncSession, bank: BankApi, nlu: NLUEngine, *, us
                     elif len(choices) == 1: slots["from_account"] = choices[0]["account_id"]
                     else: missing.append("付款账户"); _candidates(state, "payer", directory["payers"])
                 if not slots.get("to_account"):
-                    choices = directory["recipients"]
+                    choices = default_receiving_accounts(directory["recipients"])
                     if len(choices) == 1 and choices[0]["account_id"] == state.get("another_account"):
                         choices = []
                     if len(choices) == 1: slots["to_account"] = choices[0]["account_id"]

@@ -302,16 +302,35 @@ def parse_user_changes(card_type: str, raw: dict) -> BaseModel:
     return changes
 
 
+async def _card_before(cc: CardContext, card_type: str, card_id: str) -> dict | None:
+    """本人改卡前的卡片视图，用于记录改动；读不到时只是不记录，不影响修改本身。"""
+    try:
+        return (await CARD_TYPES[card_type].handler.read(cc, card_id=card_id)).get("card")
+    except Exception:
+        await cc.db.rollback()
+        return None
+
+
 async def user_change(cc: CardContext, card_type: str, card_id: str, card_version: int, raw: dict) -> dict:
+    from .. import card_edits
     changes = parse_user_changes(card_type, raw)
-    return await CARD_TYPES[card_type].handler.apply_changes(
+    before = await _card_before(cc, card_type, card_id)
+    result = await CARD_TYPES[card_type].handler.apply_changes(
         context=cc, card_id=card_id, expected_version=card_version, changes=changes)
+    if before is not None and isinstance(result.get("card"), dict) and not result.get("replayed"):
+        await card_edits.record(cc, card_type, card_id, before, result.get("card"))
+    return result
 
 
 async def user_cancel(cc: CardContext, card_type: str, card_id: str, card_version: int) -> dict:
     if card_type not in CARD_TYPES:
         raise TaskCardError("不支持的任务卡类型", "TASK_CARD_TYPE_UNKNOWN", 404)
-    return await CARD_TYPES[card_type].handler.cancel(context=cc, card_id=card_id, expected_version=card_version)
+    from .. import card_edits
+    before = await _card_before(cc, card_type, card_id)
+    result = await CARD_TYPES[card_type].handler.cancel(context=cc, card_id=card_id, expected_version=card_version)
+    if before is not None and isinstance(result.get("card"), dict) and not result.get("replayed"):
+        await card_edits.record(cc, card_type, card_id, before, result.get("card"), action="cancel")
+    return result
 
 
 async def user_read(cc: CardContext, card_type: str, card_id: str) -> dict:

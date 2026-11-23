@@ -1,3 +1,4 @@
+import { trackCardSave } from './NovaTaskPresentation';
 import {requestFeedback} from '../utils/requestFeedback';
 import { useEffect, useState, type ReactNode } from 'react';
 import * as bank from '../services/bank';
@@ -33,7 +34,7 @@ function useCardWriter({ task, sessionId, disabled, onUpdated }: Props) {
     if (off) return;
     setBusy(true); setError('');
     try {
-      const result = await changeNovaTaskCard(sessionId, view.card_type, task.entry_id, view.version, changes);
+      const result = await trackCardSave(changeNovaTaskCard(sessionId, view.card_type, task.entry_id, view.version, changes));
       const card = result.card as { notice?: string | null } | null;
       onUpdated(result.card_operations ?? [], result.card_id);
       if (card?.notice) setError(card.notice);

@@ -19,6 +19,12 @@ _record_state = task_adapters.record_state
 
 async def card_states(context: ToolContext) -> dict[str, dict]:
     """Every task card of the conversation, in creation order within its type."""
+    from . import perf_timing
+    with perf_timing.span("读取任务卡状态 card_states"):
+        return await _card_states(context)
+
+
+async def _card_states(context: ToolContext) -> dict[str, dict]:
     states: dict[str, dict] = {}
     for record in await task_adapters.collect_records(context):
         states[record["id"]] = _card_state(record)
