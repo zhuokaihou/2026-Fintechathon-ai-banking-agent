@@ -13,7 +13,7 @@ WAITING, DONE, CANCELLED, FAILED = task_adapters.WAITING, task_adapters.DONE, ta
 # 定时任务和账单卡片的状态由下方 _scheduled_states / _bill_states 直接给出，不经过任务卡适配器。
 CARD_DOMAINS = {**{adapter.type: adapter.domain for adapter in task_adapters.ADAPTERS},
                 "scheduled": "scheduled_tasks", "bill": "bills"}
-CARD_KINDS = {"prepare", "await_user"}
+CARD_KINDS = {"prepare"}
 _record_state = task_adapters.record_state
 
 
@@ -98,8 +98,7 @@ def derive(graph: dict, states: dict[str, dict] | None) -> dict:
         if graph.get('outcome') == 'failed' and all(node['status'] == 'planned' for node in nodes):
             return {**graph, 'nodes': nodes, 'state': 'failed'}
         for node in nodes if states is not None else []:
-            if not node.get('task_ids') or (node['kind'] != 'await_user' and
-                    not (node['kind'] == 'prepare' and node['status'] == WAITING)):
+            if not node.get('task_ids') or not (node['kind'] == 'prepare' and node['status'] == WAITING):
                 continue
             card_states = [states.get(card_id, {}).get('state', CANCELLED) for card_id in node['task_ids']]
             node['status'] = (FAILED if FAILED in card_states else CANCELLED if CANCELLED in card_states else
@@ -110,8 +109,7 @@ def derive(graph: dict, states: dict[str, dict] | None) -> dict:
         for node in nodes:
             if node['status'] == 'planned':
                 deps = [by_id[dependency] for dependency in node['depends_on']]
-                if any(dep['kind'] == 'await_user' and dep['status'] in {CANCELLED, 'skipped'}
-                       for dep in deps):
+                if any(task_graph.dependency_dropped(dep) or dep['status'] == 'skipped' for dep in deps):
                     node['status'] = 'skipped'
                 elif any(not task_graph.dependency_satisfied(dep) for dep in deps):
                     node['status'] = 'blocked'
@@ -131,12 +129,8 @@ def derive(graph: dict, states: dict[str, dict] | None) -> dict:
         task_ids = node.get("task_ids") or []
         if task_ids:
             cards = [states.get(card_id, {}).get("state", CANCELLED) for card_id in task_ids]
-            confirmed_later = node["kind"] == "prepare" and any(
-                other["kind"] == "await_user" and set(task_ids) & set(other.get("task_ids") or [])
-                and node["id"] in _ancestors(graph["nodes"], other["id"]) for other in graph["nodes"])
             status[node["id"]] = (CANCELLED if all(card == CANCELLED for card in cards)
                                   else FAILED if FAILED in cards
-                                  else DONE if confirmed_later
                                   else WAITING if WAITING in cards else DONE)
             continue
         deps = [status[dep] for dep in node["depends_on"]]

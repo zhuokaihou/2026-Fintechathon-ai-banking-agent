@@ -22,7 +22,7 @@ from sqlalchemy import select
 
 from ....domain.time import utc_now
 from ....models.nova_task import NovaMessageReceiptORM, NovaSessionORM
-from ...bank.nova_transfer_facts import known_recipients
+from ...bank.nova_transfer_facts import RECIPIENT_CHOICES, known_recipients
 from ...audit.spans import audited
 from ...orchestration import cancel_task, create_transfer_task, modify_task, task_snapshot
 from ..nlu import PHONE
@@ -92,7 +92,7 @@ class TransferChanges(BaseModel):
         "要清空的字段：recipient 收款人、recipient_phone 手机号、recipient_card 银行卡号、amount 金额、"
         "payer_account_id 付款账户（清空后自动选择）、note 备注、scheduled_at 定时时间"))
     select: str | None = Field(default=None, min_length=1, max_length=64, description=(
-        "勾选卡片 options.candidates 中的一个候选（填 option_id），用于同名收款人、收款账户或付款账户的选择；"
+        "勾选卡片 options.candidates 中的一个候选（填 option_id），用于同名收款人、读音相同的收款人、收款账户或付款账户的选择；"
         "只在用户明确选择时填写，且不与其他字段同时修改"))
 
     @model_validator(mode="after")
@@ -354,7 +354,11 @@ def _select_candidate(task: dict, option_id: str) -> dict:
     if choice is None or task.get("candidate_expires_at", 0) < time.time():
         raise TaskCardError("候选已过期或不在当前任务卡上，请按卡片上的最新候选选择", "STALE_CANDIDATE", 409)
     slots = task["slots"]
-    if choice["kind"] == "known_recipient":
+    if choice["kind"] in RECIPIENT_CHOICES:
+        if choice["kind"] == "similar_recipient":
+            # 本人选中读音相同的联系人：收款人改成该联系人的写法。
+            slots["recipient"] = choice["name"]
+            slots.pop("to_account", None)
         if choice["card"]:
             slots["card"] = choice["card"]
             slots.pop("phone", None)
@@ -372,7 +376,7 @@ async def _sync_bank_plan(cc: CardContext, task: dict, choice: dict | None) -> N
     from ..transfer_manager import _bank_request_id, _plan_time, _resolve
     slots = task["slots"]
     await _resolve(cc.db, cc.bank, cc.user_id, task)
-    if choice is not None and choice["kind"] != "known_recipient":
+    if choice is not None and choice["kind"] not in RECIPIENT_CHOICES:
         chosen = "to_account" if choice["kind"] == "recipient" else "from_account"
         slots[chosen] = choice["account_id"]
         task["missing_fields"] = [field for field in task["missing_fields"]

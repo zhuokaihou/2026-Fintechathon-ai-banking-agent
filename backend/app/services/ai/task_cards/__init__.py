@@ -36,18 +36,23 @@ class CardType:
     handler: ModuleType
     changes: type[BaseModel]
     guide: str  # 写入工具说明：该类卡片的用途与字段要点
+    # 本人在卡上的操作会改变银行或业务系统状态（转账、下单、改卡等）时为 True：任务图中依赖准备这类卡的节点，
+    # 要等卡片办完才运行。只读展示卡（本人在卡上只切换显示内容）为 False，卡片生成即算完成，不阻塞后续节点。
+    blocking: bool = True
 
 
 CARD_TYPES: dict[str, CardType] = {
     "transfer": CardType("transfer", "转账", transfer_card, transfer_card.TransferChanges, (
-        "本人从自己账户向他人立即或定时人民币转账（别人向本人付款的收款申请不属于它）。"
+        "资金方向：本人 → 别人。本人主动从自己账户把钱付给他人，立即或定时人民币转账。"
+        "要别人付钱给本人用 collection；支付别人已发来的收款申请用 payment_request，都不用本卡。"
         "新建时收款人、号码、金额、付款账户、备注都可留空；定时转账填 execution_mode=scheduled 和带时区的 scheduled_at，"
         "没给具体时间就只填 execution_mode。amount_fen 是整数分，按余额比例时用 options.payer_accounts 的 available_fen 计算。"
         "换付款账户时从 options.payer_accounts 中按用户所指（尾号、类型、另一张）选一个，把 option_id 填入 payer_account_id。"
         "用户消息中的手机号/银行卡号对模型隐藏，用 recipient_phone_ref/recipient_card_ref 指定本轮原文中第几处号码。"
         "options.candidates 有候选时向用户列出并询问；用户明确选择后用 select 填 option_id，单独提交。")),
     "collection": CardType("collection", "收款", collection_card, collection_card.CollectionChanges, (
-        "本人向别人请求付款（钱进入本人收款账户）。一张卡可有多个付款人但只有一个金额，付款人各自金额不同时分成多张卡。"
+        "资金方向：别人 → 本人。新建收款申请，请别人把钱付给本人，钱进入本人收款账户，本人不出钱；"
+        "本人主动给别人钱用 transfer。一张卡可有多个付款人但只有一个金额，付款人各自金额不同时分成多张卡。"
         "付款人用 payers 按姓名指定（change=set/add/remove；scope=all_saved_contacts 表示全部已保存联系人，范围词不能填成人名），"
         "或用 select/deselect 勾选、取消勾选卡片 options.payers 中的联系人；未保存的姓名会列为待补全联系人。"
         "amount_fen 是整数分，split_equally=true 表示总额 AA 均分、false 表示每人各付；用户要求平摊总额时必须显式填 true，没提方式时不填。"
@@ -75,7 +80,7 @@ CARD_TYPES: dict[str, CardType] = {
         "用户之后说明是哪一项再 update 填 subscription_id。用户没说是哪一项时不填，卡片列出全部生效订阅。"
         "关闭任务卡用 cancel，不会取消订阅；取消订阅只能由本人在卡片上查看银行返回的详情后确认。")),
     "payment_request": CardType("payment_request", "现有收款申请", payment_request_card, payment_request_card.PaymentRequestChanges, (
-        "处理已经存在的收款申请（新建向别人收款用 collection）。新建时 action 必填：cancel 取消本人发出的待处理申请，"
+        "只处理已经存在的收款申请（新建向别人收款用 collection；对方没有发来申请、本人主动给钱用 transfer）。新建时 action 必填：cancel 取消本人发出的待处理申请，"
         "respond 支付或拒绝别人向本人发起的申请；filters 按对方姓名、整数分金额、带时区的创建时间范围或已查到的申请 ID 筛选，"
         "都不填时列出该方向全部可处理申请（相对日期先查当前时间）。卡上 options.requests 列出申请及勾选状态，"
         "用 select/deselect 勾选或取消勾选；respond 卡的付款账户从 options.payer_accounts 选，填入 set.payer_account_id。"
@@ -90,7 +95,7 @@ CARD_TYPES: dict[str, CardType] = {
         "不要猜卡，把用户原本要办的事填进 set（tab、status_action、限额、额度、渠道），卡上会显示“要办理”并只列出能办这件事的卡，"
         "由本人在下拉框选卡。用户之后说明是哪张卡时 update 填 card_id。选定后选卡卡结束，服务端为这张卡打开综合卡（card_operation）"
         "并带上原本要办的事，之后继续操作综合卡（返回结果中的 card_id）。可选的卡只有一张时直接打开综合卡。"
-        "任务规划中应安排一个等待本人选卡的步骤，选卡后的修改和生成确认信息放在其后的步骤。")),
+        "本人选卡前选卡卡未完成，任务规划中选卡后的修改和生成确认信息应放在依赖本节点的后续步骤。")),
     "card_operation": CardType("card_operation", "银行卡综合操作", card_operation_card, card_operation_card.CardOperationChanges, (
         "已确定是哪张银行卡时使用的综合卡：create 时 card_id 必填（取 list_cards 的 card_id，勿填卡号或尾号；不确定时用 card_select）；"
         "综合卡建好后不能换卡，同一张卡已有未结束的综合卡时沿用它。一张综合卡可同时记录多项修改：新的单笔/单日限额、信用额度"
@@ -122,12 +127,13 @@ CARD_TYPES: dict[str, CardType] = {
         "submit 需九题完整且本人明确声明成年完全民事行为能力（adult_declared），confirm 需本人明确要求确认（confirm_requested）。"
         "不得猜答案或代用户声明。")),
     "wealth_returns": CardType("wealth_returns", "理财收益", wealth_card.returns, wealth_card.ReturnsChanges, (
-        "create 打开可切换周期的整体收益卡；只需要收益数字时用 get_wealth_returns。")),
+        "create 打开可切换周期的整体收益卡；只需要收益数字时用 get_wealth_returns。"), blocking=False),
     "wealth_view": CardType("wealth_view", "产品查看", wealth_card.view, wealth_card.ViewChanges, (
         "create 打开产品详情（detail）或比较（compare）卡；从选品卡、持仓卡上查看时填 from_card_id，查看卡挂在原卡下，不改变原卡。"
-        "只需要文字说明时用 get_wealth_product 或 compare_wealth_products。")),
+        "只需要文字说明时用 get_wealth_product 或 compare_wealth_products。"), blocking=False),
 }
 CARD_TYPE_NAMES = tuple(CARD_TYPES)
+NON_BLOCKING_CARD_TYPES = frozenset(name for name, item in CARD_TYPES.items() if not item.blocking)
 TOOL_NAME = "manage_task_card"
 
 

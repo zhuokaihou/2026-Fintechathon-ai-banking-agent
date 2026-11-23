@@ -6,7 +6,7 @@ from dataclasses import replace
 from . import debug_trace, perf_timing, task_graph, task_graph_status
 from .llm import LLMError
 from .nova_tools import ToolContext
-from .task_cards import READ_ONLY_SCHEMA, TOOL_NAME as CARD_TOOL
+from .task_cards import NON_BLOCKING_CARD_TYPES, READ_ONLY_SCHEMA, TOOL_NAME as CARD_TOOL
 
 
 MAX_NODE_STEPS = 8
@@ -28,7 +28,7 @@ FINISH_NODE = {'type': 'function', 'function': {
 NODE_RULES = {
     'query': '取得可判定的查询结果即可，零条匹配也是结果；结果之后需要的金额等信息由下游节点处理。',
     'prepare': ('为目标涉及的每个对象生成或修改任务卡；涉及多个对象时可以在同一步发出多个工具调用。'
-                '缺失的业务字段留空，由本人在任务卡上补填；等待本人补填或确认属于后续 await_user 节点。'),
+                '缺失的业务字段留空，由本人在任务卡上补填；卡片生成后本节点即可结束，等本人补填或确认由服务端按卡片状态跟踪。'),
 }
 
 
@@ -83,10 +83,8 @@ def _sync_cards(space: dict, states: dict) -> None:
         for node in graph['nodes']:
             if node['status'] != 'waiting_user':
                 continue
-            if node['kind'] == 'await_user':
-                node['status'] = _await_cards(node, graph, states)
-            elif node['kind'] == 'prepare':
-                node['status'] = _card_status(node.get('task_ids', []), states)
+            if node['kind'] == 'prepare':
+                node['status'] = _prepare_status(node, states)
 
 
 def _linked_cards(node: dict, before: dict, after: dict, references: list[str]) -> list[str]:
@@ -96,13 +94,15 @@ def _linked_cards(node: dict, before: dict, after: dict, references: list[str]) 
             and (card_id not in before or before[card_id] != card or card_id in references)]
 
 
-def _await_cards(node: dict, graph: dict, states: dict) -> str:
-    by_id = {item['id']: item for item in graph['nodes']}
-    cards = list(dict.fromkeys([*node.get('task_ids', []),
-        *(card for ancestor in task_graph_status._ancestors(graph['nodes'], node['id'])
-          for card in by_id[ancestor].get('task_ids', []))]))
-    node['task_ids'] = cards
-    return _card_status(cards, states)
+def _prepare_status(node: dict, states: dict) -> str:
+    """A prepare node waits until the user finishes its cards; read-only view cards finish on creation.
+
+    task_ids are the cards whose handling changes system state; view_ids are display cards that
+    never block. Dependent nodes run only once this returns 'done'.
+    """
+    if node.get('task_ids'):
+        return _card_status(node['task_ids'], states)
+    return 'done' if node.get('view_ids') else 'failed'
 
 
 def _card_status(cards: list[str], states: dict) -> str:
@@ -114,12 +114,6 @@ def _card_status(cards: list[str], states: dict) -> str:
     if 'cancelled' in values:
         return 'cancelled'
     return 'done' if all(value == 'done' for value in values) else 'waiting_user'
-
-
-def _has_confirmation_node(graph: dict, node_id: str) -> bool:
-    return any(node['kind'] == 'await_user' and
-               node_id in task_graph_status._ancestors(graph['nodes'], node['id'])
-               for node in graph['nodes'])
 
 
 def _settled(value) -> bool:
@@ -321,8 +315,6 @@ class _Run:
         self.active = [node]
         if node['kind'] in {'answer', 'clarify'}:
             await self.text_node(graph, node)
-        elif node['kind'] == 'await_user': # 读出这个节点关联的卡的状态，判断是否要更新(这些卡都是需要用户手动确认的任务卡)
-            node['status'] = _await_cards(node, graph, await task_graph_status.card_states(self.context))
         else:
             # 选出这个节点可用的工具
             tools = _tools_for(node, self.catalog, self.allowed)
@@ -474,6 +466,10 @@ class _Run:
                     'collection_cards', 'wealth_cards', 'calendar_tasks', 'shop_tasks') if key in value})
                 if _settled(value) and not (read_only_card and name == CARD_TOOL):
                     referenced.extend(_referenced_ids(arguments))
+                    if (prepare and name == CARD_TOOL and arguments.get('card_type') in NON_BLOCKING_CARD_TYPES
+                            and isinstance(value.get('card_id'), str)):
+                        # 只读展示卡不进入任务卡状态，按工具返回的卡片 ID 记下，生成即算完成。
+                        node['view_ids'] = list(dict.fromkeys([*node.get('view_ids', []), value['card_id']]))
             if save:
                 self.context = context
             states = {}
@@ -509,9 +505,8 @@ class _Run:
             return {'accepted': False, 'reason': '本节点还没有成功的工具结果，请继续调用工具。'}
         if node['kind'] == 'query':
             node['status'] = 'done'
-        elif not node.get('task_ids'):
+        elif not node.get('task_ids') and not node.get('view_ids'):
             return {'accepted': False, 'reason': '本节点还没有生成或修改任务卡；缺失的字段可以留空，由本人在卡片上补填。'}
         else:
-            node['status'] = ('done' if _has_confirmation_node(graph, node['id']) else
-                              _card_status(node['task_ids'], states))
+            node['status'] = _prepare_status(node, states)
         return {'accepted': True, 'status': node['status'], 'task_ids': node.get('task_ids', [])}

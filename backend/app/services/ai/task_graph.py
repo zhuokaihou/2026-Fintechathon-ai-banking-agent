@@ -26,13 +26,15 @@ class TaskNode(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     id: str = Field(min_length=1, max_length=8, description="节点编号，如 n1、n2；在所属任务图内唯一")
     goal: str = Field(min_length=1, max_length=120, description="这一步要达成的子目标，用自然语言描述，不写工具名")
-    kind: Literal["query", "prepare", "await_user", "answer", "clarify"] = Field(
-        description="query 查询事实；prepare 生成或修改待本人确认的任务卡；await_user 等待本人确认、验证或付款；"
+    kind: Literal["query", "prepare", "answer", "clarify"] = Field(
+        description="query 查询事实；prepare 生成或修改任务卡，本人在卡上补填、确认、验证或付款也归属这个节点；"
                     "answer 根据已有结果回答或分析；clarify 仅用于既查不到、任务卡上也无法补填的信息")
     domains: list[str] = Field(default_factory=list, max_length=4,
                                description="涉及的能力目录 domain；纯回答或追问可为空")
     depends_on: list[str] = Field(default_factory=list, max_length=MAX_GRAPH_NODES,
-                                  description="同一任务图内必须先运行的节点编号；await_user 须完成，其余节点运行后即可继续")
+                                  description=("同一任务图内必须先完成的节点编号。依赖 prepare 节点时，"
+                                               "要等本人在卡上办完业务才运行（只读展示卡生成即算完成）；"
+                                               "依赖其他节点时，该节点运行后即可继续"))
     done_when: str = Field(min_length=1, max_length=120, description=(
         "判断这一步完成的标准；query 节点以取得明确查询结果为准，零条匹配也是明确结果，"
         "不得要求必须找到某条记录"))
@@ -78,8 +80,10 @@ SPACE_PROMPT = (
     "整个对话共享一个任务空间，其中保存所有任务图及节点的可信执行状态。"
     "依据本轮用户输入和最近对话，把本轮视作对任务空间的增量更新，只做规划，不调用工具：\n"
     "1. 用户回答追问或告知已在任务卡上确认时，把原图放入 continue_graphs；需要只重开个别节点时用 node_updates.reopen。"
-    "用户要求在已生成的任务卡上填写、勾选、切换选项（如匹配方式、栏目、份额）、修改金额或换一批时，属于修改该任务卡，"
-    "必须在原图中新增 prepare 节点去写卡；只放入 continue_graphs 不会改动卡片。\n"
+    "用户要求在已生成的任务卡上填写、勾选、切换选项（如匹配方式、栏目、份额）、修改金额或换一批时，属于修改该任务卡；"
+    "纠正卡上的人名等对象名称（包括说明某个字怎么写、指出语音识别成了同音字）也属于修改该任务卡，"
+    "必须在原图中新增 prepare 节点去写卡；只放入 continue_graphs 不会改动卡片。"
+    "新增的写卡节点不要依赖生成这张卡的原节点：原节点要等本人办完卡才放行，依赖它会让改卡永远无法执行。\n"
     "2. 用户不再需要尚未执行的步骤时用 node_updates.cancel；目标改变时用 node_updates.revise 修改尚未执行的节点。"
     "已完成、已关联任务卡或已取消的节点不能重开、取消或修订；需要修改已生成的任务卡时，在原图中新增 prepare 节点。"
     "用户只是去掉或改变任务卡上的某项设置时，新增的节点应修改该卡的对应字段，不要撤销整张卡；"
@@ -98,8 +102,12 @@ SPACE_PROMPT = (
     "query 节点的完成标准是已取得可判定的查询结果；零条匹配也是结果，后续节点可据此创建待补充的任务卡。"
     "如果业务支持保存待补充草稿，缺少联系人或账户资料时仍应规划 prepare 节点；不要让资料查询的零条结果终止草稿创建。"
     "depends_on 只写真正需要先运行的同图节点；彼此独立的节点不要串成一条链。"
-    "依赖节点中只有 await_user 必须完成才放行；其它节点运行后即使等待补充或失败，后续节点仍可尝试。"
-    "用户需要本人确认、验证或付款的步骤用 await_user 单独成节点，NOVA 不能代为完成。"
+    "本人在任务卡上补填、确认、验证或付款都归属生成该卡的 prepare 节点，不另设等待节点，NOVA 不能代为完成。"
+    "服务端按卡片类型决定是否放行：会改变账户、交易或业务状态的卡要等本人在卡上办完，依赖它的节点才运行；"
+    "只读展示卡（如收益、产品详情或比较）生成即算完成。"
+    "因此后续步骤需要某项业务办完后的结果或状态（例如交易完成后的余额、订单结果）时，让它依赖该业务的 prepare 节点；"
+    "只是彼此独立的办理时不要写依赖，否则后面的卡要等前面的卡办完才会生成。"
+    "依赖 query、answer、clarify 节点时，它们运行后即使零条结果或失败，后续节点仍可尝试。"
     "根据某一步的结果直接回答属于该步本身，不要另拆回答节点；只有需要综合多个节点的结果时才使用 answer 节点。"
     "domains 只能取能力目录中的 domain。简单请求只需一个节点。"
     "已因取消而结束的任务图不能续接；用户要再次办理时应新建任务图。不要仅凭业务类型相同就加入旧图。\n"
@@ -113,10 +121,16 @@ def enabled() -> bool:
 
 
 def dependency_satisfied(node: dict) -> bool:
-    """A user action blocks successors; other nodes only need an execution outcome."""
-    if node['kind'] == 'await_user':
+    """A prepare node releases successors once the user finished its cards (view-only cards finish on
+    creation); other nodes only need an execution outcome."""
+    if node['kind'] == 'prepare':
         return node['status'] == 'done'
     return node['status'] in {'done', 'waiting_user', 'failed', 'cancelled'}
+
+
+def dependency_dropped(node: dict) -> bool:
+    """A prepare node whose cards were cancelled or failed will never release its successors."""
+    return node['kind'] == 'prepare' and node['status'] in {'cancelled', 'failed', 'skipped'}
 
 
 def check(nodes: list[TaskNode], domains: set[str]) -> tuple[list[dict], list[str]]:
@@ -133,20 +147,6 @@ def check(nodes: list[TaskNode], domains: set[str]) -> tuple[list[dict], list[st
             errors.append(f"{node.id} 依赖不存在的节点 {missing}")
     if not errors and _topological(nodes) is None:
         errors.append("依赖关系存在环")
-    if not errors:
-        by_id = {node.id: node for node in nodes}
-        for node in nodes:
-            if node.kind != 'await_user':
-                continue
-            pending, ancestors = list(node.depends_on), set()
-            while pending:
-                current = pending.pop()
-                if current not in ancestors:
-                    ancestors.add(current)
-                    pending.extend(by_id[current].depends_on)
-            if not any(by_id[ancestor].kind == 'prepare' and
-                       set(by_id[ancestor].domains) & set(node.domains) for ancestor in ancestors):
-                errors.append(f"{node.id} 等待本人确认前缺少对应的任务卡准备节点")
     errors.extend(_domain_errors(nodes, domains))
     if errors:
         return [], errors
@@ -176,21 +176,6 @@ def closed_by_cancellation(graph: dict | None) -> bool:
 def resumable(graph: dict) -> bool:
     if graph.get('execution_mode') != 'bound' or closed_by_cancellation(graph):
         return False
-    by_id = {node['id']: node for node in graph['nodes']}
-    for node in graph['nodes']:
-        if node['kind'] != 'await_user' or node.get('status') in {'done', 'cancelled'} or node.get('task_ids'):
-            continue
-        pending, ancestors = list(node['depends_on']), set()
-        while pending:
-            current = pending.pop()
-            if current not in by_id:
-                return False
-            if current not in ancestors:
-                ancestors.add(current)
-                pending.extend(by_id[current]['depends_on'])
-        if not any(by_id[ancestor]['kind'] == 'prepare' and
-                   set(by_id[ancestor]['domains']) & set(node['domains']) for ancestor in ancestors):
-            return False
     return any(node.get('status') in {'planned', 'waiting_user', 'blocked', 'failed'}
                for node in graph['nodes'])
 

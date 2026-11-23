@@ -64,8 +64,13 @@ SYSTEM_PROMPT += "\n未完成任务卡可以同时保留，包括同一业务的
 CARD_FOLLOWUP_PROMPT = (
     "用户用语音或文字补充已有任务卡的信息时，依据未完成任务和当前卡片的必填缺项确定目标；"
     "目标不唯一时先追问，不猜卡片。明确提供的字段使用 manage_task_card 读取并更新同一张卡，"
-    "已填写的字段保留；可选字段未提供就留空，不要反复索要。回复应如实说明刚写入的内容和仍缺的必填项。"
-    "口头说确认、支付、验证码等不能绕过必须由本人在页面卡片完成的验证或交易确认。")
+    "已填写的字段保留；可选字段未提供就留空。回复应如实说明刚写入的内容和仍缺的必填项。"
+    "口头说确认、支付、验证码等不能绕过必须由本人在页面卡片完成的验证或交易确认。"
+    "用户纠正已有任务卡上的人名、商户名等对象名称时（包括用读音、字形或举例说明某个字怎么写，"
+    "或指出上一轮语音识别成了同音字），属于修改该卡的对应字段，应把卡上的名称改成纠正后的写法；"
+    "这类说明里出现的数字、词语是在解释字怎么写，不是要填写的号码、金额或其他字段。")
+VOICE_INPUT_NOTE = ("本轮消息来自语音识别：人名、地名、商户名可能被识别成读音相同或相近的字，数字和单位也可能识别有误。"
+                    "结合任务卡、卡片候选和上下文理解；对象名称拿不准时，以卡片候选和本人的选择为准。")
 SYSTEM_PROMPT += "\n" + CARD_FOLLOWUP_PROMPT
 
 GRAPH_SYSTEM_PROMPT = (
@@ -275,6 +280,9 @@ async def chat(message: str, history: list[dict], *, model=None,
               "unfinished_execute_tasks": active_tasks["unfinished_execute_tasks"]}
     if context.history_index:
         status["closed_task_index"] = context.history_index
+    if context.input_mode == "voice":
+        status["input_mode"] = "voice"
+        status["input_note"] = VOICE_INPUT_NOTE
     from .card_edits import context_message
     edit_message = context_message(card_edits or [])
     messages = [{"role": "system", "content": GRAPH_SYSTEM_PROMPT if task_graph.enabled() else SYSTEM_PROMPT},

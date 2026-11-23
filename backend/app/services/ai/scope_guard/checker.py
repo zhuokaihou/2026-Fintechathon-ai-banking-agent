@@ -27,7 +27,7 @@ domain是粗粒度而非工具目录细分名称：金融及银行账户/账单/
 
 def compact_catalog(catalog: dict) -> list[dict]:
     """Serialize current registered metadata; no parsing of user intent here."""
-    return [{'domain':b['domain'], 'name':b['name'],
+    return [{'domain':b['domain'], 'name':b['name'], **({'scope':b['scope']} if b.get('scope') else {}),
              'queries':[q['description'] for q in b.get('queries', [])],
              'operations':[q['description'] for q in b.get('operations', [])]}
             for b in catalog.get('businesses', [])]

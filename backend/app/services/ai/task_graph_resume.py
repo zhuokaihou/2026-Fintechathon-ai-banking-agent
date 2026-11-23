@@ -1,4 +1,4 @@
-"""Continue a task graph after the user finishes a card that an await_user node waited on.
+"""Continue a task graph after the user finishes a card that a prepare node waited on.
 
 A card reaching a terminal state (confirmed, cancelled, failed) happens outside any chat
 turn, so nothing would run the nodes behind it. This module is that missing trigger:

@@ -10,7 +10,7 @@
 .nova-task-graph-node{position:absolute;display:flex;flex-direction:column;align-items:flex-start;gap:3px;text-align:left;border:1px solid #d6cdee;border-left-width:3px;border-radius:8px;background:#fff;color:#2f2b45;padding:6px 8px;font:inherit;cursor:pointer;box-shadow:0 1px 3px #47316b0d;overflow:hidden}
 .nova-task-graph-node small{font-size:10px;color:#7a6e98;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .nova-task-graph-node span{font-size:12px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.nova-task-graph-node.is-query{border-left-color:#7b9bd8}.nova-task-graph-node.is-prepare{border-left-color:#8a6fd1}.nova-task-graph-node.is-await_user{border-left-color:#d79a2b}.nova-task-graph-node.is-answer{border-left-color:#4fa37a}.nova-task-graph-node.is-clarify{border-left-color:#c07a9c}
+.nova-task-graph-node.is-query{border-left-color:#7b9bd8}.nova-task-graph-node.is-prepare{border-left-color:#8a6fd1}.nova-task-graph-node.is-answer{border-left-color:#4fa37a}.nova-task-graph-node.is-clarify{border-left-color:#c07a9c}
 .nova-task-graph-node.is-selected,.nova-task-graph-node:focus-visible{outline:2px solid #7b68c9;outline-offset:1px}
 .nova-task-graph-detail{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;font-size:11px;line-height:1.6;margin:0 0 10px;padding:8px 10px;background:#fff;border-radius:8px;border:1px solid #eeebf5}
 .nova-task-graph-detail dt{color:#77679b}.nova-task-graph-detail dd{margin:0;color:#37324e;overflow-wrap:anywhere}

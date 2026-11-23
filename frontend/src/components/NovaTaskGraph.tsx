@@ -3,7 +3,7 @@ import type { NovaTaskGraph as Graph, NovaTaskGraphNode } from '../services/nova
 import './novaTaskGraph.css';
 
 const KIND: Record<NovaTaskGraphNode['kind'], string> = {
-  query: '查询', prepare: '准备任务卡', await_user: '待你确认', answer: '分析回答', clarify: '向你确认',
+  query: '查询', prepare: '准备任务卡', answer: '分析回答', clarify: '向你确认',
 };
 const STATE: Record<Graph['state'], string> = {
   planned: '规划中', completed: '已完成', waiting_user: '等待你确认', failed: '部分步骤失败',

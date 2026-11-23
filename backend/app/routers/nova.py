@@ -56,6 +56,8 @@ class ChatRequest(BaseModel):
     session_version: int = Field(default=0, ge=0)
     debug: bool = False
     voice_output: bool = False
+    # 本轮消息来自语音识别时为 voice：人名等可能被识别成同音字，模型据此理解本人的纠正。
+    input_mode: Literal["text", "voice"] = "text"
 
     @field_validator("message")
     @classmethod
@@ -386,6 +388,7 @@ async def chat(request: ChatRequest, current_user: dict = Depends(get_current_us
             context = ToolContext(
                 current_user["user_id"], db, request.page_context,
                 original_message=request.message,
+                input_mode=request.input_mode,
                 request_id=request.request_id,
                 session_id=request.session_id,
                 session_version=request.session_version,
@@ -436,6 +439,7 @@ async def chat_stream(request: ChatRequest, current_user: dict = Depends(get_cur
     context = ToolContext(
         current_user["user_id"], db, request.page_context,
         original_message=request.message,
+        input_mode=request.input_mode,
         request_id=request.request_id,
         session_id=request.session_id,
         session_version=request.session_version,
@@ -504,7 +508,7 @@ class TaskSpaceContinue(BaseModel):
 async def continue_task_space(session_id: str, request: TaskSpaceContinue,
                               current_user: dict = Depends(get_current_user),
                               db: AsyncSession = Depends(get_db)):
-    """Continue task graphs after the user finished a card that an await_user node waited on.
+    """Continue task graphs after the user finished a card that a prepare node waited on.
 
     The browser only signals that a card changed; live card state decides whether any waiting
     node moved. Nothing to continue returns `{"resumed": false}`; otherwise the reply streams

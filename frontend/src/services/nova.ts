@@ -46,7 +46,7 @@ export type NovaBillResult = {
   total:number|null;has_more:boolean;target:BillResultTarget;evidence_id:string;content_hash:string;compact_reply:boolean;
 };
 export type NovaTaskGraphNode = {
-  id: string; goal: string; kind: 'query' | 'prepare' | 'await_user' | 'answer' | 'clarify';
+  id: string; goal: string; kind: 'query' | 'prepare' | 'answer' | 'clarify';
   domains: string[]; domain_names: string[]; depends_on: string[]; done_when: string; level: number; task_ids?: string[];
   /** 该节点在这一轮被新增、修改或状态有变化 */
   changed?: boolean;
@@ -296,6 +296,8 @@ export const sendNovaCollection = (sessionId: string, collectionId: string, card
 export type NovaTaskRequest = {
   request_id: string; session_id?: string; session_version?: number;
   voice_output?: boolean;
+  /** 本轮消息来自语音识别时为 voice，后端据此提示模型人名可能被识别成同音字。 */
+  input_mode?: 'text' | 'voice';
 };
 
 export const getNovaVoiceReply = (sessionId: string, requestId: string) =>

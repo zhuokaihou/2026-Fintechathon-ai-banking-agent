@@ -14,7 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ...models.nova_task import NovaMessageReceiptORM, NovaSessionORM, NovaTaskMessageORM
 from ...domain.time import utc_now
 from ...integrations.bank_api import BankApi, BankApiError
-from ..bank.nova_transfer_facts import known_recipients as _known, card_matches as _card_match, historical_recipient
+from ..bank.nova_transfer_facts import (RECIPIENT_CHOICES, known_recipients as _known, card_matches as _card_match,
+                                        historical_recipient, similar_recipients as _similar)
 from ..bank.transfer_cards import transfer_card_number
 from ..bank.transfer_service import BankError, default_receiving_accounts, transfer_directory
 from ..bank.nova_conversations import redact as redact_sensitive
@@ -212,7 +213,23 @@ async def _resolve(db: AsyncSession, bank: BankApi, user_id: str, task: dict) ->
     known = await _known(db, user_id, name)
     verified_name = known[0]["name"] if len({item["name"] for item in known}) == 1 else name
     if not known and not phone and not card and history_recipient is None:
-        missing.append("完整手机号或完整银行卡号")
+        similar = await _similar(db, user_id, name)
+        if similar:
+            # 语音可能把人名识别成同音字：列出读音相同的已知收款人供本人选择，不自动替换姓名。
+            choices = []
+            for item in similar:
+                hints = ([f"手机号尾号{item['phone'][-4:]}"] if item["phone"] else []) + (
+                    [f"银行卡尾号{item['card'][-4:]}"] if item["card"] else [])
+                choices.append({"candidate_id": uuid4().hex, "label": f"可能是：{item['name']} · {' · '.join(hints)}",
+                                "kind": "similar_recipient", "name": item["name"],
+                                "phone": item["phone"], "card": item["card"]})
+            task["candidate_map"] = choices
+            task["candidate_expires_at"] = time.time() + 600
+            task["candidates"] = [{key: choice[key] for key in ("candidate_id", "label", "kind")}
+                                  for choice in choices]
+            missing.append(f"确认收款人：联系人中没有“{name}”，可选择读音相同的联系人，或补充完整手机号或银行卡号")
+        else:
+            missing.append("完整手机号或完整银行卡号")
     if known and not phone and not card and slots.get("no_auto_recipient") and history_recipient is None:
         missing.append("完整手机号或完整银行卡号")
     elif known and not phone and not card and history_recipient is None:
@@ -488,7 +505,9 @@ async def process_message(db: AsyncSession, bank: BankApi, nlu: NLUEngine, *, us
                     or target.get("candidate_expires_at", 0) < time.time()):
                 raise ManagerError("候选已过期，请重新提供收款人", "STALE_CANDIDATE")
             choice = next(c for c in target["candidate_map"] if c["candidate_id"] == candidate_id)
-            if choice["kind"] == "known_recipient":
+            if choice["kind"] in RECIPIENT_CHOICES:
+                if choice["kind"] == "similar_recipient":
+                    target["slots"]["recipient"] = choice["name"]
                 if choice["card"]:
                     target["slots"]["card"] = choice["card"]
                     target["slots"].pop("phone", None)
@@ -566,7 +585,7 @@ async def process_message(db: AsyncSession, bank: BankApi, nlu: NLUEngine, *, us
         if item.get("payer") != previous.get("payer"):
             slots.pop("from_account", None)
         await _resolve(db, bank, user_id, target)
-        if candidate_id and choice["kind"] != "known_recipient":
+        if candidate_id and choice["kind"] not in RECIPIENT_CHOICES:
             chosen_key = "to_account" if choice["kind"] == "recipient" else "from_account"
             slots[chosen_key] = choice["account_id"]
             target["missing_fields"] = [field for field in target["missing_fields"]

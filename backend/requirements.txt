@@ -17,3 +17,5 @@ pytest-asyncio>=0.23.0
 
 icalendar>=6,<8
 recurring-ical-events>=3,<4
+# 转账卡按读音匹配联系人候选（语音把人名识别成同音字时）
+pypinyin>=0.53.0

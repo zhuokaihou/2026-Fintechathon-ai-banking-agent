@@ -9,6 +9,7 @@ from copy import deepcopy
 #   opens_task=True 标记虽列在 queries、但同样会生成任务卡的工具。
 # - skill 是模型调用该工具时需要注入的业务 Skill 名称（skill_registry.load_skill）。
 # 这两个字段只供服务端推导工具白名单和 Skill，不出现在给模型的目录里。
+# - scope（可选）是业务边界说明，会随目录交给护栏和规划模型，用来区分容易混淆的业务（如转账与收款）。
 _CAPABILITIES = (
     {
         "domain": "accounts", "name": "账户与资产",
@@ -50,21 +51,34 @@ _CAPABILITIES = (
     {
         "domain": "transfer", "name": "转账",
         "queries": [
-            {"tool": "list_transactions", "description": "查询已完成转出流水和历史转账记录"},
+            {"tool": "list_transactions", "description": "查询本人已完成的转出流水和历史转账记录"},
         ],
         "operations": [
-            {"tool": "manage_task_card", "description": "向别人付款的转账任务卡（card_type=transfer）：读取、新建、补充、修改、勾选候选或撤销单张立即或定时人民币转账", "skill": "transfer"},
+            {"tool": "manage_task_card", "description": "card_type=transfer 转账卡：本人主动把钱付给别人，资金从本人账户流出；读取、新建、补充、修改、勾选候选或撤销单张立即或定时人民币转账", "skill": "transfer"},
         ],
+        "scope": ("资金方向：本人 → 别人。由本人主动发起、本人出钱，钱从本人账户转到对方账户，"
+                  "包括立即转账和到时自动执行的定时转账。"
+                  "要别人把钱付给本人（要钱、催还款、AA 后让对方付份额）不属于转账，属于收款；"
+                  "支付别人已经发来的收款申请也不新建转账卡，属于收款中的现有收款申请。"
+                  "判断方向时看用户要办的动作以及由谁执行：本人要收款，钱流向本人；本人要转账、付款，钱流向别人；"
+                  "本人要别人转账或付款给自己，钱流向本人。“给/向/跟/找某人”这类介词只表明对方是谁，"
+                  "不能单凭它判断钱流向对方。"),
     },
     {
         "domain": "collection", "name": "收款",
         "queries": [
-            {"tool": "list_payment_requests", "description": "查看本人发出和收到的现有收款申请及其状态", "skill": "collection"},
+            {"tool": "list_payment_requests", "description": "查看已经存在的收款申请及状态：本人发给别人的（等对方付款）和别人发给本人的（等本人支付或拒绝）", "skill": "collection"},
         ],
         "operations": [
-            {"tool": "manage_task_card", "description": "请求别人向本人付款：新建、补填、修改或撤销收款草稿，可选择每人金额或 AA 均分总额", "skill": "collection"},
-            {"tool": "manage_task_card", "description": "card_type=payment_request：筛选现有收款申请打开任务卡，勾选要批量取消的本人发出申请，或支付/拒绝别人发来的申请", "skill": "collection"},
+            {"tool": "manage_task_card", "description": "card_type=collection 收款卡：新建收款申请，请别人把钱付给本人，资金流入本人账户、本人不出钱；可设多个付款人，选择每人金额或 AA 均分总额，新建、补填、修改或撤销收款草稿", "skill": "collection"},
+            {"tool": "manage_task_card", "description": "card_type=payment_request 现有收款申请卡：只处理已经存在的申请——勾选要批量取消的本人发出申请，或支付/拒绝别人发给本人的申请；不用于新建收款，也不用于本人主动转账", "skill": "collection"},
         ],
+        "scope": ("资金方向：别人 → 本人。本人向别人要钱、请对方付款或还款、与别人分摊费用后让对方付自己那份，"
+                  "都是新建收款申请（collection 卡），由对方付款，本人不出钱。"
+                  "另一类是处理已经存在的收款申请（payment_request 卡）：取消本人发出的申请，"
+                  "或回应别人向本人发起的申请（支付或拒绝）；支付这类申请虽然是本人出钱，但它是回应对方已有的申请，不是本人主动转账。"
+                  "本人主动把钱给别人、对方事先没有发来申请时属于转账。"
+                  "用户说本人要收款时，句中“给/向/跟/找某人”指的是付款人，钱仍流向本人。"),
     },
     {
         "domain": "cards", "name": "银行卡片",
@@ -175,6 +189,7 @@ def describe_capabilities(registered_tools: set[str]) -> dict:
                       if entry["tool"] in registered_tools]
         if queries or operations:
             businesses.append({"domain": item["domain"], "name": item["name"],
+                               **({"scope": item["scope"]} if item.get("scope") else {}),
                                "queries": queries, "operations": operations})
     return {"source": "bank_agent.capabilities", "data_kind": "service_catalog",
             "catalog_version": 2, "businesses": businesses}

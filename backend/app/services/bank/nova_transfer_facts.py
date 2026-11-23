@@ -62,6 +62,51 @@ async def known_recipients(db, user_id, name):
     return found
 
 
+# 转账卡候选中，选中后写入收款人号码（而非收款账户）的种类：同名联系人、读音相同的联系人。
+RECIPIENT_CHOICES = frozenset({'known_recipient', 'similar_recipient'})
+
+
+def _readings(name: str) -> list[set[str]]:
+    """每个字的全部读音（不计声调，多音字取所有读音）；非汉字按小写原样比较。"""
+    from pypinyin import Style, pinyin
+    return [{reading.lower() for reading in item}
+            for item in pinyin(name, style=Style.NORMAL, heteronym=True, errors=lambda chars: list(chars))]
+
+
+def same_reading(name: str, other: str) -> bool:
+    """两个名字逐字读音相同（不计声调、多音字任一读音相同即可）且写法不同。"""
+    if not name or not other or name == other:
+        return False
+    left, right = _readings(name), _readings(other)
+    return len(left) == len(right) and all(a & b for a, b in zip(left, right))
+
+
+async def similar_recipients(db, user_id, name, limit=5):
+    """已保存联系人和历史收款人中，与 name 读音相同、写法不同的收款人。
+
+    只作为任务卡候选由本人选择，不替换模型或本人填写的姓名；常见于语音把人名识别成同音字。
+    """
+    found, seen = [], set()
+
+    def add(person, phone, card, source):
+        key = (person, phone, card)
+        if (phone or card) and key not in seen and len(found) < limit:
+            seen.add(key)
+            found.append({'name': person, 'phone': phone, 'card': card, 'source': source})
+
+    contacts = (await db.scalars(select(ContactORM).where(ContactORM.user_id == user_id))).all()
+    for row in contacts:
+        if any(same_reading(name, label) for label in (row.name, row.nickname) if label):
+            add(row.name, row.phone if row.phone_known else None,
+                row.account_number if row.card_known else None, 'saved_contact')
+    cutoff = await db.get(TransferRecipientHistoryCutoffORM, user_id)
+    history = await _transfer_methods(db, user_id, cutoff.cleared_at if cutoff else None)
+    for row in history.values():
+        if same_reading(name, row['name']):
+            add(row['name'], row['phone_number'], row['card_number'], 'transfer_history')
+    return found
+
+
 async def card_matches(db, user_id, card, name):
     accounts = (await db.scalars(select(AccountORM).where(AccountORM.status == 'active',
         AccountORM.account_id.not_in(isolated_account_ids())))).all()

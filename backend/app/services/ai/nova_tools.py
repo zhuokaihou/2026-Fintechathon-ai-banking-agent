@@ -39,6 +39,8 @@ class ToolContext:
     history_index: list[dict[str, Any]] | None = None
     # 本轮开始时读取的任务卡实时状态，供同一轮的任务空间复用，避免重复读取。
     card_states_cache: dict[str, dict] | None = None
+    # 本轮用户消息的输入方式：text 或 voice（语音识别结果）。
+    input_mode: str = 'text'
 
 
 class OverviewArguments(StrictModel):

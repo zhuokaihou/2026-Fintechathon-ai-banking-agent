@@ -491,6 +491,42 @@ async def test_multiple_recipient_accounts_require_selection(db):
     assert chosen["transfer_tasks"][0]["task"]["operation"]["to_account"] == "A4"
 
 
+def test_same_reading_ignores_tones_and_accepts_any_reading_of_polyphones():
+    from backend.app.services.bank.nova_transfer_facts import same_reading
+    assert same_reading("李思", "李四")
+    assert same_reading("崇庆", "重庆")  # 重 有 chong/zhong 两种读音
+    assert not same_reading("李四", "李四")  # 写法相同的不算候选
+    assert not same_reading("李四", "王五")
+    assert not same_reading("李四", "李四光")
+
+
+@pytest.mark.asyncio
+async def test_homophone_contact_is_offered_and_selecting_it_corrects_the_recipient(db):
+    """语音把“李四”识别成“李思”：卡片列出读音相同的联系人，本人选中后收款人改为联系人的写法。"""
+    db.add(ContactORM(contact_id="NOVA-C1", user_id="U1", name="李四", nickname="老李",
+                      phone="13900000002", account_number=transfer_card_number("A2"),
+                      phone_known=True, card_known=False, bank="AI 模拟银行", transfer_count=1))
+    await db.commit()
+    first = await send(db, "给李思转100元")
+    task = first["transfer_tasks"][0]
+    assert task["recipient"] == "李思" and task["transfer_task_id"] is None
+    choices = task["candidates"]
+    assert [choice["kind"] for choice in choices] == ["similar_recipient"]
+    assert "李四" in choices[0]["label"] and "0002" in choices[0]["label"]
+    assert any("读音相同" in field for field in task["missing_fields"])
+
+    context = ToolContext("U1", db, PageContext(), original_message="选李四",
+                          request_id=uuid4().hex, session_id=first["session_id"],
+                          session_version=first["session_version"],
+                          bank_api=InProcessBankApi(db))
+    selected = await task_cards.manage_task_card(card_args(
+        action="update", chat_task_id=task["chat_task_id"],
+        candidate_id=choices[0]["candidate_id"]), context)
+    chosen = selected["transfer_tasks"][0]
+    assert chosen["recipient"] == "李四"
+    assert chosen["task"]["operation"]["to_account"] == "A2"
+
+
 @pytest.mark.asyncio
 async def test_duplicate_saved_contacts_can_be_resolved_by_model_tool_choice(db):
     db.add(AccountORM(account_id="A4", user_id="U2", account_type="savings", card_number="4",
