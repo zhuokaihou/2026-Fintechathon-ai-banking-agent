@@ -291,3 +291,23 @@ async def test_api_auth_pagination_validation_and_read_only(db, monkeypatch):
             assert await db.scalar(select(func.sum(AccountORM.balance_fen))) == 300000
     finally:
         app.dependency_overrides.pop(get_db, None)
+
+
+@pytest.mark.asyncio
+async def test_single_day_consumption_details_match_daily_trend(db):
+    # 2026-09-10 北京时间：一笔 00:30 消费（UTC 前一天 16:30）、一笔转账、一笔 23:50 消费；次日 00:10 不计入。
+    db.add_all([tx("early", 1200, when="2026-09-09T16:30:00"),
+                tx("transfer", 50000, "transfer_out", category="transfer", when="2026-09-10T02:00:00"),
+                tx("late", 3400, "subscription", category="subscription", when="2026-09-10T15:50:00"),
+                tx("next-day", 900, when="2026-09-10T16:10:00")])
+    await db.commit()
+    trend = {p["date"]: p["consumption_fen"] for p in (await analyze(db, "U1", QUERY, now=NOW))["trend"]}
+    detail = await transactions(db, "U1", QUERY, as_of=NOW, day="2026-09-10", consumption_only=True)
+    assert [item["tx_id"] for item in detail["items"]] == ["late", "early"]
+    assert sum(item["amount_fen"] for item in detail["items"]) == trend["2026-09-10"] == 4600
+    everything = await transactions(db, "U1", QUERY, as_of=NOW, day="2026-09-10")
+    assert {item["tx_id"] for item in everything["items"]} == {"early", "transfer", "late"}
+    for bad in ("2026-10-01", "2026-09-31"):
+        with pytest.raises(BankError):
+            await transactions(db, "U1", QUERY, as_of=NOW, day=bad)
+

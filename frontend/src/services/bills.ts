@@ -27,6 +27,9 @@ export interface BillReply { kind: 'analysis' | 'clarification'; mode: 'offline'
 export const analysis = (query: BillQuery) => apiClient.get<BillAnalysis>('/bills/analysis', { params: query }).then(r => r.data);
 export const details = (query: BillQuery, page: number, as_of: string, tx_ids?: string) =>
   apiClient.get<BillPage>('/bills/transactions', { params: { ...query, page, as_of, tx_ids } }).then(r => r.data);
+/** 北京时间某一天的消费明细（购买和订阅），口径与账单分析的每日消费一致。 */
+export const daySpending = (day: string) => apiClient.get<BillPage>('/bills/transactions', {
+  params: { period: 'month', date: day.slice(0, 7), day, consumption_only: true, page_size: 100 } }).then(r => r.data);
 export const ask = (message: string, context: BillQuery) => apiClient.post<BillReply>('/bills/messages', { message, context }).then(r => r.data);
 
 export interface Evidence { tx_id: string; account_id: string; amount_fen: number; timestamp: string; counterparty: string; }

@@ -6,6 +6,9 @@ import type { NovaPageContext } from '../../services/nova';
 import { beijingTime, beijingInput } from '../../utils/time';
 import './styles.css';
 import { useManualPrefill } from '../../services/manualPrefill';
+import * as bills from '../../services/bills';
+import { labels as categoryLabels } from '../BillAnalysis/Decisions';
+import { formatFen } from '../../utils/money';
 
 const pad = (n: number) => String(n).padStart(2, '0');
 const dateKey = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -30,6 +33,12 @@ function describeTime(event: calendar.CalendarEvent) {
   const end = new Date(event.ends_at);
   const endDay = beijingTime(end).split(' ')[0];
   return `${start} – ${eventDate(event) === endDay ? '' : `${endDay} `}${timeText(event.ends_at)}`;
+}
+
+/** 当月最高日支出的四等分，决定日期格的深浅；没有支出为 0。 */
+function spendLevel(fen: number, max: number) {
+  if (fen <= 0 || max <= 0) return 0;
+  return Math.min(4, Math.ceil((fen / max) * 4));
 }
 
 function errorMessage(error: unknown) {
@@ -103,6 +112,32 @@ export default function Calendar({ revision, onContextChange }: { revision: numb
     window.addEventListener('keydown', close);
     return () => window.removeEventListener('keydown', close);
   }, [busy]);
+
+  // 每日支出：当月账单分析按北京时间逐日汇总的消费额（购买和订阅）。
+  const monthKey = dateKey(month).slice(0, 7);
+  const [spending, setSpending] = useState<{ month: string; days: Record<string, number> } | null>(null);
+  const [spendingError, setSpendingError] = useState('');
+  useEffect(() => {
+    let active = true;
+    setSpendingError('');
+    bills.analysis({ period: 'month', date: monthKey }).then(result => {
+      if (active) setSpending({ month: monthKey, days: Object.fromEntries(result.trend.map(point => [point.date, point.consumption_fen])) });
+    }).catch(error => { if (active) setSpendingError(errorMessage(error)); });
+    return () => { active = false; };
+  }, [monthKey, revision, refresh]);
+  const daySpend: Record<string, number> = spending?.month === monthKey ? spending.days : {};
+  const maxSpend = Math.max(0, ...Object.values(daySpend));
+  const [dayBills, setDayBills] = useState<{ day: string; page: bills.BillPage } | null>(null);
+  const [dayBillsError, setDayBillsError] = useState('');
+  useEffect(() => {
+    let active = true;
+    setDayBillsError('');
+    bills.daySpending(selected).then(page => { if (active) setDayBills({ day: selected, page }); })
+      .catch(error => { if (active) setDayBillsError(errorMessage(error)); });
+    return () => { active = false; };
+  }, [selected, revision, refresh]);
+  const selectedBills = dayBills?.day === selected ? dayBills.page : null;
+  const selectedSpend = selectedBills ? selectedBills.items.reduce((sum, item) => sum + item.amount_fen, 0) : 0;
 
   const selectedEvents = events.filter(event => onDay(event, dayDate(selected)));
   const selectDay = (key: string) => {
@@ -211,18 +246,25 @@ export default function Calendar({ revision, onContextChange }: { revision: numb
           <h2>{month.getFullYear()} 年 {month.getMonth() + 1} 月</h2>
           <div className="calendar-actions"><button className="secondary" aria-label="上个月" onClick={() => moveMonth(-1)}>‹</button><button className="secondary" onClick={() => selectDay(today)}>今天</button><button className="secondary" aria-label="下个月" onClick={() => moveMonth(1)}>›</button></div>
         </div>
-        <div className="calendar-weekdays">{['一', '二', '三', '四', '五', '六', '日'].map(d => <span key={d}>周{d}</span>)}</div>
+        <div className="calendar-weekdays">{['一', '二', '三', '四', '五', '六', '日'].map(d => <span key={d}>{d}</span>)}</div>
         <div className="calendar-days">
           {days.map(day => {
             const key = dateKey(day);
             const items = events.filter(event => onDay(event, day));
-            return <button key={key} aria-label={`${key}，${items.length} 个事件`} aria-pressed={selected === key} className={`calendar-day ${day.getMonth() !== month.getMonth() ? 'outside' : ''} ${selected === key ? 'selected' : ''} ${key === today ? 'today' : ''}`} onClick={() => selectDay(key)}>
+            const inMonth = day.getMonth() === month.getMonth();
+            const spend = inMonth ? daySpend[key] ?? 0 : 0;
+            const level = spendLevel(spend, maxSpend);
+            const spendLabel = spend ? `，支出 ${formatFen(spend)}` : '';
+            return <button key={key} aria-label={`${key}，${items.length} 个事件${spendLabel}`} aria-pressed={selected === key} className={`calendar-day ${inMonth ? '' : 'outside'} ${selected === key ? 'selected' : ''} ${key === today ? 'today' : ''} spend-${level}`} onClick={() => selectDay(key)}>
               <span className="calendar-day-number">{day.getDate()}</span>
-              {items.slice(0, 2).map(item => <span className={`calendar-chip ${item.source}`} key={eventKey(item)}>{item.all_day ? '全天' : timeText(item.starts_at)} {item.title}</span>)}
-              {items.length > 2 && <small>还有 {items.length - 2} 项</small>}
-              {items.length > 0 && <span className="calendar-mobile-dot" />}
+              {spend > 0 && <span className="calendar-day-spend">{Math.round(spend / 100).toLocaleString('zh-CN')}</span>}
+              {items.length > 0 && <span className="calendar-event-dot" title={`${items.length} 个日程`} />}
             </button>;
           })}
+        </div>
+        <div className="calendar-spend-legend">
+          <span>少</span>{[1, 2, 3, 4].map(level => <i key={level} className={`spend-${level}`} />)}<span>多</span>
+          <span className="calendar-spend-note">{spendingError ? `每日支出暂不可用：${spendingError}` : '格内数字为当日支出（元）· 点日期看明细'}</span>
         </div>
         <p className="hint calendar-footnote">显示时区：{timeZone} · 导入的全天事件按原日期显示</p>
       </section>
@@ -230,6 +272,18 @@ export default function Calendar({ revision, onContextChange }: { revision: numb
         <div className="calendar-agenda-heading"><h2>{dayDate(selected).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })}</h2>
           <span className="calendar-refresh-status" role="status">{currentSnapshot&&loading?'正在更新…':currentSnapshot&&loadError?'上次日程':''}</span>
         </div>
+        <section className="calendar-spend" aria-label="当日支出">
+          <div className="calendar-spend-heading"><h3>支出</h3>
+            <span>{selectedBills ? `${formatFen(selectedSpend)} · ${selectedBills.total} 笔交易` : dayBillsError ? '' : '正在加载…'}</span></div>
+          {dayBillsError ? <p className="hint">支出明细未能加载：{dayBillsError}</p>
+            : selectedBills && selectedBills.items.length === 0 ? <p className="hint">当天没有消费</p>
+            : selectedBills && <ul className="calendar-spend-list">{selectedBills.items.map(item => <li key={item.tx_id}>
+              <div><strong>{item.counterparty}</strong><small>{categoryLabels[item.category] ?? item.category} · {beijingTime(item.timestamp).slice(11, 16)}</small></div>
+              <span>-{formatFen(item.amount_fen)}</span>
+            </li>)}</ul>}
+          {selectedBills && selectedBills.total > selectedBills.items.length && <p className="hint">仅显示前 {selectedBills.items.length} 笔，完整明细请到账单页查看。</p>}
+        </section>
+        <h3 className="calendar-agenda-subtitle">日程</h3>
         <label>选择日期<input aria-label="选择日历日期" type="date" value={selected} onChange={event => { if (event.target.value) selectDay(event.target.value); }} /></label>
         {!currentSnapshot&&loading ? <p className="hint" role="status">正在加载日程…</p> : !currentSnapshot&&loadError ? <p className="hint">日程未能加载，请重试。</p> : selectedEvents.length === 0 ? <div className="calendar-empty"><strong>当天没有日程</strong><button className="secondary" disabled={busy} onClick={add}>添加当天事件</button></div> :
           <ul className="calendar-event-list">{selectedEvents.map(item => <li key={eventKey(item)} id={'calendar-event-' + eventKey(item)} tabIndex={-1}>
