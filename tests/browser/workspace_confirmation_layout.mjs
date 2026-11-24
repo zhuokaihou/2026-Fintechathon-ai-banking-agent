@@ -154,7 +154,7 @@ try{
      }});
      if(action.action==='recommend_products')return json({...reply,data:{status:'ok',filter:action.params.filter,bucket:null,
        items:[{family_id:'layout-fund',name:fund.name,bucket:'stable',reason:'产品匹配',reason_codes:[],
-         evidence:{fixture_only:false,cached_sharpe:{[fund.product_id]:{value:-0.25}}},share_classes:[candidateShare]}],
+         evidence:{fixture_only:false,one_year_sharpe:{[fund.product_id]:-0.25}},share_classes:[candidateShare]}],
      }});
      if(action.action==='compare_products')return json({...reply,data:[fund,tieredFund].map(product=>({
        ...product,product_risk_level:2,rules:{min_amount_fen:10000,purchase_fee_rate:'0',redeem_fee_bands:[{rate:'0'}]},

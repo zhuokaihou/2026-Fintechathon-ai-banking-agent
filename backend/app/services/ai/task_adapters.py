@@ -272,6 +272,24 @@ class PaymentRequestAdapter(TaskAdapter):
                 for card in entries]
 
 
+class ContactAdapter(TaskAdapter):
+    type, domain, view_key = "contact", "contacts", "contact_tasks"
+
+    async def records(self, context, entries=None):
+        from .task_cards.contact import _status
+        if entries is None:
+            state = await _session_state(context)
+            if state is None:
+                return []
+            entries = [{**entry, "status": _status(entry)} for entry in state.get("contact_tasks", [])]
+        return [{"id": entry["entry_id"], "type": self.type, "status": entry["status"],
+                 "completed": entry["status"] != "DRAFT",
+                 "description": {"action": entry["action"]}} for entry in entries]
+
+    def state(self, record):
+        return {"COMPLETED": DONE, "CANCELLED": CANCELLED}.get(record["status"], WAITING)
+
+
 class WealthAdapter(TaskAdapter):
     type, domain = "wealth", "wealth"
 
@@ -283,7 +301,7 @@ class WealthAdapter(TaskAdapter):
 # 顺序即各处列出任务卡的顺序。
 ADAPTERS: tuple[TaskAdapter, ...] = (
     TransferAdapter(), CollectionAdapter(), CardAdapter(), SubscriptionAdapter(),
-    CalendarAdapter(), ShopAdapter(), PaymentRequestAdapter(), WealthAdapter(),
+    CalendarAdapter(), ShopAdapter(), PaymentRequestAdapter(), ContactAdapter(), WealthAdapter(),
 )
 BY_TYPE: dict[str, TaskAdapter] = {adapter.type: adapter for adapter in ADAPTERS}
 

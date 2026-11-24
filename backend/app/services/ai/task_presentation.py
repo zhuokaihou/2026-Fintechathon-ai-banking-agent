@@ -19,7 +19,8 @@ GROUPS = {'transfer': ('tasks', 'chat_task_id', '转账', 'transfer'),
           'subscription': ('subscription_tasks', 'entry_id', '取消订阅', 'subscriptions'),
           'calendar': ('calendar_tasks', 'entry_id', '日程', 'calendar'),
           'payment_request': ('payment_request_tasks', 'entry_id', '收款申请', 'transfer'),
-          'shop': ('shop_tasks', 'entry_id', '店铺订单', 'thirdParty')}
+          'shop': ('shop_tasks', 'entry_id', '店铺订单', 'thirdParty'),
+          'contact': ('contact_tasks', 'entry_id', '联系人', 'transfer')}
 TERMINAL = {'SUCCEEDED', 'CANCELLED', 'FAILED', 'COMPLETED', 'SENT', 'FINISHED',
             'SETTLED', 'completed', 'cancelled', 'expired', 'REJECTED', 'EXPIRED'}
 DRAFT_FIELDS = {'recipient','amount','phone','card','clearPhone','clearCard','payer','note',

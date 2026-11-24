@@ -43,10 +43,14 @@ _CAPABILITIES = (
     {
         "domain": "contacts", "name": "联系人",
         "queries": [
-            {"tool": "list_contacts", "description": "已保存联系人及历史转账人列表"},
+            {"tool": "list_contacts", "description": "已保存联系人列表（含 contact_id、姓名、备注名、脱敏号码）"},
             {"tool": "search_contacts", "description": "按姓名、备注名或已知号码搜索联系人"},
         ],
-        "operations": [],
+        "operations": [
+            {"tool": "manage_task_card", "description": "card_type=contact 联系人卡：新增联系人、修改备注或删除联系人；保存与删除须本人在卡上点击确认", "skill": "contact"},
+        ],
+        "scope": ("只整理本人保存的收款人资料：新增联系人、修改备注名、删除联系人，不转钱也不收钱。"
+                  "给某人转账属于转账，向别人要钱属于收款；转账时按姓名或备注找收款人只需查询联系人，不用联系人卡。"),
     },
     {
         "domain": "transfer", "name": "转账",

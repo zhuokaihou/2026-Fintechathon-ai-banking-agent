@@ -26,6 +26,7 @@ _SKILL_TITLES = (
     ('shop', '店铺业务规则'),
     ('scheduled', '定时任务业务规则'),
     ('calendar_query', '日历信息查询规则'),
+    ('contact', '联系人业务规则'),
 )
 _SKILL_TOOLS = skill_tools()
 if set(_SKILL_TOOLS) != {skill for skill, _ in _SKILL_TITLES}:
@@ -69,8 +70,18 @@ CARD_FOLLOWUP_PROMPT = (
     "用户纠正已有任务卡上的人名、商户名等对象名称时（包括用读音、字形或举例说明某个字怎么写，"
     "或指出上一轮语音识别成了同音字），属于修改该卡的对应字段，应把卡上的名称改成纠正后的写法；"
     "这类说明里出现的数字、词语是在解释字怎么写，不是要填写的号码、金额或其他字段。")
+SPOKEN_NUMBER_RULES = (
+    "手机号、银行卡号只由本人在任务卡上填写，NOVA 不接收、不处理号码：不要把用户说的号码（包括口语或零散数字）"
+    "写入任何字段、拼写、还原或在回复中复述；用户在对话里说了号码时，说明号码请在卡片上填写。"
+    "用户（尤其是语音）常用口语说金额、日期和时间，填写前先按含义还原成规范写法："
+    "幺读作1、两读作2，零和〇是0，“N个X”表示把数字X连续写N次；"
+    "金额里“一千二”指一千二百、“两万五”指两万五千、“三块五”指三元五角、“五毛”指五角，再换算成整数分；"
+    "时间里“一刻”是15分、“半”是30分、“差N分M点”是M点前N分钟，“上午/下午/晚上”按24小时制换算，"
+    "相对日期（明天、下周三、月底等）按当前时间换算成具体日期。")
+CARD_FOLLOWUP_PROMPT += SPOKEN_NUMBER_RULES
 VOICE_INPUT_NOTE = ("本轮消息来自语音识别：人名、地名、商户名可能被识别成读音相同或相近的字，数字和单位也可能识别有误。"
-                    "结合任务卡、卡片候选和上下文理解；对象名称拿不准时，以卡片候选和本人的选择为准。")
+                    "结合任务卡、卡片候选和上下文理解；对象名称拿不准时，以卡片候选和本人的选择为准；"
+                    "金额、日期和时间按口语规则还原；手机号、银行卡号不处理，请本人在卡片上填写。")
 SYSTEM_PROMPT += "\n" + CARD_FOLLOWUP_PROMPT
 
 GRAPH_SYSTEM_PROMPT = (
@@ -251,9 +262,28 @@ async def _direct_reply(client, messages: list[dict], context: ToolContext, trac
         return _reply_failure(error)
 
 
+class ScopeBlocked(Exception):
+    """护栏判定本轮不交给 NOVA：携带护栏的回复；运行时在此之前没有保存任何状态、没有推送任何事件。"""
+
+    def __init__(self, reply: dict):
+        super().__init__("SCOPE_BLOCKED")
+        self.reply = reply
+
+
 async def chat(message: str, history: list[dict], *, model=None,
-               context: ToolContext, on_event=None, card_edits: list[dict] | None = None) -> dict:
+               context: ToolContext, on_event=None, card_edits: list[dict] | None = None,
+               scope_gate=None) -> dict:
+    """scope_gate：与规划并行运行的护栏结果。规划模型调用可以先行，但保存任务空间、执行节点、
+    推送事件、给出任何回复（包括澄清与直接回答）以及收尾落库，都必须在护栏放行之后。"""
     from .nova import TOOL_REGISTRY
+    blocked = False
+
+    async def pass_gate() -> None:
+        nonlocal blocked
+        reply = await scope_gate() if scope_gate is not None else None
+        if reply is not None:
+            blocked = True
+            raise ScopeBlocked(reply)
 
     from .execution_queue import focus as queue_focus
     from . import perf_timing
@@ -263,6 +293,7 @@ async def chat(message: str, history: list[dict], *, model=None,
     trace: list[dict] = []
     result: dict = {"reply": "", "mode": "model", "tool_calls": trace}
     if get_mode() != "model" and model is None:
+        await pass_gate()
         result.update(reply="当前为离线模式，请启用模型后重试此业务请求。", mode="offline")
         await llm_finish_tool(context, trace)
         return result
@@ -326,9 +357,17 @@ async def chat(message: str, history: list[dict], *, model=None,
                         view['graphs'].append(derived)
                     
                     # 返回更新后的图； 如果用户意思模糊不知道怎么更新，写clarification
-                    with perf_timing.span("任务规划 task_graph.update"):
-                        updated, clarification, direct = await task_graph.update(client, messages, catalog, view,
-                                                                                 context.request_id)
+                    try:
+                        with perf_timing.span("任务规划 task_graph.update"):
+                            updated, clarification, direct = await task_graph.update(client, messages, catalog, view,
+                                                                                     context.request_id)
+                    except Exception:
+                        # 规划失败时，若护栏本就拦截，按护栏回复处理，而不是报规划错误。
+                        await pass_gate()
+                        raise
+                    # 规划只返回结构化结果、不落库；从这里开始的回复与执行都要等护栏放行。
+                    with perf_timing.span("等待护栏放行"):
+                        await pass_gate()
                     if clarification:
                         waiting_user = True
                         result['reply'] = clarification
@@ -351,6 +390,7 @@ async def chat(message: str, history: list[dict], *, model=None,
                     if space is not None and space.get('dropped'):
                         messages.append({'role': 'system', 'content': '本轮有部分任务更新未被采纳，回答时如实告知用户这些项未能办理：'
                                          + json.dumps(space['dropped'], ensure_ascii=False)})
+                await pass_gate()
                 if space is None:
                     runtime_failed = True
                     result['reply'] = '任务空间更新暂时无法完成，尚未执行任何业务操作；请重试。'
@@ -363,6 +403,7 @@ async def chat(message: str, history: list[dict], *, model=None,
                 except Exception:
                     graph_handled = False
                     raise
+            await pass_gate()
     except TimeoutError:
         runtime_failed = True
         raise LLMError("AGENT_TIMEOUT") from None
@@ -370,7 +411,8 @@ async def chat(message: str, history: list[dict], *, model=None,
         runtime_failed = True
         raise
     finally:
-        if not graph_handled:
+        # 护栏拦截的一轮不落任何运行时状态，与护栏串行时一致。
+        if not graph_handled and not blocked:
             with perf_timing.span("收尾 llm_finish_tool"):
                 finish = await llm_finish_tool(context, trace, waiting_user=waiting_user,
                                                failed=runtime_failed)

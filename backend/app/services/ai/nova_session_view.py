@@ -18,6 +18,7 @@ async def view_session(db: AsyncSession, row: NovaSessionORM) -> dict:
     from .shop_tools import chat_shop_tasks
     from .scheduled_task_tools import chat_scheduled_tasks
     from .payment_request_tools import chat_payment_request_tasks
+    from .task_cards.contact import chat_contact_tasks
 
     state = row.state or {}
     return {
@@ -31,6 +32,7 @@ async def view_session(db: AsyncSession, row: NovaSessionORM) -> dict:
         "shop_tasks": await chat_shop_tasks(db, row.user_id, state),
         "scheduled_tasks": await chat_scheduled_tasks(db, row.user_id, state),
         "payment_request_tasks": await chat_payment_request_tasks(db, row.user_id, state),
+        "contact_tasks": await chat_contact_tasks(db, row.user_id, state),
     }
 
 

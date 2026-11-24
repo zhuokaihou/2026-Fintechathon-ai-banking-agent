@@ -2,18 +2,13 @@
 from ..audit.spans import audited
 
 from uuid import uuid4
-from datetime import datetime, timezone
 
-from sqlalchemy import and_, select
+from sqlalchemy import select
 
 from ...database.connection import AsyncSessionLocal
 from ...models.account import AccountORM
 from ...models.contact import ContactORM
 from ...models.user import UserORM
-from ...models.transaction import TransactionORM
-from ...models.transfer_recipient_history import TransferRecipientHistoryCutoffORM
-from ...models.workflow import TransferOperationORM, TransferPlanORM
-from .account_scope import isolated_account_ids
 from .transfer_cards import transfer_card_number
 from .phone import mask_phone, normalize_phone
 from .transfer_service import BankError, transfer_directory
@@ -171,11 +166,9 @@ async def resolve_contact(owner_id: str, contact_id: str) -> list[dict]:
         recipient_user = await db.get(UserORM, directory["recipients"][0]["recipient_user_id"])
         if recipient_user.name != row.name:
             raise BankError("联系人资料已变化，请重新核验后添加", "CONTACT_CHANGED", 409)
-        used = (await _transfer_methods(db, owner_id)).get(recipient_user.user_id)
-        phone_known = row.phone_known or bool(used and used["phone_number"])
-        card_known = row.card_known or bool(used and used["card_number"])
-        preferred_id = used["card_account_id"] if used and used["card_account_id"] else None
-        if preferred_id is None:
+        phone_known, card_known = row.phone_known, row.card_known
+        preferred_id = None
+        if card_known:
             for item in directory["recipients"]:
                 account = await db.get(AccountORM, item["account_id"])
                 if account and row.account_number in (account.card_number,
@@ -190,73 +183,12 @@ async def resolve_contact(owner_id: str, contact_id: str) -> list[dict]:
                  if card_known and item["account_id"] == preferred_id else None,
                  "phone_number": row.phone if phone_known else None,
                  "card_account_id": preferred_id if card_known else None,
-                 "phone_account_id": used["phone_account_id"] if used and used["phone_account_id"] else item["account_id"] if phone_known else None,
+                 "phone_account_id": item["account_id"] if phone_known else None,
                  "preferred_mode": "card" if card_known else "phone" if phone_known else None}
                 for item in candidates]
 
 
-async def _transfer_methods(db, owner_id: str, cutoff: datetime | None = None) -> dict[str, dict]:
-    statement = (select(TransactionORM)
-                 .join(AccountORM, TransactionORM.account_id == AccountORM.account_id)
-                 .where(AccountORM.user_id == owner_id,
-                        TransactionORM.type == "transfer_out",
-                        TransactionORM.status == "completed")
-                 .order_by(TransactionORM.timestamp.desc(), TransactionORM.tx_id.desc()))
-    if cutoff is not None:
-        statement = statement.where(TransactionORM.timestamp > cutoff)
-    transactions = (await db.scalars(statement)).all()
-    operation_ids = [tx.operation_id for tx in transactions if tx.operation_id]
-    phone_operations: set[str] = set()
-    card_operations: set[str] = set()
-    if operation_ids:
-        rows = (await db.execute(select(TransferOperationORM.operation_id, TransferPlanORM.params)
-                                 .join(TransferPlanORM, and_(
-                                     TransferPlanORM.task_id == TransferOperationORM.task_id,
-                                     TransferPlanORM.plan_version == TransferOperationORM.plan_version))
-                                 .where(TransferOperationORM.operation_id.in_(operation_ids)))).all()
-        phone_operations = {operation_id for operation_id, params in rows
-                            if params.get("recipient_phone")}
-        card_operations = {operation_id for operation_id, params in rows
-                           if params.get("recipient_card_confirmed")}
-    isolated = set((await db.scalars(isolated_account_ids())).all())
-    result: dict[str, dict] = {}
-    for tx in transactions:
-        if tx.operation_id not in phone_operations and tx.operation_id not in card_operations:
-            continue
-        account = await db.get(AccountORM, tx.counterparty)
-        if (account is None or account.user_id == owner_id or account.account_id in isolated
-                or account.status != "active"):
-            continue
-        user = await db.get(UserORM, account.user_id)
-        if user is None or user.status != "active":
-            continue
-        entry = result.setdefault(user.user_id, {
-            "user_id": user.user_id, "account_id": account.account_id, "name": user.name,
-            "phone_masked": None, "card_number": None,
-            "phone_number": None, "card_account_id": None,
-            "phone_account_id": None, "last_transfer_at": tx.timestamp,
-        })
-        if tx.operation_id in phone_operations:
-            if entry["phone_number"] is None:
-                entry["phone_number"] = user.phone
-                entry["phone_masked"] = mask_phone(user.phone)
-                entry["phone_account_id"] = account.account_id
-        elif tx.operation_id in card_operations and entry["card_number"] is None:
-            entry["card_number"] = transfer_card_number(account.account_id)
-            entry["card_account_id"] = account.account_id
-            entry["account_id"] = account.account_id
-    return result
-
-
-async def list_transfer_history(owner_id: str) -> list[dict]:
-    """Recent actual outgoing recipients, scoped to the payer and currently active users."""
-    async with AsyncSessionLocal() as db:
-        cutoff = await db.get(TransferRecipientHistoryCutoffORM, owner_id)
-        return list((await _transfer_methods(db, owner_id, cutoff.cleared_at if cutoff else None)).values())
-
-
-async def read_contact_shortcuts(owner_id: str, *, query: str | None = None,
-                                 include_history: bool = True, limit: int = 50) -> dict:
+async def read_contact_shortcuts(owner_id: str, *, query: str | None = None, limit: int = 50) -> dict:
     """NOVA read view: search only owner-visible data and never return raw numbers."""
     needle = query.strip().casefold() if query else None
     async with AsyncSessionLocal() as db:
@@ -272,25 +204,9 @@ async def read_contact_shortcuts(owner_id: str, *, query: str | None = None,
             if needle and not any(needle in value.casefold() for value in searchable):
                 continue
             view = _view(contact)
-            items.append({"source": "saved_contact", "name": view["name"],
+            items.append({"source": "saved_contact", "contact_id": view["contact_id"], "name": view["name"],
                           "nickname": view["nickname"], "phone_masked": view["phone_masked"],
                           "card_masked": view["card_masked"]})
-        if include_history:
-            cutoff = await db.get(TransferRecipientHistoryCutoffORM, owner_id)
-            history = (await _transfer_methods(db, owner_id,
-                       cutoff.cleared_at if cutoff else None)).values()
-            for item in history:
-                searchable = [item["name"]]
-                if item["phone_number"]:
-                    searchable.extend((item["phone_number"], item["phone_masked"]))
-                if item["card_number"]:
-                    searchable.append(item["card_number"])
-                if needle and not any(needle in value.casefold() for value in searchable):
-                    continue
-                items.append({"source": "transfer_history", "name": item["name"],
-                              "nickname": None, "phone_masked": item["phone_masked"],
-                              "card_masked": (f"**** **** **** {item['card_number'][-4:]}"
-                                              if item["card_number"] else None)})
     return {"total": len(items), "has_more": len(items) > limit, "items": items[:limit]}
 
 
@@ -341,15 +257,3 @@ async def resolve_transfer_recipient(owner_id: str, name: str, mode: str,
 async def _phone_candidates(owner_id: str, phone: str) -> list[dict]:
     from .data_service import lookup_recipient_phone
     return await lookup_recipient_phone(owner_id, phone)
-
-
-@audited("contacts")
-async def clear_transfer_history(owner_id: str) -> None:
-    async with AsyncSessionLocal() as db:
-        cutoff = await db.get(TransferRecipientHistoryCutoffORM, owner_id)
-        if cutoff is None:
-            db.add(TransferRecipientHistoryCutoffORM(user_id=owner_id,
-                                                     cleared_at=datetime.now(timezone.utc)))
-        else:
-            cutoff.cleared_at = datetime.now(timezone.utc)
-        await db.commit()

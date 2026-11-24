@@ -76,7 +76,6 @@ class TransactionArguments(StrictModel):
 
 
 class ContactListArguments(StrictModel):
-    include_history: bool = True
     limit: int = Field(default=50, ge=1, le=50)
 
 
@@ -178,14 +177,13 @@ async def anomalies(arguments: AnomaliesArguments, context: ToolContext) -> dict
 
 async def list_contacts(arguments: ContactListArguments, context: ToolContext) -> dict:
     data = await contact_service.read_contact_shortcuts(
-        context.user_id, include_history=arguments.include_history, limit=arguments.limit)
+        context.user_id, limit=arguments.limit)
     return envelope("contacts", data)
 
 
 async def search_contacts(arguments: ContactSearchArguments, context: ToolContext) -> dict:
     data = await contact_service.read_contact_shortcuts(
-        context.user_id, query=arguments.query, include_history=arguments.include_history,
-        limit=arguments.limit)
+        context.user_id, query=arguments.query, limit=arguments.limit)
     return envelope("contacts.search", data)
 
 
@@ -306,9 +304,9 @@ def business_tools() -> dict:
         ("get_transaction", TransactionArguments, transaction,
          "查询本人一笔已完成流水的详情；省略 tx_id 使用页面选中流水。不能访问其他用户流水。"),
         ("list_contacts", ContactListArguments, list_contacts,
-         "只读列出本人已保存联系人，以及可选的历史转账人。只返回用户已提供过的号码类型的脱敏信息；不返回完整手机号、卡号或其他用户的联系人。"),
+         "只读列出本人已保存联系人（含 contact_id、姓名、备注名）。只返回用户已提供过的号码类型的脱敏信息；不返回完整手机号、卡号或其他用户的联系人。"),
         ("search_contacts", ContactSearchArguments, search_contacts,
-         "只读按姓名、备注名或本人已知的手机号/银行卡号查询联系人和可选历史转账人。未知号码不能用于匹配；结果仅有脱敏号码。"),
+         "只读按姓名或备注名查询已保存联系人（含 contact_id）。不要用手机号或银行卡号查询；结果仅有脱敏号码。"),
     ]
     tools = {name: {"schema": {"type": "function", "function": {
         "name": name, "description": description, "parameters": model.model_json_schema()}},

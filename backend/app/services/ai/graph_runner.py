@@ -6,7 +6,8 @@ from dataclasses import replace
 from . import debug_trace, perf_timing, task_graph, task_graph_status
 from .llm import LLMError
 from .nova_tools import ToolContext
-from .task_cards import NON_BLOCKING_CARD_TYPES, READ_ONLY_SCHEMA, TOOL_NAME as CARD_TOOL
+from .task_cards import (NON_BLOCKING_CARD_TYPES, READ_ONLY_SCHEMA, TOOL_NAME as CARD_TOOL, card_types_for_domains,
+                         scoped_schema as scoped_card_schema)
 
 
 MAX_NODE_STEPS = 8
@@ -17,7 +18,11 @@ MAX_REPLY_TOKENS = 2000
 
 FINISH_NODE = {'type': 'function', 'function': {
     'name': 'finish_node',
-    'description': ('当前节点的目标已达成，或确认无法达成时调用。服务端会核验后才结束节点：'
+    'description': ('当前节点的目标已达成，或确认无法达成时调用。'
+                    '一次工具调用就能达成目标、无需先看结果再决定下一步时，可在同一次回复中与该工具一起调用'
+                    '（status=complete），省去单独一轮；服务端只在本轮调用全部成功、没有字段被丢弃时接受，'
+                    '否则返回原因，请查看结果后再决定。需要先看结果的情况（要从结果中挑选对象、可能查不到需换条件、'
+                    '下一步取决于结果）等结果返回后再调用。服务端会核验后才结束节点：'
                     'query 节点需要已有成功的查询结果（零条匹配也算结果）；'
                     'prepare 节点需要本节点已生成或修改目标涉及的任务卡，卡上缺少的字段由本人补填。'
                     '核验不通过时会返回原因，请继续推进。'),
@@ -116,6 +121,25 @@ def _card_status(cards: list[str], states: dict) -> str:
     return 'done' if all(value == 'done' for value in values) else 'waiting_user'
 
 
+def _same_round_verdict(node: dict, arguments: dict, results: list) -> dict | None:
+    """同轮收尾：只有本轮业务调用全部成功、没有字段被丢弃时才交给常规核验；否则驳回，节点继续，
+    由模型看到结果后决定重试、调整或报告失败。返回 None 表示放行到 verify。"""
+    if node['status'] == 'failed':
+        return None  # 服务端已判定失败（越权、超限），由 verify 如实结束
+    if arguments.get('status') != 'complete':
+        return {'accepted': False, 'reason': '还没看到本轮工具结果，不能判定失败；请查看结果后再决定。'}
+    problems = []
+    for value in results:
+        if not _settled(value):
+            problems.append(str(value.get('error')))
+        elif isinstance(value, dict) and value.get('rejected_fields'):
+            problems.append('未写入：' + '、'.join(map(str, value['rejected_fields'])))
+    if problems:
+        return {'accepted': False, 'reason': '本轮调用未全部成功（' + '；'.join(problems)
+                + '），节点尚未结束；请查看结果后再决定重试、调整或报告失败。'}
+    return None
+
+
 def _settled(value) -> bool:
     """A call succeeded, or reported that its target already has the requested content."""
     if not isinstance(value, dict) or not value.get('error'):
@@ -158,7 +182,8 @@ def _node_marker(graph: dict, node: dict) -> dict:
              'depends_on': node['depends_on'], 'rule': NODE_RULES.get(node['kind'], '')}
     return {'role': 'system', 'content': '当前节点：' + json.dumps(scope, ensure_ascii=False) +
             '。只执行当前节点，本次只开放该节点的工具；前置节点等待或失败不代表其目标已达成。'
-            '只依据已获得的可信事实填写字段，不要用文字向用户提问。完成后调用 finish_node。'}
+            '只依据已获得的可信事实填写字段，不要用文字向用户提问。完成后调用 finish_node；'
+            '一次调用即可达成目标时，可与该调用在同一次回复中发出。'}
 
 
 async def card_results(context: ToolContext, card_ids: list[str]) -> list[dict]:
@@ -400,8 +425,10 @@ class _Run:
         from .nova import TOOL_REGISTRY, execute_tool
         # 节点相关的工具+finish_node工具
         read_only_card = CARD_TOOL in tools and not _card_writable(node, self.catalog)
-        schemas = [READ_ONLY_SCHEMA if name == CARD_TOOL and read_only_card else TOOL_REGISTRY[name]['schema']
-                   for name in sorted(tools)] + [FINISH_NODE]
+        # 写卡节点只拿到本节点业务域的卡片类型与字段定义；读卡节点拿只读形态。
+        card_types = card_types_for_domains(node['domains'])
+        schemas = [(READ_ONLY_SCHEMA if read_only_card else scoped_card_schema(card_types)) if name == CARD_TOOL
+                   else TOOL_REGISTRY[name]['schema'] for name in sorted(tools)] + [FINISH_NODE]
         prepare = node['kind'] == 'prepare'
         before = await task_graph_status.card_states(self.context) if prepare else {}
         node_results = [item for item in graph['node_results'] if item['node_id'] == node['id']]
@@ -418,7 +445,7 @@ class _Run:
                 tool_choice = 'required'
                 continue
             tool_choice = 'auto'
-            finish, referenced = None, []
+            finish, referenced, round_results = None, [], []
             for call in calls:
                 function = call.get('function') or {}
                 name = function.get('name') or ''
@@ -440,6 +467,10 @@ class _Run:
                     node['status'] = 'failed'
                 elif read_only_card and name == CARD_TOOL and arguments.get('action') != 'read':
                     value = {'error': 'CARD_READ_ONLY', 'message': '本节点只能读取任务卡；新建或修改任务卡属于 prepare 节点。'}
+                elif (name == CARD_TOOL and arguments.get('action') != 'read'
+                      and arguments.get('card_type') is not None and arguments.get('card_type') not in card_types):
+                    value = {'error': 'CARD_TYPE_NOT_IN_NODE', 'message': '本节点只能新建或修改这些类型的任务卡：'
+                             + '、'.join(sorted(card_types)) + '；其他业务的卡片属于其他节点。'}
                 else:
                     argument_text = json.dumps(arguments, ensure_ascii=False, sort_keys=True)
                     request_id = hashlib.sha256(
@@ -450,6 +481,7 @@ class _Run:
                     value = await execute_tool({'function': {'name': name,
                         'arguments': json.dumps(arguments, ensure_ascii=False)}},
                         replace(context, request_id=request_id))
+                round_results.append(value)
                 item = {'name': name, 'node_id': node['id'], 'graph_id': graph['graph_id'],
                         'arguments': json.dumps(arguments, ensure_ascii=False), 'result': value}
                 self.trace.append(item)
@@ -480,9 +512,12 @@ class _Run:
                 before = states
             if finish is not None:
                 call, arguments = finish
-                verdict = self.verify(graph, node, arguments, node_results, states)
+                # 与业务工具同轮发出的 finish_node 是模型在看到结果之前的预判，先按本轮结果核验。
+                verdict = (_same_round_verdict(node, arguments, round_results) if round_results else None) \
+                    or self.verify(graph, node, arguments, node_results, states)
                 debug_trace.record('graph_node_finish', {'graph_id': graph['graph_id'], 'node_id': node['id'],
-                                                         'request': arguments, **verdict})
+                                                         'request': arguments, 'same_round': bool(round_results),
+                                                         **verdict})
                 messages.append({'role': 'tool', 'tool_call_id': call['id'],
                                  'content': json.dumps(verdict, ensure_ascii=False)})
             if save:

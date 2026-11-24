@@ -28,6 +28,7 @@ import './cards.css';
 import './transfers.css';
 import {flushSync} from 'react-dom';
 import type { NovaPageContext, NovaPromptRequest } from './services/nova';
+import { CONTACTS_CHANGED_EVENT } from './services/nova';
 import { SecondFactor } from './components/SecondFactor';
 import { beijingTime, fromBeijingInput } from './utils/time';
 import { counterpartyLabel } from './utils/customerLabels';
@@ -109,7 +110,6 @@ function App() {
   const [password, setPassword] = useState('');
   const [accounts, setAccounts] = useState<bank.Account[]>([]);
   const [recipients, setRecipients] = useState<bank.Recipient[]>([]);
-  const [transferHistoryRecipients, setTransferHistoryRecipients] = useState<bank.TransferHistoryRecipient[]>([]);
   const [transactions, setTransactions] = useState<bank.Transaction[]>([]);
   const [bankRevision, setBankRevision] = useState(0);
   const [novaPrompts, setNovaPrompts] = useState<NovaPromptRequest[]>([]);
@@ -427,13 +427,13 @@ function App() {
         setBankRevision(value => value + 1);
         return;
       }
-      const [a, r, h, requests, subscriptionItems, recentRecipients] = await Promise.all([bank.accounts(user.user_id), bank.recipients(), bank.history(), bank.paymentRequests(), bank.listSubscriptions(), bank.transferRecipientHistory()]);
-      setAccounts(a); setRecipients(r); setTransferHistoryRecipients(recentRecipients); setTransactions(h); setPaymentRequests(requests); setSubscriptions(subscriptionItems);
+      const [a, r, h, requests, subscriptionItems] = await Promise.all([bank.accounts(user.user_id), bank.recipients(), bank.history(), bank.paymentRequests(), bank.listSubscriptions()]);
+      setAccounts(a); setRecipients(r); setTransactions(h); setPaymentRequests(requests); setSubscriptions(subscriptionItems);
       setBankRevision(value => value + 1);
       const defaultFrom = a.find(acc => acc.account_type === 'savings')?.account_id || a[0]?.account_id || '';
       const defaultPayer = a.find(acc => canPayTransfer(acc.account_type))?.account_id || '';
       setFromAccount(current => current && a.some(acc => acc.account_id === current && canPayTransfer(acc.account_type)) ? current : defaultPayer);
-      setRequestPayerIds(current => current.filter(id => r.some(rec => rec.user_id === id) || recentRecipients.some(rec => rec.user_id === id)));
+      setRequestPayerIds(current => current.filter(id => r.some(rec => rec.user_id === id)));
       setRequestAccountId(current => current && a.some(acc => acc.account_id === current) ? current : defaultFrom);
       bank.totpStatus().then(s => setTotpEnabled(s.enabled)).catch(() => {});
     } catch (error) {
@@ -444,6 +444,14 @@ function App() {
   };
 
   useEffect(() => { load(); }, [user?.user_id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // NOVA 聊天中的联系人卡保存或删除后，刷新页面上的联系人与收款对象。
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  useEffect(() => {
+    const refresh = () => { void loadRef.current(); };
+    window.addEventListener(CONTACTS_CHANGED_EVENT, refresh);
+    return () => window.removeEventListener(CONTACTS_CHANGED_EVENT, refresh);
+  }, []);
   useEffect(() => {
     const closePayerSelector = (event: MouseEvent) => {
       const selector = payerSelectorRef.current;
@@ -807,7 +815,7 @@ function App() {
     setAgentModeDirection(null);
     manualDrafts.clear();
     localStorage.removeItem('token'); localStorage.removeItem('bank-user');
-    setUser(null); setAccounts([]); setRecipients([]); setTransferHistoryRecipients([]); setTransactions([]); setPaymentRequests([]); setSubscriptions([]); setPendingSubscription(null); setSubscriptionCancellationToken(''); setPendingChargeSubscription(null); setSubscriptionChargeId('');
+    setUser(null); setAccounts([]); setRecipients([]); setTransactions([]); setPaymentRequests([]); setSubscriptions([]); setPendingSubscription(null); setSubscriptionCancellationToken(''); setPendingChargeSubscription(null); setSubscriptionChargeId('');
     setActiveTask(null); setStatus('');
     setFromAccount(''); setRecipientName(''); setRequestPayerIds([]); setRequestAccountId(''); setScheduledAt('');
     setRecipientMode('phone'); setRecipientNumbers({ card: '', phone: '' }); setRecipientAccountIds({ card: '', phone: '' }); setRecipientPanel(null);
@@ -849,8 +857,6 @@ function App() {
   const requestFen = Math.round((Number(requestAmount) || 0) * 100);
   const requestRecipients = [
     ...recipients.map(item => ({ user_id: item.user_id, name: item.name, label: item.nickname || item.name, number: item.phone ? `手机号 ${item.phone}` : item.card_masked ? `银行卡尾号 ${item.card_masked.slice(-4)}` : '', saved: true })),
-    ...transferHistoryRecipients.filter(item => !recipients.some(saved => saved.user_id === item.user_id))
-      .map(item => ({ user_id: item.user_id, name: item.name, label: item.name, number: item.phone_masked ? `手机号 ${item.phone_masked}` : item.card_number ? `银行卡尾号 ${item.card_number.slice(-4)}` : '', saved: false })),
   ];
   const splitIsExact = requestPayerIds.length > 0 && requestFen % requestPayerIds.length === 0;
   const perPersonFen = splitEqually && requestPayerIds.length > 0 ? requestFen / requestPayerIds.length : requestFen;
@@ -1034,7 +1040,7 @@ function App() {
               <section className="transfer-panel" role="tabpanel" id="payments-panel-collection" aria-labelledby="payments-tab-collection" hidden={transferTab !== 'collection'}>
 <div className="transfer-request-create"><h2 id="transfer-focus-collection" tabIndex={-1}>发起收款</h2><form className="transfer-form" onSubmit={submitPaymentRequest} noValidate>
         <div className="span-2 transfer-field"><span className="transfer-field-label">向谁收款（可多选）</span>
-          {requestRecipients.length === 0 ? <p className="hint">暂无联系人或历史转账人</p> : <div className="payer-list" role="group" aria-label="付款人">{requestRecipients.map(r => <label className="payer-option" key={r.user_id}><input type="checkbox" checked={requestPayerIds.includes(r.user_id)} onChange={e => setRequestPayerIds(ids => e.target.checked ? [...ids, r.user_id] : ids.filter(id => id !== r.user_id))} /><span><strong>{r.label}{r.label !== r.name ? `（${r.name}）` : ''}</strong><small>{[r.number, !r.saved && '历史转账人'].filter(Boolean).join(' · ')}</small></span></label>)}</div>}
+          {requestRecipients.length === 0 ? <p className="hint">暂无联系人</p> : <div className="payer-list" role="group" aria-label="付款人">{requestRecipients.map(r => <label className="payer-option" key={r.user_id}><input type="checkbox" checked={requestPayerIds.includes(r.user_id)} onChange={e => setRequestPayerIds(ids => e.target.checked ? [...ids, r.user_id] : ids.filter(id => id !== r.user_id))} /><span><strong>{r.label}{r.label !== r.name ? `（${r.name}）` : ''}</strong><small>{r.number}</small></span></label>)}</div>}
         </div>
         <label>收款账户<select value={requestAccountId} onChange={e => setRequestAccountId(e.target.value)}>{accounts.map(a => <option value={a.account_id} key={a.account_id}>{accountName(a.account_type)} {maskCard(a.card_number)}</option>)}</select></label>
         <label>{splitEqually ? 'AA 总金额（元）' : '每人金额（元）'}<input inputMode="decimal" value={requestAmount} placeholder="0.00" onChange={e => setRequestAmount(e.target.value)} /></label>

@@ -143,3 +143,47 @@ def test_only_maintenance_key_can_control_market_collection(monkeypatch):
         require_maintenance_key('other')
     assert denied.value.status_code == 403
     require_maintenance_key('x' * 32)
+
+
+def _candidate(family_id, *product_ids, fixture=False):
+    from types import SimpleNamespace
+    shares = [SimpleNamespace(product_id=pid, tradable=True, status='on_sale', product_risk_level=2)
+              for pid in product_ids]
+    return SimpleNamespace(family_id=family_id, evidence={'fixture_only': fixture}, share_classes=shares)
+
+
+@pytest.mark.asyncio
+async def test_candidates_are_ranked_by_backend_sharpe_and_the_model_sees_the_same_order(monkeypatch):
+    """卡上顺序以后端为准：按近一年夏普比率从高到低（缓存优先、快照备用，没有数值的排最后），
+    模型读到的 visible_products / candidate_index 与之一致并带上数值。"""
+    from types import SimpleNamespace
+    from backend.app.services.ai import wealth_form
+    from backend.app.services.ai.task_cards.wealth import _candidates
+    monkeypatch.setenv('WEALTH_MARKET_CACHE_ENABLED', 'true')
+
+    async def cached(_db, codes, kind):
+        assert kind == market.SHARPE
+        return {'000003': {'value': 5.0, 'observed_at': 'x'}} if '000003' in codes else {}
+
+    monkeypatch.setattr(market, 'data_for', cached)
+    group = SimpleNamespace(items=[_candidate('fixture', 'MF001', fixture=True), _candidate('zh-c', '000004'),
+                                   _candidate('hx-a', '000015'), _candidate('zh-a', '000003')])
+    await market.add_sharpe_to_groups(None, [group])
+    snapshot = market._sharpe_snapshot()
+    assert snapshot['000015'] > snapshot['000004']
+    assert [card.family_id for card in group.items] == ['zh-a', 'hx-a', 'zh-c', 'fixture']
+    assert group.items[0].evidence['one_year_sharpe'] == {'000003': 5.0}
+    assert group.items[1].evidence['one_year_sharpe'] == {'000015': snapshot['000015']}
+    assert 'one_year_sharpe' not in group.items[3].evidence
+
+    groups = [{'items': [{'family_id': card.family_id, 'name': card.family_id, 'bucket': None,
+                          'evidence': card.evidence,
+                          'share_classes': [{'product_id': s.product_id, 'product_version': 1, 'share_class': None,
+                                             'tradable': True, 'status': 'on_sale', 'product_risk_level': 2}
+                                            for s in card.share_classes]} for card in group.items]}]
+    visible = wealth_form.visible_products(groups, [])
+    assert [item['family_id'] for item in visible] == ['zh-a', 'hx-a', 'zh-c', 'fixture']
+    candidates = _candidates(visible, [])
+    assert [(c['candidate_index'], c['option_id'], c.get('one_year_sharpe')) for c in candidates] == [
+        (1, '000003', 5.0), (2, '000015', snapshot['000015']), (3, '000004', snapshot['000004']), (4, 'MF001', None)]
+    assert candidates[1]['shares'] == [{'product_id': '000015', 'share_class': None, 'one_year_sharpe': snapshot['000015']}]

@@ -103,7 +103,7 @@ export default function ProductDetail({ productId, productVersion, productName, 
   const flatRedemptionRate = feeBands?.length && feeBands.every(band => Number(band.rate) === 0) ? '0'
     : feeBands?.length === 1 && feeBands[0].days_lt === openEndedFeeBand ? feeBands[0].rate : undefined;
   const sharpe = detail?.underlying_source_kind === 'real'
-    ? oneYearSharpe(detail.product_id, detail.one_year_sharpe) : undefined;
+    ? oneYearSharpe(detail.one_year_sharpe) : undefined;
   return <Modal className="wealth-modal" scope="wealth wealth-page" onDismiss={onClose}>
     <section role="dialog" aria-modal="true" aria-label="产品详情" className="card wealth-detail">
       <header className="wealth-detail-heading">

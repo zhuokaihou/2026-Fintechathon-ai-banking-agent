@@ -92,13 +92,3 @@ async def resolve_contact(contact_id: str, current_user: dict = Depends(get_curr
         return await contact_service.resolve_contact(current_user["user_id"], contact_id)
     except BankError as error:
         raise bank_error(error) from error
-
-
-@router.get("/transfer-recipients/history")
-async def transfer_history(current_user: dict = Depends(get_current_user)):
-    return await contact_service.list_transfer_history(current_user["user_id"])
-
-
-@router.delete("/transfer-recipients/history", status_code=204)
-async def clear_transfer_history(current_user: dict = Depends(get_current_user)):
-    await contact_service.clear_transfer_history(current_user["user_id"])

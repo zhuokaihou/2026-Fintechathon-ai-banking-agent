@@ -16,6 +16,7 @@ import NovaTransferCard from './NovaTransferCard';
 import NovaCollectionCard from './NovaCollectionCard';
 import NovaCardOperationCard from './NovaCardOperationCard';
 import NovaSubscriptionCancelCard from './NovaSubscriptionCancelCard';
+import NovaContactCard from './NovaContactCard';
 import NovaCalendarCard from './NovaCalendarCard';
 import NovaShopCard from './NovaShopCard';
 import NovaScheduledTaskCard from './NovaScheduledTaskCard';
@@ -25,7 +26,7 @@ import {getNovaBillResults,getNovaTaskGraphs,type NovaBillResult,type BillResult
 import NovaTaskGraph from './NovaTaskGraph';
 import { getNovaBillActions, type NovaBillAction, type NovaPromptRequest } from '../services/nova';
 import { formatYuanText } from '../utils/money';
-import { streamNova, continueNovaTaskSpace, getNovaVoiceReply, getNovaTaskSession, listNovaConversations, createNovaConversation, getNovaConversation, NovaConversation, NovaMessage, NovaReply, NovaPageContext, NovaStreamEvent, NovaTransferTask, NovaTaskRequest, NovaTaskSession, NovaCollectionCard as CollectionCard, NovaChatCardTask, NovaChatSubscriptionTask, NovaChatCalendarTask, NovaChatShopTask, NovaChatScheduledTask, NovaPaymentRequestTask } from '../services/nova';
+import { streamNova, continueNovaTaskSpace, getNovaVoiceReply, getNovaTaskSession, listNovaConversations, createNovaConversation, getNovaConversation, NovaConversation, NovaMessage, NovaReply, NovaPageContext, NovaStreamEvent, NovaTransferTask, NovaTaskRequest, NovaTaskSession, NovaCollectionCard as CollectionCard, NovaChatCardTask, NovaChatSubscriptionTask, NovaChatCalendarTask, NovaChatShopTask, NovaChatScheduledTask, NovaPaymentRequestTask, NovaChatContactTask } from '../services/nova';
 import {useNovaBillState,useNovaTaskState,useNovaWealthState,useNovaQueueState,useNovaPresentationState,
   businessRequestContext,prepareNovaBusinessTurn,
   type NovaCompletedTurn,type NovaFailedTurn} from './useNovaBusinessStates';
@@ -389,6 +390,12 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
     let position = positionFor('subscription:'+task.entry_id,task.origin_request_id);
     if (position < 0) position = messages.length - 1;
     subscriptionGroups.set(position, [...(subscriptionGroups.get(position) || []), task]);
+  }
+  const contactGroups = new Map<number, NovaChatContactTask[]>();
+  for (const task of taskSession?.contact_tasks || []) {
+    let position = positionFor('contact:'+task.entry_id,task.origin_request_id);
+    if (position < 0) position = messages.length - 1;
+    contactGroups.set(position, [...(contactGroups.get(position) || []), task]);
   }
   const cardOperationGroups = new Map<number, NovaChatCardTask[]>();
   for (const task of taskSession?.card_operations || []) {
@@ -801,6 +808,10 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
             {subscriptionGroups.get(index)?.map(task => <NovaTaskSlot key={'subscription:'+task.entry_id} meta={metaFor('subscription:'+task.entry_id,'取消订阅','subscriptions',task.subscription?.status==='CANCELLED')}><NovaSubscriptionCancelCard key={task.entry_id}
               task={task} sessionId={taskSession!.session_id} disabled={busy || loadingConversation}
               onUpdated={tasks => setTaskSession(previous => previous ? { ...previous, subscription_tasks: tasks } : previous)}
+              onActivity={onCardActivity} /></NovaTaskSlot>)}
+            {contactGroups.get(index)?.map(task => <NovaTaskSlot key={'contact:'+task.entry_id} meta={metaFor('contact:'+task.entry_id,'联系人','transfer',task.status!=='DRAFT')}><NovaContactCard key={task.entry_id}
+              task={task} sessionId={taskSession!.session_id} disabled={busy || loadingConversation}
+              onUpdated={tasks => setTaskSession(previous => previous ? { ...previous, contact_tasks: tasks } : previous)}
               onActivity={onCardActivity} /></NovaTaskSlot>)}
             <div className="nova-wealth-timeline" aria-label="理财任务步骤">
             {wealthCards.filter(card=>positionFor('wealth:'+card.task_id,card.request_id)===index).map(card=><Suspense fallback={<p>正在读取理财任务…</p>} key={`${card.task_id}:${!!card.paused}:${card.draft_epoch??0}`}><NovaTaskSlot key={'wealth:'+card.task_id} meta={metaFor('wealth:'+card.task_id,'理财任务','wealth',!!card.closed||['assets','returns','detail','compare'].includes(card.command.kind))}><NovaWealthCard key={`${card.task_id}:${!!card.paused}:${card.draft_epoch??0}`} card={card} userId={userId} disabled={busy||loadingConversation} onUpdated={cards=>{if(wealthSession.current===card.nova_session_id)setWealthCards(cards);}} onActivity={onCardActivity}/></NovaTaskSlot></Suspense>)}

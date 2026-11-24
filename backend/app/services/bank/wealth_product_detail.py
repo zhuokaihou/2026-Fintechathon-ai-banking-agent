@@ -7,7 +7,7 @@ from ...domain.time import utc_iso
 from ...domain.wealth_paper_policy import PRICING_MODES
 from datetime import datetime
 from . import wealth_service as bank,wealth_research as research
-from .wealth_market import HISTORY, SHARPE, data_for, enabled as market_cache_enabled
+from .wealth_market import HISTORY, SHARPE, data_for, enabled as market_cache_enabled, one_year_sharpe
 from .transfer_service import BankError
 
 
@@ -59,8 +59,11 @@ async def detail(db,user_id,product_id,period='1y',product_version=None):
     reference=await bank.latest_nav(db,f'{product_id}:{version}',now) if paper else None
     real_product = bool(paper or not simulated)
     saved_sharpe = None
-    if real_product and len(product_id) == 6 and product_id.isdigit() and market_cache_enabled():
-        saved_sharpe = (await data_for(db, [product_id], SHARPE)).get(product_id)
+    if real_product and len(product_id) == 6 and product_id.isdigit():
+        cached = (await data_for(db, [product_id], SHARPE)).get(product_id) if market_cache_enabled() else None
+        # 市场缓存没有时用随版本发布的快照，与候选卡上的数值同一来源。
+        value = one_year_sharpe(product_id, cached)
+        saved_sharpe = {**(cached or {}), 'value': value} if value is not None else None
     return {'product_id':product_id,'name':metadata['name'],'product_version':version,
         'identity':metadata.get('identity','真实公开基金资料＋比赛模拟交易') if paper else metadata.get('identity','虚构产品与模拟行情') if simulated else '真实基金数据／模拟资金交易环境',
         'underlying_source_kind':'real' if real_product else 'simulated','execution_source_kind':'simulated',

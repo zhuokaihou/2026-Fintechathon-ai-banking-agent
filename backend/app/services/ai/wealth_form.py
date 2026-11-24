@@ -86,7 +86,7 @@ def _family_of(groups: list[dict], product_id: str) -> dict | None:
 
 
 def visible_products(groups: list[dict], selected_products: list[dict]) -> list[dict]:
-    """卡上候选卡片的统一视图：一只基金一项，按卡上顺序；product_id 为当前显示的份额。"""
+    """卡上候选卡片的统一视图：一只基金一项，按卡上顺序（候选组已按近一年夏普比率排好）；product_id 为当前显示的份额。"""
     chosen = {}
     for item in selected_products:
         family = _family_of(groups, item['product_id'])
@@ -97,10 +97,14 @@ def visible_products(groups: list[dict], selected_products: list[dict]) -> list[
         share = _displayed_share(family, chosen)
         if share is None:
             continue
+        # 卡上显示的近一年夏普比率（候选已按它排序），模型读到的与本人看到的同一份。
+        sharpe = (family.get('evidence') or {}).get('one_year_sharpe') or {}
         result.append({'product_id': share['product_id'], 'product_version': share['product_version'],
                        'name': family.get('name'), 'bucket': family.get('bucket'), 'family_id': family['family_id'],
+                       **({'one_year_sharpe': sharpe[share['product_id']]} if share['product_id'] in sharpe else {}),
                        'shares': [{'product_id': s['product_id'], 'product_version': s['product_version'],
-                                   'share_class': s.get('share_class') if s.get('share_class') in ('A', 'C') else None}
+                                   'share_class': s.get('share_class') if s.get('share_class') in ('A', 'C') else None,
+                                   **({'one_year_sharpe': sharpe[s['product_id']]} if s['product_id'] in sharpe else {})}
                                   for s in family.get('share_classes') or []]})
     return result[:60]
 

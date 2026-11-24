@@ -17,7 +17,7 @@ class SpokenReply(BaseModel):
 
 _CARD_GROUPS = (
     'transfer_tasks', 'collection_cards', 'card_operations', 'subscription_tasks',
-    'calendar_tasks', 'shop_tasks', 'scheduled_tasks', 'payment_request_tasks', 'wealth_cards',
+    'calendar_tasks', 'shop_tasks', 'scheduled_tasks', 'payment_request_tasks', 'contact_tasks', 'wealth_cards',
 )
 
 

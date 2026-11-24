@@ -8,7 +8,9 @@ manage_task_card 工具（actor="agent"）调用的是同一个业务处理器�
 并在 ManageTaskCardArguments 中增加一个与 card_type 同名的修改字段。
 """
 import json
+from copy import deepcopy
 from dataclasses import dataclass
+from functools import lru_cache
 from types import ModuleType
 from typing import Literal
 
@@ -20,6 +22,7 @@ from . import card_operation as card_operation_card
 from . import card_select as card_select_card
 from . import card_virtual as card_virtual_card
 from . import collection as collection_card
+from . import contact as contact_card
 from . import payment_request as payment_request_card
 from . import scheduled as scheduled_card
 from . import shop as shop_card
@@ -48,7 +51,7 @@ CARD_TYPES: dict[str, CardType] = {
         "新建时收款人、号码、金额、付款账户、备注都可留空；定时转账填 execution_mode=scheduled 和带时区的 scheduled_at，"
         "没给具体时间就只填 execution_mode。amount_fen 是整数分，按余额比例时用 options.payer_accounts 的 available_fen 计算。"
         "换付款账户时从 options.payer_accounts 中按用户所指（尾号、类型、另一张）选一个，把 option_id 填入 payer_account_id。"
-        "用户消息中的手机号/银行卡号对模型隐藏，用 recipient_phone_ref/recipient_card_ref 指定本轮原文中第几处号码。"
+        "收款人的手机号、银行卡号只由本人在卡片上填写，NOVA 不接收也不填写号码：缺号码时留在卡上由本人补填，不在对话中索要或复述号码。"
         "options.candidates 有候选时向用户列出并询问；用户明确选择后用 select 填 option_id，单独提交。")),
     "collection": CardType("collection", "收款", collection_card, collection_card.CollectionChanges, (
         "资金方向：别人 → 本人。新建收款申请，请别人把钱付给本人，钱进入本人收款账户，本人不出钱；"
@@ -58,6 +61,14 @@ CARD_TYPES: dict[str, CardType] = {
         "amount_fen 是整数分，split_equally=true 表示总额 AA 均分、false 表示每人各付；用户要求平摊总额时必须显式填 true，没提方式时不填。"
         "收款账户从 options.receive_accounts 选。去掉或改变某项设置用 update，不再需要整张收款单才用 cancel。"
         "发出收款申请须本人在卡片上点击。")),
+    "contact": CardType("contact", "联系人", contact_card, contact_card.ContactChanges, (
+        "新增联系人、修改备注或删除本人已保存的联系人；只整理收款人资料，不转钱也不收钱（给某人转账用 transfer）。"
+        "新建时 action 必填：add 把姓名和可选备注填入 set；手机号、银行卡号只由本人在卡片上填写，NOVA 不接收也不填写号码，"
+        "姓名须与号码对应的银行户名一致，保存时由银行核验；rename/delete 用 target_name（姓名或备注名）或 contact_id 指定联系人，"
+        "匹配项列在 options.contacts 上，唯一时自动勾选，多位时向本人列出并按本人所指用 select 勾选（rename 只能选一位，"
+        "delete 可多选）；rename 的新备注填 nickname，要清除备注用 clear=[\"nickname\"]。"
+        "备注与其他联系人重复时卡片 notice 会提示。保存、改备注和删除都只在本人点击卡上的“保存”或“确认删除”后生效，"
+        "confirm 只由本人在卡上提交，NOVA 不能代为确认；关闭卡片用 cancel，联系人不变。")),
     "calendar": CardType("calendar", "日程", calendar_card, calendar_card.CalendarChanges, (
         "添加、修改或删除本人日程。新建时 action 必填：add 时把已知的事件名称、日期、时间、地点、备注填入 set，缺项留空由本人补；"
         "modify/delete 时用 targets 写筛选条件（名称、日期或范围、时间或范围、事件 ID），所有匹配项列在卡片 options.targets 上一起处理，"
@@ -134,6 +145,15 @@ CARD_TYPES: dict[str, CardType] = {
 }
 CARD_TYPE_NAMES = tuple(CARD_TYPES)
 NON_BLOCKING_CARD_TYPES = frozenset(name for name, item in CARD_TYPES.items() if not item.blocking)
+# 每类任务卡所属的能力目录业务域：任务图节点只拿到其业务域内的卡片类型与字段定义。
+CARD_TYPE_DOMAINS: dict[str, str] = {
+    "transfer": "transfer", "collection": "collection", "payment_request": "collection", "contact": "contacts",
+    "calendar": "calendar", "shop": "shops", "scheduled": "scheduled_tasks", "subscription": "subscriptions",
+    "card_virtual": "cards", "card_select": "cards", "card_operation": "cards", "bill": "bills",
+    **{name: "wealth" for name in CARD_TYPES if name.startswith("wealth_")},
+}
+if set(CARD_TYPE_DOMAINS) != set(CARD_TYPES):
+    raise RuntimeError("CARD_TYPE_DOMAINS 须覆盖全部任务卡类型")
 TOOL_NAME = "manage_task_card"
 
 
@@ -184,7 +204,7 @@ ManageTaskCardArguments = create_model(
 )
 
 
-TOOL_DESCRIPTION = (
+TOOL_DESCRIPTION_HEAD = (
     "统一的任务卡工具：读取、新建、修改（写入或清空字段）、勾选候选和撤销各业务任务卡。"
     "本人在卡片上的修改与本工具写入的是同一张卡，改之前不确定卡上现状时先 action=read；"
     "读到的卡片与本人在卡上看到的一致：fields 当前值、options 中的全部可选项、missing_fields 缺失项及业务状态信息。"
@@ -193,9 +213,9 @@ TOOL_DESCRIPTION = (
     "不要只回复文字让本人自己去点。写卡只填写、选择、勾选，不替本人进入下一步：submit、advance 等推进或提交类字段"
     "只在本人本轮明确要求提交、生成确认信息、进入下一步时才填写，本人可能还要继续修改。"
     "确认交易、验证码、付款和最终执行只能由本人在卡片上完成，本工具不能代为确认。"
-    "修改内容放在与 card_type 同名的字段中。各类卡片：" + "".join(
-        f"【{item.name} {item.label}】{item.guide}" for item in CARD_TYPES.values())
+    "修改内容放在与 card_type 同名的字段中。各类卡片："
 )
+TOOL_DESCRIPTION = TOOL_DESCRIPTION_HEAD + "".join(f"【{item.name} {item.label}】{item.guide}" for item in CARD_TYPES.values())
 
 
 class ReadTaskCardArguments(BaseModel):
@@ -215,11 +235,79 @@ READ_ONLY_SCHEMA = {"type": "function", "function": {
     "parameters": ReadTaskCardArguments.model_json_schema()}}
 
 
+def _referenced_defs(value, defs: dict, found: set[str]) -> None:
+    if isinstance(value, dict):
+        ref = value.get("$ref")
+        if isinstance(ref, str) and ref.startswith("#/$defs/"):
+            name = ref.rsplit("/", 1)[1]
+            if name not in found:
+                found.add(name)
+                _referenced_defs(defs[name], defs, found)
+        for item in value.values():
+            _referenced_defs(item, defs, found)
+    elif isinstance(value, list):
+        for item in value:
+            _referenced_defs(item, defs, found)
+
+
+# 只由本人在卡片上填写的字段（完整手机号、银行卡号）：给模型的工具定义里不出现，模型提交了也会被丢弃。
+USER_ONLY_FIELDS: dict[str, frozenset[str]] = {
+    "TransferFieldValues": frozenset({"recipient_phone", "recipient_card"}),
+    "ContactFieldValues": frozenset({"phone", "card_number"}),
+}
+
+
+def _model_parameters() -> dict:
+    """ManageTaskCardArguments 的模型视图：去掉只由本人填写的号码字段。"""
+    full = deepcopy(ManageTaskCardArguments.model_json_schema())
+    for name, fields in USER_ONLY_FIELDS.items():
+        definition = full.get("$defs", {}).get(name)
+        if definition is None:
+            raise RuntimeError(f"USER_ONLY_FIELDS 引用了不存在的定义 {name}")
+        definition["properties"] = {key: value for key, value in definition["properties"].items() if key not in fields}
+        if "required" in definition:
+            definition["required"] = [key for key in definition["required"] if key not in fields]
+    return full
+
+
+@lru_cache(maxsize=64)
+def _scoped_schema(card_types: tuple[str, ...]) -> dict:
+    full = _model_parameters()
+    properties = {key: value for key, value in full["properties"].items()
+                  if key not in CARD_TYPES or key in card_types}
+    properties["card_type"] = {**properties["card_type"], "enum": list(card_types), "description": (
+        "任务卡业务类型：" + "；".join(f"{CARD_TYPES[name].name} {CARD_TYPES[name].label}" for name in card_types))}
+    found: set[str] = set()
+    _referenced_defs(properties, full.get("$defs", {}), found)
+    parameters = {**full, "properties": properties}
+    parameters.pop("$defs", None)
+    if found:
+        parameters["$defs"] = {name: full["$defs"][name] for name in sorted(found)}
+    description = TOOL_DESCRIPTION_HEAD + "".join(
+        f"【{CARD_TYPES[name].name} {CARD_TYPES[name].label}】{CARD_TYPES[name].guide}" for name in card_types)
+    return {"type": "function", "function": {"name": TOOL_NAME, "description": description, "parameters": parameters}}
+
+
+def scoped_schema(card_types) -> dict:
+    """只含指定卡片类型的 manage_task_card 定义：card_type 选项、修改字段、字段定义和说明都只保留这些类型。
+
+    任务图节点按其业务域取用，避免每次调用都带上全部业务的字段定义；参数格式与完整工具一致。
+    """
+    names = tuple(name for name in CARD_TYPES if name in set(card_types))
+    if not names or len(names) == len(CARD_TYPES):
+        return tool_registry()[TOOL_NAME]["schema"]
+    return deepcopy(_scoped_schema(names))
+
+
+def card_types_for_domains(domains) -> frozenset[str]:
+    return frozenset(name for name, domain in CARD_TYPE_DOMAINS.items() if domain in set(domains))
+
+
 def tool_registry() -> dict:
     return {TOOL_NAME: {
         "schema": {"type": "function", "function": {
             "name": TOOL_NAME, "description": TOOL_DESCRIPTION,
-            "parameters": ManageTaskCardArguments.model_json_schema()}},
+            "parameters": _model_parameters()}},
         "arguments": ManageTaskCardArguments,
         "execute": manage_task_card,
         "requires_identity": True,
@@ -282,7 +370,9 @@ async def manage_task_card(arguments: ManageTaskCardArguments, context) -> dict:
                     else "没有提供要修改的字段，请补充具体内容。"}
         result = await handler.apply_changes(context=cc, card_id=arguments.card_id,
                                              expected_version=arguments.card_version, changes=changes)
-        return {"reply": handler.reply(result, rejected), "mode": "model", "tool_calls": [], **result}
+        # rejected_fields：本次被丢弃、未写入卡片的字段，供节点同轮收尾核验，也让模型看到。
+        return {"reply": handler.reply(result, rejected), "mode": "model", "tool_calls": [], **result,
+                **({"rejected_fields": list(rejected)} if rejected else {})}
     except Exception as error:
         # 各业务的校验错误都带 code 与 message；其余异常照常上抛。
         if not (isinstance(getattr(error, "code", None), str) and isinstance(getattr(error, "message", None), str)):
@@ -301,10 +391,6 @@ def parse_user_changes(card_type: str, raw: dict) -> BaseModel:
         first = error.errors()[0]
         raise TaskCardError("卡片内容不合法：" + str(first.get("msg", "")).removeprefix("Value error, "),
                             "FORM_INVALID", 422) from error
-    values = getattr(changes, "set", None)
-    if values is not None and any(getattr(values, name, None) is not None
-                                  for name in ("recipient_phone_ref", "recipient_card_ref")):
-        raise TaskCardError("请直接填写完整号码", "FORM_INVALID", 422)
     return changes
 
 

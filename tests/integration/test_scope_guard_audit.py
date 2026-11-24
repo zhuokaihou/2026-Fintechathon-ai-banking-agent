@@ -86,7 +86,10 @@ async def scope_http(tmp_path, monkeypatch):
         if state['error']:
             raise state['error']
         return LLMResult(state['answer'], {'provider':'deepseek','model':'scope-fake','usage':{'total_tokens':1}})
-    async def runtime(message,history,*,context,model=None,on_event=None):
+    async def runtime(message,history,*,context,model=None,on_event=None,card_edits=None,scope_gate=None):
+        # 与真实运行时同一约定：规划可与护栏并行，交接业务前必须等护栏放行。
+        if scope_gate is not None and (blocked := await scope_gate()) is not None:
+            raise nova_runtime.ScopeBlocked(blocked)
         handoffs.append({'message':message,'history':history,'context':context})
         return {'reply':'隔离测试只记录业务交接。','mode':'model','tool_calls':[]}
     async def voice(message,result,request_id=None):

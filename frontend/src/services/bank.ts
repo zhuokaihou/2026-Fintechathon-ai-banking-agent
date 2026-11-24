@@ -81,7 +81,6 @@ export const smsDevInbox = () => apiClient.get<SmsInboxMessage[]>('/auth/sms/dev
 export const accounts = (userId: string) => apiClient.get<Account[]>(`/accounts/${userId}/accounts`).then(r => r.data);
 export const recipients = () => apiClient.get<Recipient[]>('/users/recipients').then(r => r.data);
 export interface PhoneRecipientCandidate { account_id: string; label: string; name?: string; card_number?: string | null; phone_number?: string | null; preferred_mode?: 'card' | 'phone' | null; card_account_id?: string | null; phone_account_id?: string | null; }
-export interface TransferHistoryRecipient { user_id: string; account_id: string; name: string; phone_masked: string | null; card_number: string | null; phone_number: string | null; card_account_id: string | null; phone_account_id: string | null; last_transfer_at: string; }
 export interface TransferContact {
   contact_id: string; name: string; nickname: string | null; phone_masked: string | null; card_masked: string | null; bank: string;
 }
@@ -103,8 +102,6 @@ export const renameContact = (contactId: string, nickname: string) =>
   apiClient.patch<TransferContact>(`/users/contacts/${contactId}`, { nickname }).then(r => r.data);
 export const deleteContact = (contactId: string) =>
   apiClient.delete(`/users/contacts/${contactId}`);
-export const transferRecipientHistory = () => apiClient.get<TransferHistoryRecipient[]>('/users/transfer-recipients/history').then(r => r.data);
-export const clearTransferRecipientHistory = () => apiClient.delete('/users/transfer-recipients/history');
 export const history = () => apiClient.get<Transaction[]>('/transactions/history').then(r => r.data);
 export const paymentRequests = () => apiClient.get<PaymentRequest[]>('/payment-requests').then(r => r.data);
 export const listSubscriptions = () => apiClient.get<Subscription[]>('/subscriptions').then(r => r.data);

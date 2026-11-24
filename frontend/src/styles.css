@@ -365,3 +365,9 @@ label:has(> input[type="checkbox"]) > input[type="checkbox"] {
   margin:0;
   margin-block-start:max(0px,calc((1lh - 16px) / 2));
 }
+
+/* NOVA 联系人卡：可勾选的联系人列表与重复备注提示 */
+.nova-contact-options{border:1px solid var(--line,#e5e7eb);border-radius:12px;padding:10px 12px;display:grid;gap:6px;margin:0}
+.nova-contact-options legend{padding:0 4px;font-size:.9em;color:var(--muted,#6b7280)}
+.nova-contact-options .payer-option{display:flex;align-items:center;gap:8px}
+.nova-contact-notice{margin:0;padding:8px 10px;border-radius:10px;background:#fff7e6;color:#8a5a00;font-size:.9em}

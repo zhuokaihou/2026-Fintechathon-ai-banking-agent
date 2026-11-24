@@ -311,17 +311,30 @@ async def chat(message: str, history: list[dict], *, model=None, context: ToolCo
         raise ValueError("NOVA_SESSION_REQUIRED")
     from . import scope_guard
     from . import perf_timing
-    with perf_timing.span("安全护栏 scope_guard"):
-        scope_reply = await scope_guard.check(message, history, context=context, model=model)
-    if scope_reply is not None:
-        await _stream_reply(on_event, scope_reply)
-        return scope_reply
-    from .nova_runtime import chat as runtime_chat
+    from .nova_runtime import ScopeBlocked, chat as runtime_chat
     from . import card_edits
-    edits = await card_edits.pending(context)
-    with perf_timing.span("Agent 运行时"):
-        result = await runtime_chat(message, history, model=model, context=context, on_event=on_event,
-                                    card_edits=edits)
+
+    async def guarded_check():
+        with perf_timing.span("安全护栏 scope_guard"):
+            return await scope_guard.check(message, history, context=context, model=model)
+
+    # 护栏与规划并行：护栏不读写数据库，规划模型调用也不落库；运行时在保存任务空间、执行节点、
+    # 推送事件或给出任何回复之前会等护栏放行（scope_gate）。护栏拦截时规划结果整体丢弃。
+    guard = asyncio.create_task(guarded_check())
+    try:
+        edits = await card_edits.pending(context)
+        with perf_timing.span("Agent 运行时"):
+            result = await runtime_chat(message, history, model=model, context=context, on_event=on_event,
+                                        card_edits=edits, scope_gate=lambda: guard)
+    except ScopeBlocked as stop:
+        # 本人改卡记录保持未消费，留到下一轮。
+        await _stream_reply(on_event, stop.reply)
+        return stop.reply
+    finally:
+        # 运行时先失败或连接断开时取消护栏，并等它记完审计（SCOPE_CANCELLED）再离开。
+        if not guard.done():
+            guard.cancel()
+        await asyncio.gather(guard, return_exceptions=True)
     # 本人改卡记录已在这一轮交给模型；之后再改的会在下一轮出现。
     await card_edits.consume(context, edits)
     if not result.pop('_reply_streamed', False):

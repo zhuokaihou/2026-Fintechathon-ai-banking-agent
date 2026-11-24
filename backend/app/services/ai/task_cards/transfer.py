@@ -29,7 +29,6 @@ from ..nlu import PHONE
 from ..scheduled_funding import fund_transfer_task
 from .base import CardContext, TaskCardError
 
-CARD_NUMBER = r"\d{16}"
 FINISHED = {"CANCELLED", "SUCCEEDED", "FAILED"}
 MAX_CARDS_PER_SESSION = 30
 
@@ -43,13 +42,10 @@ class TransferFieldValues(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     recipient: str | None = Field(default=None, min_length=1, max_length=100,
         description="收款人户名或已保存的备注名")
-    recipient_phone: str | None = Field(default=None, min_length=1, max_length=32,
-        description="收款人完整手机号")
-    recipient_phone_ref: int | None = Field(default=None, ge=1, le=20, description=(
-        "仅模型使用：用户消息中的手机号对模型隐藏，填写本轮原文中第几处手机号（从1开始），服务端按位置取原值"))
-    recipient_card: str | None = Field(default=None, pattern=r"^\d{16}$", description="收款人完整16位银行卡号")
-    recipient_card_ref: int | None = Field(default=None, ge=1, le=20, description=(
-        "仅模型使用：填写本轮原文中第几处银行卡号（从1开始），服务端按位置取原值"))
+    recipient_phone: str | None = Field(default=None, min_length=1, max_length=32, description=(
+        "收款人完整11位手机号：只由本人在卡片上填写，NOVA 不接收也不填写号码"))
+    recipient_card: str | None = Field(default=None, pattern=r"^\d{16}$", description=(
+        "收款人完整16位银行卡号：只由本人在卡片上填写，NOVA 不接收也不填写号码"))
     amount_fen: int | None = Field(default=None, ge=1, le=2_000_000_000,
         description="转账金额，人民币整数分；按余额比例时先查询余额再算出具体分金额")
     payer_account_id: str | None = Field(default=None, min_length=1, max_length=64,
@@ -71,12 +67,7 @@ class TransferFieldValues(BaseModel):
     def consistent(self):
         if self.recipient_phone is not None and not re.fullmatch(PHONE, self.recipient_phone):
             raise ValueError("收款手机号格式不正确")
-        if self.recipient_phone is not None and self.recipient_phone_ref is not None:
-            raise ValueError("收款手机号和手机号引用只能选择一种")
-        if self.recipient_card is not None and self.recipient_card_ref is not None:
-            raise ValueError("收款银行卡和银行卡引用只能选择一种")
-        if ((self.recipient_phone is not None or self.recipient_phone_ref is not None)
-                and (self.recipient_card is not None or self.recipient_card_ref is not None)):
+        if self.recipient_phone is not None and self.recipient_card is not None:
             raise ValueError("收款手机号和银行卡号只能填写一种")
         if self.execution_mode == "instant" and self.scheduled_at is not None:
             raise ValueError("立即转账不能填写定时执行时间")
@@ -99,7 +90,7 @@ class TransferChanges(BaseModel):
     def consistent(self):
         written = set(self.set.model_dump(exclude_none=True))
         cleared = set(self.clear)
-        overlap = {"amount" if name == "amount_fen" else name.removesuffix("_ref") for name in written} & cleared
+        overlap = {"amount" if name == "amount_fen" else name for name in written} & cleared
         if overlap:
             raise ValueError("同一字段不能同时写入和清空")
         if self.select is not None and (written or cleared):
@@ -274,29 +265,12 @@ async def _business_values(cc: CardContext, values: TransferFieldValues) -> dict
 # --------------------------------------------------------------------------- 模型依据核验
 
 async def ground_agent_changes(cc: CardContext, changes: TransferChanges) -> tuple[TransferChanges, list[str]]:
-    """把模型的号码引用（本轮原话中第几个手机号/卡号）换成完整号码；不对原话做关键词或文字比对核验。"""
+    """手机号、银行卡号只由本人在卡片上填写：模型即使提交了号码字段也整项丢弃，不写入卡片。"""
     values = changes.set
-    message = cc.original_message or ""
-    phone_candidates = [m.group() for m in re.finditer(r"(?<!\d)" + PHONE + r"(?!\d)", message)]
-    card_candidates = [m.group() for m in re.finditer(r"(?<!\d)" + CARD_NUMBER + r"(?!\d)", message)]
     rejected: list[str] = []
-    recipient = values.recipient
-    phone = values.recipient_phone
-    if values.recipient_phone_ref is not None:
-        index = values.recipient_phone_ref - 1
-        phone = phone_candidates[index] if index < len(phone_candidates) else None
-        if phone is None:
-            rejected.append("收款手机号引用")
-    card = values.recipient_card
-    if values.recipient_card_ref is not None:
-        index = values.recipient_card_ref - 1
-        card = card_candidates[index] if index < len(card_candidates) else None
-        if card is None:
-            rejected.append("收款银行卡引用")
-    note = values.note
-    grounded = values.model_copy(update={"recipient": recipient, "recipient_phone": phone,
-                                         "recipient_phone_ref": None, "recipient_card": card,
-                                         "recipient_card_ref": None, "note": note})
+    if values.recipient_phone is not None or values.recipient_card is not None:
+        rejected.append("收款号码（须本人在卡片上填写）")
+    grounded = values.model_copy(update={"recipient_phone": None, "recipient_card": None})
     return changes.model_copy(update={"set": grounded}), rejected
 
 

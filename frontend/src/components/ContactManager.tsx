@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import * as bank from '../services/bank';
+import { CONTACTS_CHANGED_EVENT } from '../services/nova';
 import AddContactForm from './AddContactForm';
 import type { TransferChoice } from './TransferContacts';
 import './contactManager.css';
@@ -35,6 +36,12 @@ export default function ContactManager({ userId, onChanged, onTransfer }: Props)
       .catch(cause => { if (alive) setError(errorMessage(cause)); })
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
+  }, [userId]);
+  // NOVA 聊天中的联系人卡保存或删除后，重新读取列表。
+  useEffect(() => {
+    const refresh = () => { void bank.listContacts().then(setContacts).catch(() => {}); };
+    window.addEventListener(CONTACTS_CHANGED_EVENT, refresh);
+    return () => window.removeEventListener(CONTACTS_CHANGED_EVENT, refresh);
   }, [userId]);
 
   const run = async (action: () => Promise<void>) => {

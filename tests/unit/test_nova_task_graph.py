@@ -1,4 +1,5 @@
 """NOVA persists a task graph and executes tools within ready nodes."""
+import asyncio
 from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 import json
@@ -183,6 +184,55 @@ def test_check_rejects_invalid_graphs_and_keeps_valid_domains():
         node('n1', '等待确认', kind='await_user', domains=['scheduled_tasks'])
 
 
+class SameRoundModel(GraphModel):
+    """节点第一次回复就把业务工具与 finish_node 一起发出；之后每次回复只发 finish_node(complete)。"""
+
+    def __init__(self, graphs, *, first_status='complete'):
+        super().__init__(graphs)
+        self.first_status = first_status
+        self.seen = []
+
+    async def generate_with_tools(self, **kwargs):
+        node_id = current_node(kwargs['messages'])
+        count = self.native_counts.get(node_id, 0)
+        self.native_counts[node_id] = count + 1
+        self.seen.append(list(kwargs['messages']))
+        if count:
+            return SimpleNamespace(data=finish(f'{node_id}-{count}-finish'))
+        return SimpleNamespace(data={'role': 'assistant', 'content': None, 'tool_calls': [
+            tool_message(f'{node_id}-0-0', 'get_bill_analysis', {}),
+            tool_message(f'{node_id}-0-finish', 'finish_node', {'status': self.first_status, 'reason': '一步即可'})]})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('tool_result, first_status, rounds, reason', [
+    ({'data': {'total_fen': 1}}, 'complete', 1, None),
+    # 只有报错：驳回后单独的 complete 也过不了常规核验，直到节点轮数用完判失败。
+    ({'error': 'BILL_UNAVAILABLE', 'message': '账单暂不可用'}, 'complete', graph_runner.MAX_NODE_STEPS,
+     'BILL_UNAVAILABLE'),
+    ({'data': {}, 'rejected_fields': ['收款号码（须本人在卡片上填写）']}, 'complete', 2, '未写入：收款号码'),
+    ({'data': {'total_fen': 1}}, 'failed', 2, '不能判定失败'),
+])
+async def test_same_round_finish_is_accepted_only_when_the_round_fully_succeeded(
+        context, monkeypatch, tool_result, first_status, rounds, reason):
+    """同轮收尾省掉单独一轮；本轮有报错或丢弃字段时驳回，模型看到结果后再决定。"""
+    async def execute(call, _context):
+        return tool_result
+
+    monkeypatch.setattr(nova, "execute_tool", execute)
+    model = SameRoundModel([draft(node('n1', '汇总本月支出', domains=['bills']))], first_status=first_status)
+    result = await nova_runtime.chat("看本月支出", [], model=model, context=context)
+    assert model.native_counts['n1'] == rounds
+    graph = only(result)
+    # 驳回后第二轮的 complete 走常规核验：有成功结果即 done，只有报错则仍不能完成，最终失败。
+    expected = 'failed' if 'error' in tool_result else 'done'
+    assert graph['nodes'][0]['status'] == expected
+    if reason:
+        verdict = next(json.loads(m['content']) for m in model.seen[1]
+                       if m.get('role') == 'tool' and m.get('tool_call_id') == 'n1-0-finish')
+        assert verdict['accepted'] is False and reason in verdict['reason']
+
+
 @pytest.mark.asyncio
 async def test_runtime_executes_ready_graph_nodes_and_persists_before_tools(context, monkeypatch):
     executed = []
@@ -257,6 +307,64 @@ async def test_turn_unrelated_to_tasks_answers_without_touching_the_space(contex
     updated, clarification, direct = await task_graph.update(GraphModel([mixed, mixed]), [], CATALOG,
                                                              bound_space(), "r2")
     assert not direct and clarification is None and len(updated['graphs']) == 1
+
+
+@pytest.mark.asyncio
+async def test_scope_gate_runs_beside_planning_and_blocks_before_any_effect(context, monkeypatch):
+    """护栏与规划并行：规划模型调用可先行，但落库、执行、推送事件、回复与收尾都等护栏放行。"""
+    executed, events, finished = [], [], []
+
+    async def execute(call, _context):
+        executed.append(call["function"]["name"])
+        return {"data": {}}
+
+    async def finish(*args, **kwargs):
+        finished.append(kwargs)
+        return {}
+
+    async def on_event(event):
+        events.append(event)
+
+    monkeypatch.setattr(nova, "execute_tool", execute)
+    monkeypatch.setattr(nova_runtime, "llm_finish_tool", finish)
+    guide = {'reply': '我只办理银行业务。', 'mode': 'model', 'tool_calls': []}
+
+    for planned in (BUDGET_PLAN, delta(clarification='是要改哪张卡？'), delta(direct_reply=True)):
+        release = asyncio.Event()
+
+        async def gate():
+            await release.wait()
+            return guide
+
+        model = GraphModel([planned])
+        task = asyncio.create_task(nova_runtime.chat("规划", [], model=model, context=context,
+                                                     on_event=on_event, scope_gate=gate))
+        for _ in range(200):
+            if model.graph_prompts:
+                break
+            await asyncio.sleep(0)
+        assert model.graph_prompts, "规划应在护栏结果出来之前就开始"
+        await asyncio.sleep(0)
+        assert not task.done() and events == []
+        release.set()
+        with pytest.raises(nova_runtime.ScopeBlocked) as stop:
+            await task
+        assert stop.value.reply is guide
+        assert executed == [] and events == [] and finished == []
+        assert await latest_snapshot(context.db, "u1", "graph-session") is None
+
+    # 规划调用失败而护栏拦截时，按护栏回复处理。
+    async def blocking_gate():
+        return guide
+    with pytest.raises(nova_runtime.ScopeBlocked):
+        await nova_runtime.chat("规划", [], model=GraphModel([LLMError("MODEL_UNAVAILABLE")]),
+                                context=context, scope_gate=blocking_gate)
+
+    async def passing_gate():
+        return None
+    result = await nova_runtime.chat("规划", [], model=GraphModel([BUDGET_PLAN]), on_event=on_event,
+                                     context=replace(context, request_id="r2"), scope_gate=passing_gate)
+    assert len(only(result)["nodes"]) == 4 and any(event["type"] == "plan" for event in events)
 
 
 @pytest.mark.asyncio
@@ -1055,6 +1163,36 @@ async def test_view_only_card_finishes_its_prepare_node_without_blocking_depende
     assert statuses(graph) == {'n1': 'done', 'n2': 'done'}
     stored = (await nova_task_graphs.graphs(context.db, 'u1', 'graph-session'))[0]
     assert stored['nodes'][0]['view_ids'] == ['W1'] and not stored['nodes'][0].get('task_ids')
+
+
+@pytest.mark.asyncio
+async def test_prepare_node_gets_only_its_domain_card_schema_and_cannot_write_other_cards(context, monkeypatch):
+    """转账节点只拿到转账卡的定义；写其他业务的卡会被服务端拒绝，不会执行。"""
+    executed, enums = [], []
+
+    async def card_states(_context):
+        return {}
+
+    async def execute(call, _context):
+        executed.append(card_type(call))
+        return {'data': {'ok': True}}
+
+    class SchemaModel(GraphModel):
+        async def generate_with_tools(self, **kwargs):
+            card = next(item for item in kwargs['tools'] if item['function']['name'] == 'manage_task_card')
+            enums.append(card['function']['parameters']['properties']['card_type']['enum'])
+            return await super().generate_with_tools(**kwargs)
+
+    monkeypatch.setattr(task_graph_status, 'card_states', card_states)
+    monkeypatch.setattr(nova, 'execute_tool', execute)
+    model = SchemaModel([draft(node('n1', '准备给李四的转账', kind='prepare', domains=['transfer']))], node_calls={
+        'n1': [PlannedCall(name='manage_task_card', arguments={'action': 'create', 'card_type': 'calendar'})]})
+    result = await nova_runtime.chat('给李四转账', [], model=model, context=context)
+    assert enums and all(enum == ['transfer'] for enum in enums)
+    assert executed == []
+    assert statuses(only(result)) == {'n1': 'failed'}
+    rejected = [item for item in result['tool_calls'] if item.get('node_id') == 'n1' and item['name'] == 'manage_task_card']
+    assert rejected and rejected[0]['result']['error'] == 'CARD_TYPE_NOT_IN_NODE'
 
 
 @pytest.mark.asyncio

@@ -70,6 +70,7 @@ export function useNovaTaskState({turn,failure,sessionRef}:TurnInput, actions:{
         calendar_tasks: previous?.session_id === sessionId ? previous?.calendar_tasks : undefined,
         shop_tasks: previous?.session_id === sessionId ? previous?.shop_tasks : undefined,
         scheduled_tasks: previous?.session_id === sessionId ? previous?.scheduled_tasks : undefined,
+        contact_tasks: previous?.session_id === sessionId ? previous?.contact_tasks : undefined,
       }));
     }
     if (reply.execution_queue?.steps.some(step => step.review_operation_id) ||

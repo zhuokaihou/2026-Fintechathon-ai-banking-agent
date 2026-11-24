@@ -1,8 +1,12 @@
 """Persistent public-market snapshots and the single local collector."""
 import asyncio
+import json
 import logging
+import math
 import os
 from datetime import date, datetime, time, timedelta, timezone
+from functools import lru_cache
+from pathlib import Path
 
 import httpx
 from sqlalchemy import func, select
@@ -309,13 +313,52 @@ class MarketUpdates:
             await db.commit()
 
 
+SHARPE_SNAPSHOT = Path(__file__).with_name('wealth_sharpe_snapshot.json')
+
+
+@lru_cache(maxsize=1)
+def _sharpe_snapshot() -> dict[str, float]:
+    """随版本发布的近一年夏普比率快照（雪球基金），市场缓存没有数据时使用。"""
+    data = json.loads(SHARPE_SNAPSHOT.read_text(encoding='utf-8'))['one_year_by_fund_code']
+    return {code: float(value) for code, value in data.items()
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)}
+
+
+def one_year_sharpe(product_id: str, cached: dict | None = None) -> float | None:
+    """展示用的近一年夏普比率：优先市场缓存，没有时用快照；都没有返回 None。"""
+    value = cached.get('value') if isinstance(cached, dict) else None
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+        return float(value)
+    return _sharpe_snapshot().get(product_id)
+
+
+def _default_share(card):
+    """未选份额时卡上显示的份额，与前端 displayedShare 的默认规则一致。"""
+    valid = [s for s in card.share_classes if s.tradable and s.status in {'on_sale', 'purchase_eligible'}
+             and s.product_risk_level is not None]
+    default = ((card.evidence or {}).get('default_share') or {}).get('product_id')
+    return next((s for s in valid if s.product_id == default), None) or (sorted(valid, key=lambda s: s.product_id) or [None])[0]
+
+
 async def add_sharpe_to_groups(db, groups):
-    if not enabled():
-        return
-    cards = [card for group in groups for card in group.items
-             if card.evidence.get('fixture_only') is False]
-    metrics = await data_for(db, {s.product_id for card in cards for s in card.share_classes}, SHARPE)
+    """给候选附上近一年夏普比率，并按默认显示份额的夏普比率从高到低排序（没有数值的排在最后）。
+    卡上的顺序与数值都以这里为准：前端按此顺序展示，模型读到的 candidate_index 也是同一顺序。"""
+    cards = [card for group in groups for card in group.items if card.evidence.get('fixture_only') is False]
+    metrics = (await data_for(db, {s.product_id for card in cards for s in card.share_classes}, SHARPE)
+               if enabled() else {})
     for card in cards:
         matches = {s.product_id: metrics[s.product_id] for s in card.share_classes if s.product_id in metrics}
         if matches:
             card.evidence['cached_sharpe'] = matches
+        values = {s.product_id: value for s in card.share_classes
+                  if (value := one_year_sharpe(s.product_id, metrics.get(s.product_id))) is not None}
+        if values:
+            card.evidence['one_year_sharpe'] = values
+
+    def rank(card):
+        share = _default_share(card)
+        value = (card.evidence.get('one_year_sharpe') or {}).get(share.product_id) if share else None
+        return (value is None, -(value or 0.0))
+
+    for group in groups:
+        group.items = sorted(group.items, key=rank)

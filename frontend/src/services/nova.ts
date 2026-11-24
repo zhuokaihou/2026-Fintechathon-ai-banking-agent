@@ -169,7 +169,20 @@ export type NovaPaymentRequestCardView = NovaTaskCard<{
     created_at: string; actionable: boolean; selected: boolean }[];
   payer_accounts?: { option_id: string; label: string; account_type?: string; available_fen?: number; selected: boolean }[];
 }>;
-export type NovaTaskSession = { session_id: string; session_version: number; transfer_tasks: NovaTransferTask[]; collection_cards: NovaCollectionCard[]; card_operations?: NovaChatCardTask[]; subscription_tasks?: NovaChatSubscriptionTask[]; calendar_tasks?: NovaChatCalendarTask[]; shop_tasks?: NovaChatShopTask[]; payment_request_tasks?: NovaPaymentRequestTask[]; scheduled_tasks?: NovaChatScheduledTask[] };
+/** 聊天中的联系人任务：新增、改备注、删除；保存和删除只在本人点击卡上的确认后生效。 */
+export type NovaContactAction = 'add' | 'rename' | 'delete';
+export type NovaContactCardView = NovaTaskCard<{
+  name: string | null; phone_masked: string | null; card_masked: string | null; nickname: string | null;
+  clear_nickname: boolean; target_name: string | null; selected: string[];
+}, {
+  contacts: { option_id: string; label: string; name: string; nickname: string | null; phone_masked: string | null;
+    card_masked: string | null; selected: boolean }[];
+}> & { action: NovaContactAction; action_label: string; notice: string | null; confirm_label: string;
+  awaiting_user: string[]; result: { done: 'saved' | 'renamed' | 'deleted'; contacts: { contact_id: string; name: string; nickname: string | null }[] } | null };
+export type NovaChatContactTask = { entry_id: string; origin_request_id: string; action: NovaContactAction; status: string; card: NovaContactCardView };
+/** 联系人卡保存或删除后通知页面上的联系人列表重新读取。 */
+export const CONTACTS_CHANGED_EVENT = 'nova-contacts-changed';
+export type NovaTaskSession = { session_id: string; session_version: number; transfer_tasks: NovaTransferTask[]; collection_cards: NovaCollectionCard[]; card_operations?: NovaChatCardTask[]; subscription_tasks?: NovaChatSubscriptionTask[]; calendar_tasks?: NovaChatCalendarTask[]; shop_tasks?: NovaChatShopTask[]; payment_request_tasks?: NovaPaymentRequestTask[]; scheduled_tasks?: NovaChatScheduledTask[]; contact_tasks?: NovaChatContactTask[] };
 
 export async function listNovaConversations(): Promise<NovaConversation[]> {
   return apiClient.get<NovaConversation[]>('/bank/nova/conversations').then(response => response.data);
@@ -311,7 +324,7 @@ export async function getNovaTaskSession(sessionId: string) {
 
 export type NovaTaskCardResult = NovaTaskSession & { card_id: string; card?: { version: number } | null; changed?: string[] };
 /** 通用卡片修改：set 写入字段、clear 清空字段、select/deselect 勾选或取消勾选卡片选项。 */
-export type NovaCardChanges = { set?: Record<string, unknown>; clear?: string[]; select?: string | string[]; deselect?: string | string[]; submit?: boolean };
+export type NovaCardChanges = { set?: Record<string, unknown>; clear?: string[]; select?: string | string[]; deselect?: string | string[]; submit?: boolean; confirm?: boolean };
 /** 本人在任务卡上的修改；与 NOVA 的 manage_task_card 进入同一个服务端处理器。 */
 export async function changeNovaTaskCard(sessionId: string, cardType: string, cardId: string, cardVersion: number,
                                          changes: NovaTransferCardChanges | NovaCardChanges, requestId = crypto.randomUUID(),

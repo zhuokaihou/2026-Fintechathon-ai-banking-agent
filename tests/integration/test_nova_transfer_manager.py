@@ -111,13 +111,11 @@ class TransferToolModel:
             account = next(item for item in accounts if item["account_id"] == "A1")
             arguments = {"action": "create", "recipient": "赵六", "payer_account_id": "A1",
                          "amount_fen": account["available_fen"] // 2}
-            if "手机号" in content:
-                arguments["recipient_phone_ref"] = 1
         elif content == "[手机号已隐藏]":
+            # 号码只由本人在卡片上填写：模型只读卡，不处理号码。
             active = json.loads(kwargs["messages"][1]["content"])["system_status"]
             task_id = active["unfinished_execute_tasks"][0]["id"]
-            arguments = {"action": "update", "chat_task_id": task_id,
-                         "recipient_phone_ref": 1}
+            arguments = {"action": "read", "chat_task_id": task_id}
         elif "给李四转100元" in content:
             arguments = {"action": "create", "recipient": "李四", "amount_fen": 10000}
         else:
@@ -719,10 +717,12 @@ async def test_structured_transfer_fields_create_plan_without_secondary_extracti
         request_id=uuid4().hex, session_id="NOVA-DERIVED-TRANSFER",
         bank_api=InProcessBankApi(db),
     )
-    result = await task_cards.manage_task_card(card_args(
-        action="create", recipient="李四", recipient_phone_ref=1,
-        amount_fen=12345, payer_account_id="A4",
+    created = await task_cards.manage_task_card(card_args(
+        action="create", recipient="李四", amount_fen=12345, payer_account_id="A4",
     ), context)
+    assert "完整手机号或完整银行卡号" in created["transfer_tasks"][0]["missing_fields"]
+    # 号码只由本人在卡片上填写。
+    result = await user_change(db, created, created["card_id"], {"set": {"recipient_phone": "13900000002"}})
     task = result["transfer_tasks"][0]
     assert len(result["transfer_tasks"]) == 1
     assert task["amount_fen"] == 12345
@@ -766,10 +766,11 @@ async def test_transfer_card_scheduled_and_user_switches_execution_mode(db):
         request_id=uuid4().hex, session_id="NOVA-SCHEDULED-TRANSFER",
         bank_api=InProcessBankApi(db),
     )
-    result = await task_cards.manage_task_card(card_args(
-        action="create", recipient="李四", recipient_phone_ref=1, amount_fen=10000,
+    created = await task_cards.manage_task_card(card_args(
+        action="create", recipient="李四", amount_fen=10000,
         execution_mode="scheduled", scheduled_at=scheduled_at,
     ), context)
+    result = await user_change(db, created, created["card_id"], {"set": {"recipient_phone": "13900000002"}})
     task = result["transfer_tasks"][0]
     assert task["form"]["execution_mode"] == "scheduled"
     assert datetime.fromisoformat(task["form"]["scheduled_at"]) == scheduled_at
@@ -861,7 +862,8 @@ async def test_scheduled_transfer_can_open_beside_unfinished_calendar_card(db):
 
 
 @pytest.mark.asyncio
-async def test_historical_recipient_is_completed_from_ledger(db, monkeypatch):
+async def test_past_transfer_recipient_is_not_completed_without_a_saved_contact(db, monkeypatch):
+    """历史转账人逻辑已移除：只按已保存联系人补全收款人号码，过去转过账但没保存的人仍须补号码。"""
     source = TransactionORM(
         tx_id="SOURCE-HISTORY-REFERENCE", account_id="A1", type="transfer_out",
         amount_fen=23456, counterparty="A2", category="transfer", note=None,
@@ -889,8 +891,8 @@ async def test_historical_recipient_is_completed_from_ledger(db, monkeypatch):
     task = result["transfer_tasks"][0]
     assert task["recipient"] == "李四"
     assert task["amount_fen"] == 23456
-    assert task["task"]["operation"]["to_account"] == "A2"
-    assert task["task"]["phase"] == "WAITING_CONFIRMATION"
+    assert task["transfer_task_id"] is None
+    assert "完整手机号或完整银行卡号" in task["missing_fields"]
 
 
 @pytest.mark.asyncio
@@ -905,10 +907,15 @@ async def test_saved_contact_autofill_respects_conflicting_phone(db):
         ToolContext("U1", db, PageContext(), original_message="给房东转100元",
                     request_id=uuid4().hex, session_id="NOVA-CONTACT-AUTOFILL", bank_api=bank))
     assert good["transfer_tasks"][0]["task"]["operation"]["to_account"] == "A2"
-    conflicting = await task_cards.manage_task_card(card_args(
-        action="create", recipient="李四", recipient_phone="13900000003", amount_fen=10000),
-        ToolContext("U1", db, PageContext(), original_message="给李四手机号13900000003转100元",
+    # 模型即使提交了号码也会被丢弃；号码只由本人在卡上填写，本人填的号码与联系人记录冲突时以本人填写为准。
+    created = await task_cards.manage_task_card(task_cards.ManageTaskCardArguments.model_validate_json(json.dumps({
+        "card_type": "transfer", "action": "create",
+        "transfer": {"set": {"recipient": "李四", "recipient_phone": "13900000003", "amount_fen": 10000}}})),
+        ToolContext("U1", db, PageContext(), original_message="给李四转100元",
                     request_id=uuid4().hex, session_id="NOVA-CONTACT-CONFLICT", bank_api=bank))
+    assert "收款号码（须本人在卡片上填写）" in created["reply"]
+    assert created["transfer_tasks"][0]["task"]["operation"]["to_account"] == "A2"
+    conflicting = await user_change(db, created, created["card_id"], {"set": {"recipient_phone": "13900000003"}})
     task = conflicting["transfer_tasks"][0]
     assert task["task"] is None
     assert "有效收款人" in "、".join(task["missing_fields"])
@@ -1058,10 +1065,12 @@ async def test_model_switches_payer_account_from_card_options(db):
     ])
     await db.commit()
     session_id = (await bank_conversations.create(db, "U1"))["session_id"]
-    context = ToolContext("U1", db, PageContext(), original_message="给李四手机号13900000002转100元",
+    context = ToolContext("U1", db, PageContext(), original_message="给李四转100元",
                           request_id=uuid4().hex, session_id=session_id, bank_api=InProcessBankApi(db))
-    created = await task_cards.manage_task_card(
-        card_args(action="create", recipient="李四", recipient_phone_ref=1, amount_fen=10000), context)
+    drafted = await task_cards.manage_task_card(
+        card_args(action="create", recipient="李四", amount_fen=10000), context)
+    # 号码只由本人在卡片上填写。
+    created = await user_change(db, drafted, drafted["card_id"], {"set": {"recipient_phone": "13900000002"}})
     card = created["card"]
     options = card["options"]["payer_accounts"]
     assert {item["option_id"] for item in options} >= {"A1", "A4"}

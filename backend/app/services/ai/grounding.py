@@ -308,7 +308,7 @@ def body(name: str, result: dict) -> list[str]:
     if name in {'list_contacts', 'search_contacts'}:
         rows = d.get('items', [])[:MAX_ROWS]
         return [page_notice(d, len(rows)), *[
-            f'{"历史转账人" if row.get("source") == "transfer_history" else "已保存联系人"}，'
+            f'已保存联系人 {literal(row.get("contact_id") or "未提供")}，'
             f'姓名 {literal(row.get("name", "未提供"))}；备注名 {literal(row.get("nickname") or "未填写")}；'
             f'已知手机号 {literal(row.get("phone_masked") or "未提供")}；'
             f'已知卡号 {literal(row.get("card_masked") or "未提供")}。' for row in rows]]

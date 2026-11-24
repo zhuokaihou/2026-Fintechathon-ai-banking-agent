@@ -176,7 +176,9 @@ class ViewChanges(BaseModel):
 
 
 def _shares(item: dict) -> list[dict]:
-    return [{"product_id": share["product_id"], "share_class": share.get("share_class")} for share in item.get("shares") or []]
+    return [{"product_id": share["product_id"], "share_class": share.get("share_class"),
+             **({"one_year_sharpe": share["one_year_sharpe"]} if "one_year_sharpe" in share else {})}
+            for share in item.get("shares") or []]
 
 
 def _products(items, amounts: dict | None = None) -> list[dict]:
@@ -202,6 +204,8 @@ def _candidates(visible: list[dict], selected: list[dict]) -> list[dict]:
         picked = chosen.get(key) if key in chosen else next((pid for pid in chosen.values() if pid in share_ids), None)
         result.append({"candidate_index": index, "bucket_index": per_bucket[bucket], "option_id": item["product_id"],
                        "label": item.get("name"), "bucket": bucket,
+                       # 卡上显示的近一年夏普比率；候选按它从高到低排列。
+                       **({"one_year_sharpe": item["one_year_sharpe"]} if "one_year_sharpe" in item else {}),
                        **({"bucket_label": form.pool_name(bucket)} if bucket in form.choices("pool") else {}),
                        "shares": _shares(item),
                        "selected": picked is not None, **({"selected_share": picked} if picked else {}),

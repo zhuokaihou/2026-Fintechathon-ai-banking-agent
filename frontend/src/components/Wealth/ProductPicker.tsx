@@ -10,7 +10,7 @@ import type { ComparisonLoader } from './ProductComparison';
 import { displayedShare, groupMessage, performanceText, selectionForScope, toggleProduct } from './productSelection';
 import {planningPoolStages} from './stepFlow';
 import type { ProductSelectionState } from './productSelection';
-import { oneYearSharpe, type SavedSharpe } from './oneYearSharpe';
+import { candidateSharpe } from './oneYearSharpe';
 import './productPicker.css';
 import {useWealthLabels} from './formOptions';
 
@@ -38,16 +38,12 @@ export default function ProductPicker({ groups, scopeKey, selection, onSelection
   const groupSatisfied=(group:CandidateGroup)=>!busy&&!selectionLocked&&(state.items.some(i=>!group.bucket||i.candidate.bucket===group.bucket)||!!group.bucket&&!!requiredBuckets&&!requiredBuckets.includes(group.bucket));
   const renderGroup=(group:CandidateGroup)=>{
     const message = groupMessage(group);
+      // 候选顺序与夏普比率都以后端为准（后端已按近一年夏普比率排好），NOVA 读到的序号与这里一致，前端不再重排。
       const cards = group.items.map(candidate => {
         const share = displayedShare(candidate, state);
-        const saved = candidate.evidence?.cached_sharpe as Partial<Record<string, SavedSharpe>> | undefined;
-        const sharpe = share && candidate.evidence?.fixture_only === false
-          ? oneYearSharpe(share.product_id, saved?.[share.product_id]) : undefined;
+        const values = candidate.evidence?.one_year_sharpe as Partial<Record<string, number>> | undefined;
+        const sharpe = share ? candidateSharpe(values?.[share.product_id]) : undefined;
         return { candidate, share, sharpe };
-      }).sort((left, right) => {
-        const leftSharpe = left.sharpe ?? Number.NEGATIVE_INFINITY;
-        const rightSharpe = right.sharpe ?? Number.NEGATIVE_INFINITY;
-        return leftSharpe === rightSharpe ? 0 : rightSharpe - leftSharpe;
       });
     return <section className="picker-group" aria-label={`${bucketNames[group.bucket || ''] || '产品'}候选组`}>
         <div className="consumer-card-head"><h3>{bucketNames[group.bucket || ''] || '产品'}候选</h3>{group.bucket!=='cash_management' && (group.next_cursor || planningRefresh && group.items.length>0) && <button className="secondary" disabled={busy||selectionLocked} onClick={() => onRefreshGroup(group, state.items.map(item => item.candidate.family_id))}>换一批{bucketNames[group.bucket || ''] || '产品'}</button>}</div>
