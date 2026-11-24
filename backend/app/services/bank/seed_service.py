@@ -1,7 +1,7 @@
 """4号模拟银行的演示数据初始化。"""
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import delete, select, update
 
@@ -177,6 +177,31 @@ async def seed_bank_data() -> None:
                     source_transaction_id=None,
                 )
             )
+        # 固定编号仅补缺；价格为演示金额，不代表商户实际定价。
+        # 新增记录首次扣费相对初始化日期错开，避免旧日期触发补扣；已有状态和日期不重置。
+        subscription_specs = [
+            ("SUB003", "A001", "爱奇艺", 2500, 1, "ACTIVE"),
+            ("SUB004", "A011", "优酷视频", 2500, 3, "ACTIVE"),
+            ("SUB005", "A001", "哔哩哔哩大会员", 2500, 5, "ACTIVE"),
+            ("SUB006", "A001", "QQ音乐", 1500, 7, "ACTIVE"),
+            ("SUB007", "A011", "百度网盘", 3000, 10, "ACTIVE"),
+            ("SUB008", "A011", "WPS办公", 1500, 14, "ACTIVE"),
+            ("SUB009", "A001", "喜马拉雅", 1800, 21, "ACTIVE"),
+            ("SUB010", "A011", "Keep健身", 2900, 28, "ACTIVE"),
+            ("SUB011", "A001", "微信读书", 1900, 30, "CANCELLED"),
+            ("SUB012", "A011", "芒果TV", 2200, 35, "CANCELLED"),
+        ]
+        seeded_at = datetime.now(timezone.utc)
+        charge_anchor = seeded_at.replace(hour=2, minute=0, second=0, microsecond=0)
+        for subscription_id, account_id, merchant, amount_fen, days, status in subscription_specs:
+            if await session.get(SubscriptionORM, subscription_id) is None:
+                session.add(SubscriptionORM(
+                    subscription_id=subscription_id, user_id="U001", debit_account_id=account_id,
+                    merchant_name=merchant, amount_fen=amount_fen, currency="CNY",
+                    billing_cycle="MONTHLY", next_charge_at=charge_anchor + timedelta(days=days),
+                    status=status, state_version=1, source_transaction_id=None,
+                    cancelled_at=seeded_at - timedelta(days=3) if status == "CANCELLED" else None,
+                ))
         card_specs = [
             # 卡号沿用对应账户的脱敏卡号；信用卡锁定用于演示解锁后再调额，已用额度用于演示降额下限。
             ("CARD001", "U001", "A001", "DEBIT", "6222****8842", "ACTIVE", None, None, None, 0,

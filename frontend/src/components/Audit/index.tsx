@@ -6,6 +6,8 @@ import { actionLabel, domains, evidenceSummary, outcomeLabel, outcomes, permissi
 import './styles.css';
 
 const day = (offset: number) => beijingTime(Date.now() + offset * 86400000).slice(0, 10);
+const SCOPE_FILTER = 'assistant_scope';
+const SCOPE_LABEL = 'NOVA 范围检查（护栏）';
 const errorMessage = (error: unknown) => {
   const detail = (error as { response?: { data?: { detail?: { message?: string } } } })?.response?.data?.detail;
   return detail?.message || '操作记录暂时无法加载，请稍后重试。';
@@ -13,10 +15,12 @@ const errorMessage = (error: unknown) => {
 type Inputs = { since: string; until: string; domain: string; outcome: string; permission: string; objectType: string; objectId: string; all: boolean };
 function buildFilters(input: Inputs): AuditFilters {
   if (input.since > input.until) throw new Error('开始日期不能晚于结束日期');
+  const scopeOnly = input.domain === SCOPE_FILTER;
   return {
     since: new Date(`${input.since}T00:00:00+08:00`).toISOString(),
     until: new Date(`${input.until}T23:59:59.999+08:00`).toISOString(),
-    domain: input.domain || undefined, outcome: input.outcome || undefined,
+    domain: scopeOnly ? 'assistant' : input.domain || undefined, outcome: input.outcome || undefined,
+    action: scopeOnly ? 'agent.scope_check' : undefined,
     permission_level: input.permission || undefined,
     object_type: input.objectId.trim() ? input.objectType : undefined,
     object_id: input.objectId.trim() || undefined, view: input.all ? 'all' : 'business',
@@ -100,7 +104,10 @@ export default function Audit() {
     }}>
       <label>开始日期（北京时间）<input type="date" required value={inputs.since} onChange={e => change('since', e.target.value)} /></label>
       <label>结束日期<input type="date" required value={inputs.until} onChange={e => change('until', e.target.value)} /></label>
-      <label>业务<select value={inputs.domain} onChange={e => change('domain', e.target.value)}><option value="">全部业务</option>{Object.entries(domains).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
+      <label>业务<select value={inputs.domain} onChange={e => change('domain', e.target.value)}><option value="">全部业务</option>{Object.entries(domains).map(([key, label]) => <Fragment key={key}>
+        <option value={key}>{label}</option>
+        {key === 'assistant' && <option value={SCOPE_FILTER}>{SCOPE_LABEL}</option>}
+      </Fragment>)}</select></label>
       <label>结果<select value={inputs.outcome} onChange={e => change('outcome', e.target.value)}><option value="">全部结果</option>{Object.entries(outcomes).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
       <label>授权要求<select value={inputs.permission} onChange={e => change('permission', e.target.value)}><option value="">全部要求</option>{['green', 'yellow', 'red', 'delegated', 'unknown'].map(key => <option key={key} value={key}>{permissionLabel(key)}</option>)}</select></label>
       <label>关联对象<select value={inputs.objectType} onChange={e => change('objectType', e.target.value)}>{[['task', '任务'], ['operation', '操作'], ['plan', '计划'], ['transaction', '交易流水'], ['session', '对话'], ['card', '卡片'], ['order', '订单']].map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
@@ -114,7 +121,7 @@ export default function Audit() {
       <div className="audit-heading">
         <p className="audit-applied">
           {beijingTime(displayedFilters.since!).slice(0, 10)} 至 {beijingTime(displayedFilters.until!).slice(0, 10)} · 北京时间
-          {displayedFilters.domain && ' · ' + (domains[displayedFilters.domain] || displayedFilters.domain)}
+          {displayedFilters.domain && ' · ' + (displayedFilters.action === 'agent.scope_check' ? SCOPE_LABEL : domains[displayedFilters.domain] || displayedFilters.domain)}
           {displayedFilters.outcome && ' · ' + (outcomes[displayedFilters.outcome] || displayedFilters.outcome)}
           {displayedFilters.permission_level && ' · ' + permissionLabel(displayedFilters.permission_level)}
           {displayedFilters.object_id && ' · ' + displayedFilters.object_id}
