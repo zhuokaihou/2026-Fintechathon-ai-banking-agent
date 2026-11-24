@@ -124,12 +124,13 @@ CARD_TYPES: dict[str, CardType] = {
         "修改内容放在 change；对未确认的卡用 update 整体替换 change（卡片版本加一、有效期重新计算），不再需要用 cancel。"
         "确认卡只能由本人点击确认保存，聊天中的“确认”不执行。")),
     "wealth_purchase": CardType("wealth_purchase", "理财推荐与申购", wealth_card.purchase, wealth_card.PurchaseChanges, (
-        "用户想理财、要推荐、想买或想投资时 create，按类别 category 或名称 name_query 展示候选供本人在卡上选择；"
-        "没说类别或产品时 create 空白推荐卡；分不清要整体规划还是挑选产品时也用本卡。items 记录本人明确指定的产品与各自金额（整数分），产品用 product_id 或卡片 "
+        "目标产品推荐：用户指明了产品类别，或想买某只基金/某个名称或代码时 create，按类别 category 或名称 name_query 展示候选供本人在卡上选择；"
+        "笼统地要理财推荐、没指明类别或产品时用 wealth_planning，不用本卡。items 记录本人明确指定的产品与各自金额（整数分），产品用 product_id 或卡片 "
         "options.candidates 的 candidate_index；selection 指明与已选产品的关系。本人明确要求推进时填 advance，回到已完成步骤填 "
         "back_to_step。只问产品信息时用只读理财工具。确认交易和验证只能本人在卡上完成。")),
     "wealth_planning": CardType("wealth_planning", "理财规划", wealth_card.planning, wealth_card.PlanningChanges, (
-        "仅在本人明确要求或确认开始整体理财规划时 create；记录本人给出的规划金额 budget_fen 及含义 budget_field、选入的产品，"
+        "用户笼统地想理财、要理财推荐、想投资或问怎么配置，没有指明产品类别或具体产品时 create；规划卡依据本人风险评估与持仓，"
+        "由资产配置模型分候选池推荐产品并给出配置比例。记录本人给出的规划金额 budget_fen 及含义 budget_field、选入的产品，"
         "推进到配置建议。缺少预算或产品也可 create，由本人在卡上补填。规划卡与推荐卡不能互相转换：本人改变办理方式时 cancel 原卡后 create 另一种卡。")),
     "wealth_redemption": CardType("wealth_redemption", "持仓赎回", wealth_card.redemption, wealth_card.RedemptionChanges, (
         "用户要赎回或减持时使用：指定持仓产品和数量（份额、市值或持仓比例）时直接填写，未指定时打开持仓卡由本人勾选；"

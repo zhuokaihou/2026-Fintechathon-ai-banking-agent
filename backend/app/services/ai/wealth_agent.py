@@ -275,7 +275,7 @@ async def manage(arguments, context):
 def wealth_tools():
     definitions={
         'discuss_wealth_planning':(WealthPlanningDiscussionArguments,discuss_planning,
-            '只读说明理财规划的理论、作用或方法；用户明确有投资办理需求、且推荐、产品查询、申购、持仓、赎回等现有功能均无法承接时，才介绍规划并邀请进入。不创建任务卡。'),
+            '只读说明理财规划的理论、作用或方法，不创建任务卡。用户笼统地想理财或要理财推荐时不用它，直接用 manage_task_card（card_type=wealth_planning）打开规划卡。'),
     }
     # 写卡统一走 manage_task_card（task_cards.wealth，按卡片种类、动作显式），只读查询走 wealth_read_tools。
     # WealthIntent 及其子类保留为 manage() 的内部意图结构，不再直接暴露给模型。

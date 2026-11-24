@@ -260,7 +260,8 @@ async def risk_assessment(arguments: EmptyArguments, context) -> dict:
 READ_TOOLS = {
     'search_wealth_products': (ProductSearchArguments, search_products,
         '只读回答具体产品信息问题：按类别、名称/代码返回产品及份额代码、风险等级、起购金额和近期表现，并返回本人风险评估状态。'
-        '不建卡。用户想理财、要推荐或想买时不要只用它，应用 manage_task_card（card_type=wealth_purchase）打开推荐卡由本人选择；'
+        '不建卡。用户要推荐或想买时不要只用它：指明类别或产品时用 manage_task_card（card_type=wealth_purchase）打开推荐卡，'
+        '笼统的理财推荐用 card_type=wealth_planning 打开规划卡；'
         '需要产品代码再写卡时可先用它检索。'),
     'get_wealth_product': (ProductDetailArguments, product_detail,
         '只读查看单只产品资料：费率、起购与赎回规则、净值表现、波动与回撤。产品代码须来自查询结果、持仓或已有任务卡。'),

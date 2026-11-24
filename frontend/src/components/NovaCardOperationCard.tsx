@@ -186,7 +186,7 @@ function OperationCard(props: Props) {
   return <Shell title={title} subtitle={subtitleOf(editing, operation)} level={!editing ? operation?.permission_level : undefined}
     message={writer.error || view.notice || undefined}>
     {bankCard && <div className="nova-card-current" aria-label="当前卡片设置">
-      <span>{bankCard.card_type === 'CREDIT' ? '信用卡' : bankCard.is_virtual ? '虚拟借记卡' : '借记卡'} · {STATUS_LABELS[bankCard.status]}</span>
+      <span>{bankCard.card_type === 'CREDIT' ? '信用卡' : bankCard.is_virtual ? '虚拟借记卡' : '借记卡'} 尾号 {bankCard.card_number.replace(/\D/g, '').slice(-4)} · {STATUS_LABELS[bankCard.status]}</span>
       <span>单笔 {yuan(bankCard.single_txn_limit_fen)} · 单日 {yuan(bankCard.daily_txn_limit_fen)}</span>
       {bankCard.card_type === 'CREDIT' && <span>信用额度 {yuan(bankCard.credit_limit_fen)}</span>}
     </div>}

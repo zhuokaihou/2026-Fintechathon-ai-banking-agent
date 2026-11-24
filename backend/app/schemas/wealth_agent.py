@@ -13,7 +13,7 @@ class EmptyArguments(BaseModel):
 class WealthIntent(EmptyArguments):
     kind: Literal['assets','positions','returns','detail','compare','assessment',
                   'recommend','planning','purchase','redeem','resume','abandon','clarify'] = Field(
-        description='本轮业务意图。本人明确要求开始理财规划或确认进入后选planning；宽泛投资愿望先解释并邀请进入，不直接建卡；未提供预算或产品仍可选planning，不因此选clarify。')
+        description='本轮业务意图。笼统地想理财、要理财推荐或问怎么配置（未指明类别或产品）选planning；指明类别或具体产品选recommend；未提供预算或产品仍可选planning，不因此选clarify。')
     task_id: str | None = Field(default=None, max_length=64,
         description='根据本轮原话、历史和未关闭任务列表，修改或继续已有卡片时填写准确任务 ID；明确新开卡片时留空。多卡无法确定时选kind=clarify并说明问题，不猜ID。')
     product_queries: list[str] = Field(default_factory=list, max_length=4,

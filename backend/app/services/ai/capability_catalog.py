@@ -143,18 +143,18 @@ _CAPABILITIES = (
     {
         "domain": "wealth", "name": "理财",
         "queries": [
-            {"tool": "search_wealth_products", "description": "回答具体产品信息问题（有哪些、代码是什么、某只怎么样），只读不建卡；用户想理财、要推荐或想买时改用推荐与申购卡", "skill": "wealth"},
+            {"tool": "search_wealth_products", "description": "回答具体产品信息问题（有哪些、代码是什么、某只怎么样），只读不建卡；笼统的理财推荐用规划卡，指明类别或产品时用推荐与申购卡", "skill": "wealth"},
             {"tool": "get_wealth_product", "description": "单只产品的费率、规则和净值表现", "skill": "wealth"},
             {"tool": "compare_wealth_products", "description": "2至4只产品的规则与表现比较", "skill": "wealth"},
             {"tool": "get_wealth_positions", "description": "本人当前理财持仓、市值和浮动盈亏", "skill": "wealth"},
             {"tool": "get_wealth_returns", "description": "本人全部理财产品的整体收益", "skill": "wealth"},
             {"tool": "get_wealth_assets", "description": "本人可投资现金、持仓市值和理财总资产", "skill": "wealth"},
             {"tool": "get_wealth_risk_assessment", "description": "本人风险评估状态与等级", "skill": "wealth"},
-            {"tool": "discuss_wealth_planning", "description": "解释理财规划知识；现有投资功能无法承接时介绍规划并邀请进入"},
+            {"tool": "discuss_wealth_planning", "description": "只解释理财规划本身的作用、方法和理论依据，不建卡；用户要理财推荐时直接开规划卡"},
         ],
         "operations": [
-            {"tool": "manage_task_card", "description": "card_type=wealth_purchase 理财推荐与申购卡：用户想理财、要推荐或想买时打开，按类别或名称展示候选供本人选择，记录本人指定的产品和金额；没说类别或产品也可打开空白推荐表单", "skill": "wealth"},
-            {"tool": "manage_task_card", "description": "card_type=wealth_planning：本人明确要求后新建、补充或放弃整体理财规划卡", "skill": "wealth"},
+            {"tool": "manage_task_card", "description": "card_type=wealth_purchase 目标产品推荐与申购卡：用户指明产品类别，或想买某只基金/某个名称或代码时打开，按类别或名称展示候选供本人选择，记录本人指定的产品和金额", "skill": "wealth"},
+            {"tool": "manage_task_card", "description": "card_type=wealth_planning 理财规划卡：用户笼统地想理财、要理财推荐或问怎么配置（未指明类别或产品）时新建；依据风险评估与持仓分候选池推荐产品并给出配置比例；也用于补充或放弃", "skill": "wealth"},
             {"tool": "manage_task_card", "description": "card_type=wealth_redemption：新建、补充或放弃持仓赎回卡", "skill": "wealth"},
             {"tool": "manage_task_card", "description": "card_type=wealth_risk：打开本人风险评估或重新评估问卷、填写答案、提交与确认", "skill": "wealth"},
             {"tool": "manage_task_card", "description": "card_type=wealth_returns：打开可切换周期的整体收益卡片；wealth_view：在聊天中打开产品详情或比较卡片", "skill": "wealth"},

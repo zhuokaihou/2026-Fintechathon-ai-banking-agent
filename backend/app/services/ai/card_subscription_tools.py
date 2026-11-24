@@ -154,6 +154,17 @@ async def _owned_session(db, user_id: str, session_id: str, *, create: bool = Fa
     return row
 
 
+def _card_task_title(kind: str, card: dict | None) -> str:
+    """任务卡标题；综合卡写明办理的是哪一张卡（卡种与卡号尾号）。"""
+    if kind != 'card':
+        return {'virtual': '申请虚拟卡', 'select': '选择银行卡'}[kind]
+    if not card:
+        return '银行卡综合操作'
+    from .task_cards.card_common import masked
+    name = '信用卡' if card['card_type'] == 'CREDIT' else '虚拟借记卡' if card['is_virtual'] else '借记卡'
+    return f"银行卡综合操作 · {name} {masked(card['card_number'])}"
+
+
 async def chat_card_operations(db, user_id: str, state: dict) -> list[dict]:
     """银行卡任务卡（申请虚拟卡、选卡、综合卡）的会话视图；card 是本人与 NOVA 共同读写的统一卡片视图。"""
     from .task_cards import card_operation, card_select, card_virtual
@@ -174,7 +185,7 @@ async def chat_card_operations(db, user_id: str, state: dict) -> list[dict]:
                 else card_operation.card_view(entry, cards, operation))
         views.append({'entry_id': entry['entry_id'], 'origin_request_id': entry['origin_request_id'], 'kind': kind,
                       'action': 'card_apply_virtual' if kind == 'virtual' else None,
-                      'title': {'virtual': '申请虚拟卡', 'select': '选择银行卡', 'card': '银行卡综合操作'}[kind],
+                      'title': _card_task_title(kind, by_id.get(entry.get('card_id'))),
                       'card_id': entry.get('card_id'), 'bank_card': by_id.get(entry.get('card_id')),
                       'notice': entry.get('notice'), 'operation': operation, 'card': card})
     return views

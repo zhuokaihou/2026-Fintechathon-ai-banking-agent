@@ -128,6 +128,12 @@ def _with_selected(groups: list[dict], form: dict) -> list[dict]:
     return [*groups, {'bucket': None, 'items': kept}] if kept else groups
 
 
+def selection_with_pools(form: dict, selected: list[dict]) -> list[dict]:
+    """已选产品按卡上的基金资料补上所属候选池。模型经意图命令勾选的产品不带候选池，
+    候选池提示、缺失项和卡片视图都按这里的结果统计，与本人在卡上勾选的一致。"""
+    return enrich_selection(_with_selected(form.get('candidate_groups') or [], form), selected or [])
+
+
 def _selected_families(groups: list[dict], form: dict, selected: list[dict]) -> list[dict]:
     """已选产品对应的基金资料，与卡片一起保存；前端据此显示已选列表，不必在候选里找回它们。"""
     pool = _with_selected(groups, form)
@@ -465,7 +471,7 @@ def card_extras(data: dict) -> dict:
     available = sum(a.get('available_fen', 0) for a in snapshot.get('accounts') or [])
     budget = planning_cash(available, view.get('cash_field'), view.get('cash_yuan'), holdings)
     hint = selection_hint(plan, budget['reserve'] if budget else None,
-                          [s.get('bucket') for s in view.get('selected_products') or []], attempted=True)
+                          [s.get('bucket') for s in selection_with_pools(form, view.get('selected_products'))], attempted=True)
     return {'selection_hint': hint, 'allocation': allocation_view(form.get('portfolio'))}
 
 

@@ -221,6 +221,9 @@ def card_view(card: dict) -> dict:
     command = card.get("command") or {}
     view = card.get("view_context") or {}
     selected = view["selected_products"] if "selected_products" in view else command.get("products", [])
+    if kind in {"planning", "recommend", "purchase"}:
+        from ..wealth_form import selection_with_pools
+        selected = selection_with_pools(card.get("form") or {}, selected)
     amounts = view.get("amounts_yuan") or {}
     if not amounts and command.get("amounts_yuan"):
         amounts = {item.get("product_id"): value for item, value in zip(selected, command["amounts_yuan"]) if value}

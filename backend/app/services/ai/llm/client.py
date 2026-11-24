@@ -37,7 +37,9 @@ MAX_TOOL_CALLS_PER_RESPONSE = 13
 
 
 def _validate_tool_calls(calls: Any, code: str) -> None:
-    if not isinstance(calls, list) or not 1 <= len(calls) <= MAX_TOOL_CALLS_PER_RESPONSE:
+    if isinstance(calls, list) and len(calls) > MAX_TOOL_CALLS_PER_RESPONSE:
+        raise LLMError(code, detail=f'一次回复最多 {MAX_TOOL_CALLS_PER_RESPONSE} 个工具调用，上一次发出了 {len(calls)} 个；请分批发出。')
+    if not isinstance(calls, list) or not calls:
         raise LLMError(code)
     ids = set()
     for call in calls:
@@ -184,8 +186,10 @@ class LLMService:
 
     async def _generate(self, messages: list[dict[str, Any]], **kwargs) -> LLMResult[Any]:
         kind = "结构化" if kwargs.get("structured") else "工具调用" if kwargs.get("tools") is not None else "文本"
-        size = sum(len(str(m.get("content") or "")) for m in messages if isinstance(m, dict))
-        with perf_timing.span(f"LLM {kind}", 输入字符=size, 消息数=len(messages),
+        # 耗时统计不能先于请求校验出错：messages 不合法时交给 _generate_raw 报 MODEL_REQUEST_INVALID。
+        listed = messages if isinstance(messages, list) else []
+        size = sum(len(str(m.get("content") or "")) for m in listed if isinstance(m, dict))
+        with perf_timing.span(f"LLM {kind}", 输入字符=size, 消息数=len(listed),
                               工具数=len(kwargs.get("tools") or [])):
             result = await self._generate_raw(messages, **kwargs)
             usage = (result.evidence or {}).get("usage") or {}

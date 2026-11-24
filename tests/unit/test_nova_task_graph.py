@@ -339,10 +339,10 @@ async def test_scope_gate_runs_beside_planning_and_blocks_before_any_effect(cont
         model = GraphModel([planned])
         task = asyncio.create_task(nova_runtime.chat("规划", [], model=model, context=context,
                                                      on_event=on_event, scope_gate=gate))
-        for _ in range(200):
+        for _ in range(400):  # 规划前有几次数据库读取（aiosqlite 走线程），给足时间
             if model.graph_prompts:
                 break
-            await asyncio.sleep(0)
+            await asyncio.sleep(0.005)
         assert model.graph_prompts, "规划应在护栏结果出来之前就开始"
         await asyncio.sleep(0)
         assert not task.done() and events == []
@@ -674,7 +674,7 @@ async def test_card_state_failure_stops_graph_before_preparing_a_card(context, m
     result = await nova_runtime.chat('准备转账', [], model=model, context=context)
     assert executed == []
     assert only(result)['state'] == 'failed'
-    assert '已停止后续操作' in result['reply']
+    assert '已停止后续步骤' in result['reply'] and '准备转账' in result['reply']
 
 
 @pytest.mark.asyncio
@@ -688,8 +688,9 @@ async def test_tool_flush_error_rolls_back_before_recording_failed_graph(context
     plan = draft(node('n1', '查询账单', domains=['bills']))
     model = GraphModel([plan], calls=[PlannedCall(name='get_bill_analysis', arguments={})])
     result = await nova_runtime.chat('查询账单', [], model=model, context=context)
+    # 工具里的意外异常回滚后作为 TOOL_FAILED 交给模型，不再让整张图停下；一直没有成功结果，节点最终失败。
     assert statuses(only(result)) == {'n1': 'failed'}
-    assert '已停止后续操作' in result['reply']
+    assert any(item.get('result', {}).get('error') == 'TOOL_FAILED' for item in result['tool_calls'])
     stored = await latest_snapshot(context.db, 'u1', 'graph-session')
     assert stored['graphs'][0]['nodes'][0]['status'] == 'failed' and stored['graphs'][0]['outcome'] == 'failed'
 
@@ -911,7 +912,8 @@ async def test_summary_reply_failure_does_not_report_graph_state_error(context, 
         'n2': [PlannedCall(name='get_budget_status', arguments={})]})
     result = await nova_runtime.chat('查账单和预算', [], model=model, context=context)
     assert statuses(only(result)) == {'n1': 'done', 'n2': 'done'}
-    assert '模型暂时无法生成回答' in result['reply']
+    # 总结回复失败时按节点状态兜底：说明原因，并如实列出各步骤已完成。
+    assert '总结回复没能生成' in result['reply'] and '查询账单：已完成' in result['reply']
     assert '状态暂时无法核对' not in result['reply']
 
 
@@ -1618,6 +1620,19 @@ def test_model_sees_the_card_view_not_the_frontend_card_payload():
     assert 'candidate_groups' in plain and len(plain) <= graph_runner.MAX_TOOL_CONTENT + 40
 
 
+def test_prior_results_keep_only_the_latest_state_of_each_card():
+    """连续多轮改同一张卡时，先前节点结果里同一张卡只保留最新一次；查询结果和其他卡的结果都保留。"""
+    def card(node_id, card_id, version):
+        return {'node_id': node_id, 'name': 'manage_task_card',
+                'result': {'card_id': card_id, 'card': {'card_id': card_id, 'version': version}}}
+    query = {'node_id': 'n1', 'name': 'list_cards', 'result': {'data': {'items': []}}}
+    items = [query, card('n2', 'C1', 1), card('n3', 'C1', 2), card('n3', 'C2', 1), card('n4', 'C1', 3)]
+    kept = graph_runner._latest_card_results(items)
+    assert [(item['node_id'], (item['result'].get('card') or {}).get('version')) for item in kept] == \
+        [('n1', None), ('n3', 1), ('n4', 3)]
+    assert len(items) == 5  # 任务空间保存的结果不变
+
+
 @pytest.mark.asyncio
 async def test_task_space_stores_compact_results_but_the_reply_keeps_frontend_cards(context, monkeypatch):
     """任务空间的节点结果不重复保存前端整组卡片数据；本轮回复（给前端）仍带着完整结果。"""
@@ -1635,3 +1650,67 @@ async def test_task_space_stores_compact_results_but_the_reply_keeps_frontend_ca
     assert stored and all('wealth_cards' not in item['result'] and item['result']['card'] == {'card_id': 'W1'}
                           for item in stored)
     assert any(call.get('result', {}).get('wealth_cards') == huge for call in result['tool_calls'])
+
+
+
+def test_model_errors_are_grouped_into_fallback_categories():
+    from backend.app.services.ai.llm.errors import LLMError as Error, error_category, user_reason
+    assert Error('MODEL_HTTP_503').category == 'transient' and error_category('MODEL_TIMEOUT') == 'transient'
+    assert Error('MODEL_RESPONSE_INVALID').category == 'invalid_output'
+    assert error_category('MODEL_CONTEXT_LIMIT') == 'context'
+    assert error_category('MODEL_HTTP_402') == 'unavailable' and user_reason('MODEL_HTTP_402') == '智能服务额度不足'
+    assert error_category('SOMETHING_ELSE') == 'internal'
+
+
+@pytest.mark.asyncio
+async def test_invalid_model_output_in_a_node_is_corrected_and_retried(context, monkeypatch):
+    """模型回复不合规（如工具调用超限）时，节点把原因告诉模型再试，不让整张图停下。"""
+    async def execute(call, _context):
+        return {'data': {'total_fen': 1}}
+
+    monkeypatch.setattr(nova, 'execute_tool', execute)
+
+    class FlakyModel(GraphModel):
+        failed_once = False
+
+        async def generate_with_tools(self, **kwargs):
+            if not self.failed_once:
+                self.failed_once = True
+                raise LLMError('MODEL_RESPONSE_INVALID', detail='一次回复最多 13 个工具调用，上一次发出了 14 个；请分批发出。')
+            self.seen = kwargs['messages']
+            return await super().generate_with_tools(**kwargs)
+
+    model = FlakyModel([draft(node('n1', '汇总本月支出', domains=['bills']))],
+                       node_calls={'n1': [PlannedCall(name='get_bill_analysis', arguments={})]})
+    result = await nova_runtime.chat('看本月支出', [], model=model, context=context)
+    assert statuses(only(result)) == {'n1': 'done'}
+    assert any('上一次发出了 14 个' in m['content'] for m in model.seen if m['role'] == 'system')
+
+
+@pytest.mark.asyncio
+async def test_a_failed_node_does_not_stop_the_rest_and_the_reply_explains_it(context, monkeypatch):
+    """某个节点的模型调用失败只让这个节点失败（记下原因），后续节点照常执行；总结也失败时按节点状态兜底回复。"""
+    async def execute(call, _context):
+        return {'data': {'total_fen': 1}}
+
+    monkeypatch.setattr(nova, 'execute_tool', execute)
+
+    class PartlyDown(GraphModel):
+        async def generate_with_tools(self, **kwargs):
+            if current_node(kwargs['messages']) == 'n1':
+                raise LLMError('MODEL_HTTP_503')
+            return await super().generate_with_tools(**kwargs)
+
+        async def generate_text(self, **kwargs):
+            raise LLMError('MODEL_HTTP_402')
+
+    plan = draft(node('n1', '汇总本月支出', domains=['bills']),
+                 node('n2', '查看现有预算', domains=['planning'], depends_on=['n1']))
+    model = PartlyDown([plan], node_calls={'n2': [PlannedCall(name='get_budget_status', arguments={})]})
+    result = await nova_runtime.chat('看支出和预算', [], model=model, context=context)
+    assert statuses(only(result)) == {'n1': 'failed', 'n2': 'done'}
+    failed = next(n for n in only(result)['nodes'] if n['id'] == 'n1')
+    assert failed['error'] == 'MODEL_HTTP_503' and failed['error_reason'] == '模型服务暂时繁忙或网络不稳定'
+    reply = result['reply']
+    assert reply.startswith('智能服务额度不足') and '汇总本月支出：未能完成（模型服务暂时繁忙或网络不稳定）' in reply
+    assert '查看现有预算：已完成' in reply and '重试' in reply

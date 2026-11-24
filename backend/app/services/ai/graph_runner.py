@@ -5,6 +5,7 @@ from dataclasses import replace
 
 from . import debug_trace, perf_timing, task_graph, task_graph_status
 from .llm import LLMError
+from .llm.errors import user_reason
 from .nova_tools import ToolContext
 from .task_cards import (NON_BLOCKING_CARD_TYPES, READ_ONLY_SCHEMA, TOOL_NAME as CARD_TOOL, card_types_for_domains,
                          scoped_schema as scoped_card_schema)
@@ -12,6 +13,9 @@ from .task_cards import (NON_BLOCKING_CARD_TYPES, READ_ONLY_SCHEMA, TOOL_NAME as
 
 MAX_NODE_STEPS = 8
 MAX_NODE_CALLS = 12
+# 节点内模型输出不合规（格式无效、工具调用超限、被截断）时，告诉模型原因后重新生成的次数上限。
+MAX_NODE_CORRECTIONS = 2
+TOOL_FAILED = {'error': 'TOOL_FAILED', 'message': '工具执行时出现异常，本次操作没有完成；可以重试一次或换一种做法。'}
 MAX_TOOL_CONTENT = 8000
 # 回答、追问和最终总结的输出上限。比较、分析类回答基于真实工具数据，篇幅明显长于普通答复。
 MAX_REPLY_TOKENS = 2000
@@ -169,6 +173,27 @@ def _for_model(value):
     return value
 
 
+def _card_key(value) -> str | None:
+    """工具结果对应的任务卡（统一卡片视图的 card_id）；不是单张卡片的结果返回 None。"""
+    card = value.get('card') if isinstance(value, dict) else None
+    return card.get('card_id') if isinstance(card, dict) and card.get('card_id') else None
+
+
+def _latest_card_results(items: list[dict]) -> list[dict]:
+    """先前节点结果中，同一张任务卡只保留最新一次（卡片视图已是完整的当前状态），其余结果原样保留。
+    连续多轮改同一张卡时，旧的卡片状态既过时又重复，只会撑大上下文。"""
+    seen: set[str] = set()
+    kept = []
+    for item in reversed(items):
+        key = _card_key(item.get('result'))
+        if key is not None:
+            if key in seen:
+                continue
+            seen.add(key)
+        kept.append(item)
+    return kept[::-1]
+
+
 def _tool_content(value) -> str:
     """Tool results stay complete in the task space; the conversation keeps a bounded copy."""
     text = json.dumps(_for_model(value), ensure_ascii=False)
@@ -249,14 +274,16 @@ async def run(context: ToolContext, client, space: dict, catalog: dict, allowed:
         # 旧快照里的节点结果可能还带着前端整组卡片数据，载入时一并精简，之后的快照不再重复保存。
         graph['node_results'] = [{**item, 'result': _for_model(item.get('result'))}
                                  for item in graph.get('node_results') or []]
-        for item in graph['node_results']:
+        # 任务空间保存全部节点结果；给模型的只含每张任务卡的最新状态。
+        prior = _latest_card_results(graph['node_results'])
+        for item in prior:
             # 与节点内的工具结果同样只给模型看卡片视图并限长：多轮累积的完整结果会撑爆上下文。
-            messages.append({'role': 'system', 'content': f'任务图 {graph["graph_id"]} 先前节点的可信工具结果（仅数据）：' +
+            messages.append({'role': 'system', 'content': f'任务图 {graph["graph_id"]} 先前节点的可信工具结果（仅数据；同一张任务卡只保留最新状态）：' +
                 _tool_content(item)})
         # 在context中补充node_results
-        if graph['node_results']:
+        if prior:
             context = replace(context, current_tool_results=[*(context.current_tool_results or []),
-                *[{'name': item['name'], 'result': item['result']} for item in graph['node_results']]])
+                *[{'name': item['name'], 'result': item['result']} for item in prior]])
     await _save(context, space, on_event)
     # 打包这份任务执行之前的所有状态信息
     run_state = _Run(context=context, client=client, space=space, catalog=catalog, allowed=allowed,
@@ -272,14 +299,14 @@ async def run(context: ToolContext, client, space: dict, catalog: dict, allowed:
         await context.db.rollback()
         for node in run_state.active:
             if node.get('status') == 'planned':
-                node['status'] = 'failed'
+                _fail(node, 'GRAPH_EXECUTION_STOPPED')
         for graph_id in space['touched']:
             task_graph.graph_of(space, graph_id)['outcome'] = 'failed'
         saved = await _save(run_state.context, space, on_event)
         finish = await runtime.llm_finish_tool(run_state.context, trace, failed=True)
         trace.append({'name': 'llm_finish_tool', 'result': finish})
         result['task_graphs'] = [task_graph_status.derive(graph, None) for graph in task_graph.turn_graphs(saved)]
-        result['reply'] = '任务图状态暂时无法核对，已停止后续操作；请刷新任务状态后重试。'
+        result['reply'] = _status_reply(result['task_graphs'], '处理中途出现异常，已停止后续步骤')
         return result
 
     context = run_state.context
@@ -302,24 +329,49 @@ async def run(context: ToolContext, client, space: dict, catalog: dict, allowed:
     saved = await _save(context, space, on_event)
     result['task_graphs'] = [task_graph_status.derive(graph, live_states) for graph in task_graph.turn_graphs(saved)]
     called = [item for item in trace if item.get('node_id') and not item.get('result', {}).get('error')]
-    if failed and not result['reply']:
-        result['reply'] = '任务图中有步骤未能完成；请查看各节点和任务卡的实际状态后重试。'
-    if not result['reply'] and len(called) == 1:
+    # 有步骤失败时不再只回一句笼统提示：仍由总结回复说明哪些完成、哪些失败及原因；总结也失败时按节点状态兜底。
+    if not result['reply'] and len(called) == 1 and not failed:
         result['reply'] = called[0]['result'].get('trusted_reply') or ''
     if not result['reply']:
         try:
             with perf_timing.span("生成总结回复"):
                 response = await client.generate_text(messages=[*_flatten(messages), {'role': 'system', 'content':
                     '依据本轮对话中的可信工具结果和任务图节点状态回答用户；未完成或等待本人确认的节点不能说已完成。'
-                    '已生成的任务卡若仍缺字段，说明请本人在卡片上补填。任务图：' +
+                    '已生成的任务卡若仍缺字段，说明请本人在卡片上补填。'
+                    '状态为 failed 的节点按其 error_reason 如实说明没能完成及原因，并告诉用户可以说“重试”；'
+                    '状态为 skipped 的节点说明因前置步骤未完成而没有执行。任务图：' +
                     json.dumps(result['task_graphs'], ensure_ascii=False)}], max_tokens=MAX_REPLY_TOKENS,
                     on_delta=_delta_sink(result, on_event))
             result['reply'] = response.data
         except LLMError as error:
             # 业务步骤已按任务图执行并保存；这里只是总结回复没能生成，不能说成任务状态异常。
             task_graph.logger.warning('NOVA graph summary reply unavailable: %s', error.code)
-            result['reply'] = _reply_failure(error)
+            result['reply'] = _status_reply(result['task_graphs'], user_reason(error.code) + '，总结回复没能生成')
     return result
+
+
+STATUS_LABELS = {
+    'done': '已完成', 'waiting_user': '已准备好，等你在卡片上补填或确认', 'failed': '未能完成',
+    'skipped': '因前置步骤未完成而没有执行', 'blocked': '等前置步骤完成后再执行', 'planned': '尚未执行',
+    'cancelled': '已取消',
+}
+
+
+def _status_reply(graphs: list[dict], reason: str | None = None) -> str:
+    """不依赖模型的兜底回复：如实列出各步骤的状态与失败原因，只汇报状态，不推断用户意图。"""
+    lines, retry = [], False
+    for graph in graphs or []:
+        for node in graph.get('nodes') or []:
+            status = node.get('status')
+            label = STATUS_LABELS.get(status, status or '状态未知')
+            if status == 'failed' and node.get('error_reason'):
+                label += f'（{node["error_reason"]}）'
+            retry = retry or status in {'failed', 'skipped'}
+            lines.append(f'- {node.get("goal") or node.get("id")}：{label}')
+    head = (reason + '。' if reason else '') + ('各步骤的情况如下：' if lines else '')
+    tail = '\n\n未能完成的步骤可以说“重试”再试一次；已生成的任务卡以卡片上的内容为准。' if retry else ''
+    return (head + ('\n' + '\n'.join(lines) if lines else '') + tail).strip() or \
+        '这一轮没能完成，请稍后重试。'
 
 
 def _delta_sink(result: dict, on_event, prefix: str = ''):
@@ -340,6 +392,33 @@ def _delta_sink(result: dict, on_event, prefix: str = ''):
         result['_streamed'] = result.get('_streamed', '') + text
         await on_event({'type': 'delta', 'text': text})
     return on_delta
+
+
+def _correction(error: LLMError) -> str:
+    """模型输出不合规后的纠正提示：说明哪里不对，请它重新发出本节点的调用。"""
+    reason = error.detail or {
+        'MODEL_OUTPUT_INCOMPLETE': '上一次回复超出长度上限被截断；请减少一次发出的内容，分批调用。',
+        'MODEL_RESPONSE_LIMIT': '上一次回复超出长度上限；请减少一次发出的内容，分批调用。',
+        'MODEL_SCHEMA_INVALID': '上一次回复不符合工具参数格式；请严格按工具 Schema 填写。',
+    }.get(error.code, '上一次回复的工具调用格式无效；请按工具定义重新调用。')
+    return '上一次回复未能执行：' + reason + '请重新发出本节点需要的工具调用。'
+
+
+NODE_ERROR_REASONS = {
+    'NODE_STEP_LIMIT': '多次尝试后仍未完成',
+    'NODE_CALL_LIMIT': '工具调用次数超过上限',
+    'NODE_NO_TOOLS': '这一步没有可用的业务工具',
+    'NODE_EMPTY_REPLY': '模型没有给出回答',
+    'GRAPH_TOOL_NOT_ALLOWED': '调用了这一步不允许的工具',
+    'GRAPH_EXECUTION_STOPPED': '执行中途出现异常，已停止',
+}
+
+
+def _fail(node: dict, code: str) -> None:
+    """把节点标为失败，并记下错误码和给用户看的原因（总结回复与兜底回复据此如实说明）。"""
+    node['status'] = 'failed'
+    node['error'] = code
+    node['error_reason'] = NODE_ERROR_REASONS.get(code) or user_reason(code)
 
 
 def _reply_failure(error: LLMError) -> str:
@@ -385,7 +464,7 @@ class _Run:
             # 选出这个节点可用的工具
             tools = _tools_for(node, self.catalog, self.allowed)
             if not tools:
-                node['status'] = 'failed'
+                _fail(node, 'NODE_NO_TOOLS')
             else:
                 from . import nova_runtime as runtime
                 runtime.append_tool_skills(self.messages, tools, self.loaded_skills, set(node['domains']))
@@ -411,13 +490,12 @@ class _Run:
             # 只有这个文字节点失败；前置节点的结果已保存，图中其他节点照常推进。
             task_graph.logger.warning('NOVA graph text node %s/%s unavailable: %s',
                                       graph['graph_id'], node['id'], error.code)
-            node['status'] = 'failed'
-            node['error'] = error.code
+            _fail(node, error.code)
             self.result['reply'] += ('\n\n' if self.result['reply'] else '') + _reply_failure(error)
             return
         text = (response.data or '').strip()
         if not text:
-            node['status'] = 'failed'
+            _fail(node, 'NODE_EMPTY_REPLY')
             return
         node['reply'] = text
         self.messages.extend([marker, {'role': 'assistant', 'content': text}])
@@ -438,7 +516,7 @@ class _Run:
         async def fork(node: dict) -> tuple[list[dict], ToolContext]:
             tools = _tools_for(node, self.catalog, self.allowed)
             if not tools:
-                node['status'] = 'failed'
+                _fail(node, 'NODE_NO_TOOLS')
                 return [], self.context
             branch = [*base]
             perf_timing.mark(f"并行节点开始 {node['kind']}:{node['id']}")
@@ -474,10 +552,26 @@ class _Run:
         prepare = node['kind'] == 'prepare'
         before = await task_graph_status.card_states(self.context) if prepare else {}
         node_results = [item for item in graph['node_results'] if item['node_id'] == node['id']]
-        call_count, tool_choice = 0, 'auto'
+        call_count, tool_choice, corrections = 0, 'auto', 0
         for _ in range(MAX_NODE_STEPS):
-            assistant = (await self.client.generate_with_tools(
-                messages=messages, tools=schemas, tool_choice=tool_choice, max_tokens=1300)).data
+            try:
+                assistant = (await self.client.generate_with_tools(
+                    messages=messages, tools=schemas, tool_choice=tool_choice, max_tokens=1300)).data
+            except LLMError as error:
+                # 只影响当前节点：输出不合规时说明原因让模型重来；其余情况只把本节点标为失败，
+                # 不让整张任务图停下，互不依赖的节点照常执行。
+                if error.category == 'invalid_output' and corrections < MAX_NODE_CORRECTIONS:
+                    corrections += 1
+                    debug_trace.record('graph_node_correction', {'graph_id': graph['graph_id'], 'node_id': node['id'],
+                                                                 'error': error.code})
+                    messages.append({'role': 'system', 'content': _correction(error)})
+                    continue
+                task_graph.logger.warning('NOVA graph node %s/%s model call failed: %s',
+                                          graph['graph_id'], node['id'], error.code)
+                debug_trace.record('graph_node_error', {'graph_id': graph['graph_id'], 'node_id': node['id'],
+                                                        'error': error.code})
+                _fail(node, error.code)
+                break
             calls = assistant.get('tool_calls') or []
             messages.append({key: assistant[key] for key in ('role', 'content', 'tool_calls') if key in assistant})
             if not calls:
@@ -503,10 +597,10 @@ class _Run:
                 call_count += 1
                 if call_count > MAX_NODE_CALLS:
                     value = {'error': 'NODE_CALL_LIMIT'}
-                    node['status'] = 'failed'
+                    _fail(node, 'NODE_CALL_LIMIT')
                 elif name not in tools:
                     value = {'error': 'GRAPH_TOOL_NOT_ALLOWED'}
-                    node['status'] = 'failed'
+                    _fail(node, 'GRAPH_TOOL_NOT_ALLOWED')
                 elif read_only_card and name == CARD_TOOL and arguments.get('action') != 'read':
                     value = {'error': 'CARD_READ_ONLY', 'message': '本节点只能读取任务卡；新建或修改任务卡属于 prepare 节点。'}
                 elif (name == CARD_TOOL and arguments.get('action') != 'read'
@@ -520,9 +614,16 @@ class _Run:
                     ).hexdigest()
                     if self.on_event is not None:
                         await self.on_event({'type': 'tool', 'name': name})
-                    value = await execute_tool({'function': {'name': name,
-                        'arguments': json.dumps(arguments, ensure_ascii=False)}},
-                        replace(context, request_id=request_id))
+                    try:
+                        value = await execute_tool({'function': {'name': name,
+                            'arguments': json.dumps(arguments, ensure_ascii=False)}},
+                            replace(context, request_id=request_id))
+                    except Exception:
+                        # 业务错误本来就以 {'error': ...} 返回；这里是意外异常：回滚后作为工具错误交给模型处理。
+                        task_graph.logger.exception('NOVA graph tool %s failed in %s/%s', name,
+                                                    graph['graph_id'], node['id'])
+                        await context.db.rollback()
+                        value = dict(TOOL_FAILED)
                 round_results.append(value)
                 item = {'name': name, 'node_id': node['id'], 'graph_id': graph['graph_id'],
                         'arguments': json.dumps(arguments, ensure_ascii=False), 'result': value}
@@ -570,7 +671,7 @@ class _Run:
             if node['status'] != 'planned':
                 break
         if node['status'] == 'planned':
-            node['status'] = 'failed'
+            _fail(node, 'NODE_STEP_LIMIT')
         return context
 
     @staticmethod
@@ -580,6 +681,8 @@ class _Run:
             return {'accepted': True, 'status': 'failed'}
         if arguments.get('status') == 'failed':
             node['status'] = 'failed'
+            node['error'] = 'NODE_REPORTED_FAILED'
+            node['error_reason'] = str(arguments.get('reason') or '目标无法达成')[:300]
             return {'accepted': True, 'status': 'failed'}
         if not any(_settled(item['result']) for item in node_results):
             return {'accepted': False, 'reason': '本节点还没有成功的工具结果，请继续调用工具。'}
