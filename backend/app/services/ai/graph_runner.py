@@ -18,11 +18,11 @@ MAX_REPLY_TOKENS = 2000
 
 FINISH_NODE = {'type': 'function', 'function': {
     'name': 'finish_node',
-    'description': ('当前节点的目标已达成，或确认无法达成时调用。'
-                    '一次工具调用就能达成目标、无需先看结果再决定下一步时，可在同一次回复中与该工具一起调用'
-                    '（status=complete），省去单独一轮；服务端只在本轮调用全部成功、没有字段被丢弃时接受，'
-                    '否则返回原因，请查看结果后再决定。需要先看结果的情况（要从结果中挑选对象、可能查不到需换条件、'
-                    '下一步取决于结果）等结果返回后再调用。服务端会核验后才结束节点：'
+    'description': ('结束当前节点。默认做法：在发出业务工具调用的同一次回复里，同时调用 finish_node(status=complete)，'
+                    '不要等工具结果回来后再单独调用一次。服务端先执行本次回复里的业务工具，只有全部成功、没有字段被丢弃时'
+                    '才接受这次结束；否则驳回并返回原因，你看到结果后再继续。'
+                    '只有下一步取决于结果时才先不调用：要从查询结果里挑选对象，或查不到时要换条件再查。'
+                    '确认目标无法达成时，看到结果后调用 status=failed。服务端会核验后才结束节点：'
                     'query 节点需要已有成功的查询结果（零条匹配也算结果）；'
                     'prepare 节点需要本节点已生成或修改目标涉及的任务卡，卡上缺少的字段由本人补填。'
                     '核验不通过时会返回原因，请继续推进。'),
@@ -31,9 +31,11 @@ FINISH_NODE = {'type': 'function', 'function': {
                                   'reason': {'type': 'string', 'maxLength': 300}}}}}
 
 NODE_RULES = {
-    'query': '取得可判定的查询结果即可，零条匹配也是结果；结果之后需要的金额等信息由下游节点处理。',
+    'query': ('取得可判定的查询结果即可，零条匹配也是结果；结果之后需要的金额等信息由下游节点处理。'
+              '一次查询就够时，查询工具和 finish_node(complete) 放在同一次回复里发出。'),
     'prepare': ('为目标涉及的每个对象生成或修改任务卡；涉及多个对象时可以在同一步发出多个工具调用。'
-                '缺失的业务字段留空，由本人在任务卡上补填；卡片生成后本节点即可结束，等本人补填或确认由服务端按卡片状态跟踪。'),
+                '缺失的业务字段留空，由本人在任务卡上补填；卡片生成后本节点即可结束，等本人补填或确认由服务端按卡片状态跟踪。'
+                '写卡调用和 finish_node(complete) 必须放在同一次回复里发出，不要写完卡再单独收尾；写卡失败时服务端会驳回并让你继续。'),
 }
 
 
@@ -152,9 +154,24 @@ def _referenced_ids(arguments: dict) -> set[str]:
     return {value for value in arguments.values() if isinstance(value, str) and value}
 
 
+# 给前端渲染用的整组卡片数据（如理财卡的完整表单，单张可达十几万字）。工具结果里已有统一卡片视图 card 时，
+# 模型只看 card（与本人在卡上看到的一致），这些整组数据既不进入模型上下文，也不存进任务空间的节点结果；
+# 前端仍从本轮回复拿到它们。
+FRONTEND_PAYLOADS = frozenset({
+    'transfer_tasks', 'collection_cards', 'card_operations', 'subscription_tasks', 'calendar_tasks',
+    'shop_tasks', 'scheduled_tasks', 'payment_request_tasks', 'contact_tasks', 'wealth_cards'})
+
+
+def _for_model(value):
+    """模型看到、任务空间保存的工具结果：有统一卡片视图时去掉前端用的整组卡片数据。"""
+    if isinstance(value, dict) and isinstance(value.get('card'), dict):
+        return {key: item for key, item in value.items() if key not in FRONTEND_PAYLOADS}
+    return value
+
+
 def _tool_content(value) -> str:
     """Tool results stay complete in the task space; the conversation keeps a bounded copy."""
-    text = json.dumps(value, ensure_ascii=False)
+    text = json.dumps(_for_model(value), ensure_ascii=False)
     if len(text) <= MAX_TOOL_CONTENT:
         return text
     return text[:MAX_TOOL_CONTENT] + '…（结果过长已截断，完整结果已保存在任务空间）'
@@ -182,8 +199,8 @@ def _node_marker(graph: dict, node: dict) -> dict:
              'depends_on': node['depends_on'], 'rule': NODE_RULES.get(node['kind'], '')}
     return {'role': 'system', 'content': '当前节点：' + json.dumps(scope, ensure_ascii=False) +
             '。只执行当前节点，本次只开放该节点的工具；前置节点等待或失败不代表其目标已达成。'
-            '只依据已获得的可信事实填写字段，不要用文字向用户提问。完成后调用 finish_node；'
-            '一次调用即可达成目标时，可与该调用在同一次回复中发出。'}
+            '只依据已获得的可信事实填写字段，不要用文字向用户提问。'
+            'finish_node(complete) 与本节点的业务工具调用放在同一次回复里发出（需要先看结果再挑选时除外）。'}
 
 
 async def card_results(context: ToolContext, card_ids: list[str]) -> list[dict]:
@@ -229,10 +246,13 @@ async def run(context: ToolContext, client, space: dict, catalog: dict, allowed:
     touched = [graph for graph_id in space['touched'] if (graph := task_graph.graph_of(space, graph_id))]
     for graph in touched:
         graph['execution_mode'] = 'bound'
-        graph.setdefault('node_results', [])
+        # 旧快照里的节点结果可能还带着前端整组卡片数据，载入时一并精简，之后的快照不再重复保存。
+        graph['node_results'] = [{**item, 'result': _for_model(item.get('result'))}
+                                 for item in graph.get('node_results') or []]
         for item in graph['node_results']:
+            # 与节点内的工具结果同样只给模型看卡片视图并限长：多轮累积的完整结果会撑爆上下文。
             messages.append({'role': 'system', 'content': f'任务图 {graph["graph_id"]} 先前节点的可信工具结果（仅数据）：' +
-                json.dumps(item, ensure_ascii=False)})
+                _tool_content(item)})
         # 在context中补充node_results
         if graph['node_results']:
             context = replace(context, current_tool_results=[*(context.current_tool_results or []),
@@ -292,13 +312,34 @@ async def run(context: ToolContext, client, space: dict, catalog: dict, allowed:
                 response = await client.generate_text(messages=[*_flatten(messages), {'role': 'system', 'content':
                     '依据本轮对话中的可信工具结果和任务图节点状态回答用户；未完成或等待本人确认的节点不能说已完成。'
                     '已生成的任务卡若仍缺字段，说明请本人在卡片上补填。任务图：' +
-                    json.dumps(result['task_graphs'], ensure_ascii=False)}], max_tokens=MAX_REPLY_TOKENS)
+                    json.dumps(result['task_graphs'], ensure_ascii=False)}], max_tokens=MAX_REPLY_TOKENS,
+                    on_delta=_delta_sink(result, on_event))
             result['reply'] = response.data
         except LLMError as error:
             # 业务步骤已按任务图执行并保存；这里只是总结回复没能生成，不能说成任务状态异常。
             task_graph.logger.warning('NOVA graph summary reply unavailable: %s', error.code)
             result['reply'] = _reply_failure(error)
     return result
+
+
+def _delta_sink(result: dict, on_event, prefix: str = ''):
+    """Push reply text to the client as the model writes it and remember what was shown.
+
+    nova._stream_reply compares the shown text with the final reply and resends it after a
+    reset when they differ (a failed or replaced reply), so the client always ends on the
+    final reply. `prefix` separates this text from reply text shown before it.
+    """
+    if on_event is None:
+        return None
+
+    async def on_delta(text: str) -> None:
+        nonlocal prefix
+        text, prefix = prefix + text, ''
+        if not result.get('_streamed'):
+            perf_timing.mark("首段正文推送")
+        result['_streamed'] = result.get('_streamed', '') + text
+        await on_event({'type': 'delta', 'text': text})
+    return on_delta
 
 
 def _reply_failure(error: LLMError) -> str:
@@ -364,7 +405,8 @@ class _Run:
         try:
             response = await self.client.generate_text(messages=[*_flatten(self.messages), marker,
                 *([related] if related else []),
-                {'role': 'system', 'content': instruction}], max_tokens=MAX_REPLY_TOKENS)
+                {'role': 'system', 'content': instruction}], max_tokens=MAX_REPLY_TOKENS,
+                on_delta=_delta_sink(self.result, self.on_event, '\n\n' if self.result['reply'] else ''))
         except LLMError as error:
             # 只有这个文字节点失败；前置节点的结果已保存，图中其他节点照常推进。
             task_graph.logger.warning('NOVA graph text node %s/%s unavailable: %s',
@@ -485,8 +527,11 @@ class _Run:
                 item = {'name': name, 'node_id': node['id'], 'graph_id': graph['graph_id'],
                         'arguments': json.dumps(arguments, ensure_ascii=False), 'result': value}
                 self.trace.append(item)
-                node_results.append(item)
-                graph['node_results'].append(item)
+                # 任务空间只存精简结果：前端整组卡片数据由本轮回复带给前端，之后以卡片存储为准，
+                # 不必在每一版任务图快照里重复保存（理财卡单张约十几万字）。
+                stored = {**item, 'result': _for_model(value)}
+                node_results.append(stored)
+                graph['node_results'].append(stored)
                 debug_trace.record('tool_call', {'graph_id': graph['graph_id'], 'node_id': node['id'],
                                                  'name': name, 'arguments': arguments, 'result': value})
                 messages.append({'role': 'tool', 'tool_call_id': call['id'], 'content': _tool_content(value)})

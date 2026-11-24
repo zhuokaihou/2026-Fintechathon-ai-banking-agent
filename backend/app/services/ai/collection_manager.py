@@ -115,11 +115,31 @@ def _changes(before: dict, after: dict, contacts: list[dict], accounts: list[dic
     return lines
 
 
+def per_payer_fen(amount_fen: int | None, split_equally: bool, payer_count: int) -> int | None:
+    """每位付款人应付的金额（分）。AA 时总额由本人和全部付款人一起均分，本人也算一份；
+    否则每人各付 amount_fen。总额无法精确均分到分、或还没有付款人时返回 None。"""
+    if not amount_fen:
+        return None
+    if not split_equally:
+        return amount_fen
+    shares = payer_count + 1
+    if not payer_count or amount_fen % shares:
+        return None
+    return amount_fen // shares
+
+
 def _mode_line(card: dict) -> str:
     """The amount and split mode actually written, so replies describe the card, not the request."""
     amount = card.get("amount_fen")
     if card.get("split_equally"):
-        return f"当前方式：AA 均分总额{_yuan(amount)}。" if amount else "当前方式：AA 均分，总额待填写。"
+        if not amount:
+            return "当前方式：AA 均分（含本人），总额待填写。"
+        payers = len(card.get("selected_payer_user_ids", []))
+        each = per_payer_fen(amount, True, payers)
+        if each is not None:
+            return f"当前方式：AA 均分总额{_yuan(amount)}，含本人共{payers + 1}人，每位付款人应付{_yuan(each)}。"
+        return (f"当前方式：AA 均分总额{_yuan(amount)}（含本人），"
+                + ("付款人待选择。" if not payers else f"含本人共{payers + 1}人时无法精确均分到分。"))
     return f"当前方式：每人各付{_yuan(amount)}。" if amount else "当前方式：按每人金额，金额待填写。"
 
 def _match(names: list[str], contacts: list[dict]) -> tuple[list[str], list[str], list[str]]:
@@ -229,15 +249,17 @@ async def submit_collection(db, *, user_id: str, session_id: str, collection_id:
         raise CollectionError("请选择本人可用的收款账户", "COLLECTION_ACCOUNT_INVALID", 422)
     if not amount_fen or amount_fen <= 0:
         raise CollectionError("请填写收款金额", "COLLECTION_AMOUNT_REQUIRED", 422)
-    if split_equally and amount_fen % len(payer_user_ids):
-        raise CollectionError("总金额无法精确均分到分，请调整金额", "COLLECTION_AMOUNT_INVALID", 422)
+    each_fen = per_payer_fen(amount_fen, split_equally, len(payer_user_ids))
+    if each_fen is None:
+        raise CollectionError("总金额含本人均分后无法精确到分，请调整金额", "COLLECTION_AMOUNT_INVALID", 422)
     if len(note) > 256:
         raise CollectionError("备注最多256字", "COLLECTION_NOTE_INVALID", 422)
     key = hashlib.sha256(f"collection:{user_id}:{collection_id}".encode()).hexdigest()
     requests = await create_payment_request_batch(
         requester_user_id=user_id, payer_user_ids=payer_user_ids,
-        receive_account_id=receive_account_id, amount=amount_fen / 100,
-        split_equally=split_equally, note=note or None, idempotency_key=key,
+        # AA 已在这里按“本人也算一份”算出每人应付，银行侧按每人各付发出。
+        receive_account_id=receive_account_id, amount=each_fen / 100,
+        split_equally=False, note=note or None, idempotency_key=key,
     )
     session_version = row.version
     changed = await db.execute(update(NovaSessionORM).where(

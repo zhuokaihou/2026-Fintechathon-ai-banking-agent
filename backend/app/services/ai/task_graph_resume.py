@@ -137,8 +137,7 @@ async def execute(continuation: Continuation, *, model=None, on_event=None) -> d
                 {'role': 'system', 'content': '业务能力目录：' + json.dumps(catalog, ensure_ascii=False)}]
     result = await graph_runner.run(continuation.context, model or llm, continuation.space, catalog,
                                     business_tools | {'describe_bank_capabilities', 'read_task_history'}, messages, on_event)
-    if not result.pop('_reply_streamed', False):
-        await _stream_reply(on_event, result)
+    await _stream_reply(on_event, result)
     return result
 
 

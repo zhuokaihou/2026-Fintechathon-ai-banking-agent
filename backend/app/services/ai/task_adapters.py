@@ -9,6 +9,7 @@
 from ...models.card import CardOperationORM
 from ...models.nova_task import NovaSessionORM
 from .nova_tools import ToolContext
+from .collection_manager import per_payer_fen
 
 WAITING, DONE, CANCELLED, FAILED = "waiting_user", "done", "cancelled", "failed"
 
@@ -111,7 +112,10 @@ class CollectionAdapter(TaskAdapter):
                  "description": {"payer_names": card.get("requested_names", []),
                                  "payer_count": len(card.get("selected_payer_user_ids", [])),
                                  "amount_fen": card.get("amount_fen"),
-                                 "split_equally": card.get("split_equally", False)}}
+                                 "split_equally": card.get("split_equally", False),
+                                 # AA 时含本人均分后每位付款人应付（分）
+                                 "per_payer_fen": per_payer_fen(card.get("amount_fen"), bool(card.get("split_equally")),
+                                                                len(card.get("selected_payer_user_ids", [])))}}
                 for card in entries]
 
     def state(self, record):

@@ -39,10 +39,20 @@ logger = logging.getLogger(__name__)
 
 
 async def _stream_reply(on_event: EventCallback | None, result: dict) -> None:
-    """非模型流式路径仍逐段发送最终正文。"""
+    """Make the client end on the final reply.
+
+    Model text already streamed as it was generated (`_streamed`) is skipped when it equals
+    the final reply; otherwise a reset clears it and the final reply is sent in segments,
+    as for replies that were not generated as a stream.
+    """
+    streamed = result.pop('_streamed', '')
     if on_event is None or result.get('mode') != 'model':
         return
     reply = result.get('reply') or ''
+    if streamed:
+        if streamed == reply:
+            return
+        await on_event({'type': 'reset'})
     from . import perf_timing
     perf_timing.mark("开始逐段推送正文", 字数=len(reply), 段数=-(-len(reply) // 18))
     for offset in range(0, len(reply), 18):
@@ -337,7 +347,7 @@ async def chat(message: str, history: list[dict], *, model=None, context: ToolCo
         await asyncio.gather(guard, return_exceptions=True)
     # 本人改卡记录已在这一轮交给模型；之后再改的会在下一轮出现。
     await card_edits.consume(context, edits)
-    if not result.pop('_reply_streamed', False):
-        with perf_timing.span("伪流式推送正文"):
-            await _stream_reply(on_event, result)
+    # 模型实时推送过的正文不会重复发送；没推送过或与最终回复不一致时在这里补发。
+    with perf_timing.span("补发正文"):
+        await _stream_reply(on_event, result)
     return result

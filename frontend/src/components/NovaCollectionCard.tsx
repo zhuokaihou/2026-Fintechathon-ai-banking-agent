@@ -87,7 +87,10 @@ export default function NovaCollectionCard({ card, session, onUpdated, onActivit
   }
 
   const cents = yuanTextToFen(amount) ?? 0;
-  const exact = cents > 0 && (!split || (selected.length > 0 && cents % selected.length === 0));
+  // AA 均分时本人也算一份：总额 ÷（付款人数 + 1）就是每位付款人应付的金额，与后端规则一致。
+  const shares = selected.length + 1;
+  const exact = cents > 0 && (!split || (selected.length > 0 && cents % shares === 0));
+  const eachFen = !split ? cents : selected.length > 0 && cents % shares === 0 ? cents / shares : null;
   const unresolvedNames = view?.ambiguous_names ?? [];
   const unknownNames = view?.unknown_names ?? card.unknown_names;
   const ready = card.status === 'DRAFT' && selected.length > 0 && !!account && exact &&
@@ -114,12 +117,16 @@ export default function NovaCollectionCard({ card, session, onUpdated, onActivit
             {item.label}
           </option>)}
         </select></label>
-        <label>{split ? 'AA 总金额（元）' : '每人收款金额（元）'}<input required type="number" min="0.01" step="0.01"
+        <label>{split ? 'AA 总金额（元，含本人）' : '每人收款金额（元）'}<input required type="number" min="0.01" step="0.01"
           value={amount} onChange={event => setAmount(event.target.value)} onBlur={() => autosave()} disabled={busy || disabled} placeholder="请输入金额" /></label>
         <label className="nova-collection-check"><input type="checkbox" checked={split} disabled={busy || disabled}
-          onChange={event => { setSplit(event.target.checked); autosave({ split: event.target.checked }); }} />AA 均分总额</label>
-        {split && selected.length > 0 && cents > 0 && cents % selected.length !== 0 &&
-          <p className="error">总金额无法精确均分到分，请调整金额。</p>}
+          onChange={event => { setSplit(event.target.checked); autosave({ split: event.target.checked }); }} />AA 均分总额（含本人）</label>
+        {split && cents > 0 && selected.length > 0 && eachFen !== null &&
+          <p className="nova-collection-each">含本人共 {shares} 人均分，每人应付 <strong>¥{(eachFen / 100).toFixed(2)}</strong></p>}
+        {!split && cents > 0 && selected.length > 0 &&
+          <p className="nova-collection-each">每人应付 <strong>¥{(cents / 100).toFixed(2)}</strong>，共 {selected.length} 人</p>}
+        {split && selected.length > 0 && cents > 0 && eachFen === null &&
+          <p className="error">总金额含本人共 {shares} 人均分后无法精确到分，请调整金额。</p>}
         <label>备注（可选）<input maxLength={256} value={note} onChange={event => setNote(event.target.value)} onBlur={() => autosave()} disabled={busy || disabled} /></label>
         <button type="submit" disabled={!ready || busy || disabled}>{busy ? '正在发出…' : '发出收款申请'}</button>
         {saving && <p className="hint" role="status">正在保存到卡片…</p>}

@@ -44,6 +44,8 @@ def _path(user_id: str, request_id: str) -> Path:
 
 @contextmanager
 def capture(user_id: str, request_id: str, enabled: bool, session_id: str | None = None):
+    # NOVA_DEBUG_TRACE_ALL=true 时每个请求都记录调试轨迹（本地排查用，轨迹加密保存在 NOVA_DEBUG_DIR）。
+    enabled = enabled or os.getenv('NOVA_DEBUG_TRACE_ALL', '').strip().lower() == 'true'
     if not enabled:
         yield
         return

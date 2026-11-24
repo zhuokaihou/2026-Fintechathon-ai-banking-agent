@@ -6,6 +6,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 from . import debug_trace
+from ..bank.nova_conversations import redact
 
 KNOWLEDGE_PATH = Path(__file__).resolve().parents[2] / 'knowledge' / 'wealth_planning.md'
 START_LINK = '[一键进入理财规划](#nova-start-wealth-planning)'
@@ -101,7 +102,10 @@ async def explain(client, message: str, history: list[dict], *, offer: bool = Fa
             '普通用途或原理提问只解释职责和使用方式；未询问风险、收益或局限且没有明确误解时，'
             '不要另加“需要说明”等风险提示段，不主动罗列不能提高收益、不预测涨跌、可能造成认知偏差等无关限制。'
             '不重复已解释内容，不邀请或启动任务。')},
-        {'role': 'user', 'content': json.dumps({'question': message, 'recent_turns': history[-10:],
+        # 发给模型前脱敏：调用方可能传入只去掉了验证码的原话，手机号、银行卡号不能到达模型。
+        {'role': 'user', 'content': json.dumps({'question': redact(message or ''), 'recent_turns': [
+            {**turn, 'content': redact(turn['content'])} if isinstance(turn.get('content'), str) else turn
+            for turn in history[-10:]],
             'phase': phase, 'knowledge': knowledge, 'authorized_local_data_text': local}, ensure_ascii=False)},
     ]
     debug_trace.record('planning_knowledge_input', {'phase': phase,

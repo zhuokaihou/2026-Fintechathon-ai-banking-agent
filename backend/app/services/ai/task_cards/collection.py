@@ -12,7 +12,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ...audit.spans import audited
 from ...bank.collection_directory import collection_accounts, collection_contacts
-from ..collection_manager import PayerEdit, _apply_payers, _changes, _match, _mode_line, _normalized_card
+from ..collection_manager import (PayerEdit, _apply_payers, _changes, _match, _mode_line, _normalized_card,
+                                  per_payer_fen)
 from ...bank.transfer_service import PAYER_TYPE_LABELS
 from .base import (CardContext, TaskCardError, bump, card_result, check_version, copy_state, find_entry,
                    load_session, read_cards, receipt, record_receipt)
@@ -26,9 +27,10 @@ ClearableField = Literal["amount", "note"]
 class CollectionFieldValues(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     amount_fen: int | None = Field(default=None, ge=1, le=2_000_000_000, description=(
-        "整数分。split_equally=true 时是全部付款人合计的总额，false 时是每位付款人各付的金额"))
+        "整数分。split_equally=true 时是包括本人在内所有人合计的总额，false 时是每位付款人各付的金额"))
     split_equally: bool | None = Field(default=None, description=(
-        "true：amount_fen 是总额，由全部付款人 AA 均分；false：每位付款人各付 amount_fen。用户没提方式时省略"))
+        "true：amount_fen 是总额，由本人和全部付款人一起 AA 均分（本人也算一份，付款人各付一份）；"
+        "false：每位付款人各付 amount_fen。用户没提方式时省略"))
     note: str | None = Field(default=None, min_length=1, max_length=256, description="备注")
     receive_account_id: str | None = Field(default=None, min_length=1, max_length=32,
         description="收款账户：填卡片 options.receive_accounts 中的 option_id")
@@ -85,12 +87,16 @@ def card_view(card: dict, contacts: list[dict], accounts: list[dict]) -> dict:
     if unresolved:
         missing.append("同名联系人待选择：" + "、".join(unresolved))
     amount = card.get("amount_fen")
-    if amount and card.get("split_equally") and selected and amount % len(selected):
-        missing.append("总金额无法精确均分到分")
+    split = bool(card.get("split_equally"))
+    each = per_payer_fen(amount, split, len(selected))
+    if amount and split and selected and each is None:
+        missing.append("总金额含本人均分后无法精确到分")
     draft = card.get("status") == "DRAFT"
     return {
         "card_id": card[ID], "card_type": "collection", "version": card.get("card_version", 0), "status": card["status"],
-        "fields": {"amount_fen": amount, "split_equally": bool(card.get("split_equally")), "note": card.get("note") or None,
+        "fields": {"amount_fen": amount, "split_equally": split, "note": card.get("note") or None,
+                   # 每位付款人应付（分）：AA 时含本人均分，卡上直接显示这个数。
+                   "per_payer_fen": each, **({"split_people": len(selected) + 1} if split else {}),
                    "receive_account_id": account,
                    "receive_account_label": next((_account_label(item) for item in accounts
                                                   if item["account_id"] == account), None),

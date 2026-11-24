@@ -1,3 +1,4 @@
+import json
 import asyncio
 from unittest.mock import AsyncMock
 
@@ -185,35 +186,65 @@ async def test_speech_unconfigured_or_too_long_never_reaches_provider(app, monke
         assert (await client.post('/api/v1/nova/voice/speech', json={'text': '甲'*601})).status_code == 422
 
 
+class FakeRealtime:
+    """实时语音合成 WebSocket 的替身：按脚本回放服务端事件，记录客户端发出的事件。"""
+
+    def __init__(self, events):
+        self.events = [json.dumps(e) for e in events]
+        self.sent = []
+        self.url = self.headers = None
+
+    def __call__(self, url, *, additional_headers, **_):
+        self.url, self.headers = url, additional_headers
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_):
+        return False
+
+    async def send(self, raw):
+        self.sent.append(json.loads(raw))
+
+    async def recv(self):
+        return self.events.pop(0)
+
+
 @pytest.mark.asyncio
-async def test_stream_speech_relays_pcm_without_audio_url(app, monkeypatch):
+async def test_stream_speech_uses_realtime_tts_with_speech_rate(app, monkeypatch):
     monkeypatch.setenv('DASHSCOPE_API_KEY', 'test-key')
-    def upstream(request):
-        assert request.method == 'POST'
-        assert request.headers['X-DashScope-SSE'] == 'enable'
-        assert request.headers['Authorization'] == 'Bearer test-key'
-        first='data: {"output":{"audio":{"data":"AAABAA==","url":""}}}\n\n'
-        last='data: {"output":{"audio":{"data":"","url":"http://private-signed-url"},"finish_reason":"stop"}}\n\n'
-        return httpx.Response(200,content=(first+last).encode(),headers={'Content-Type':'text/event-stream'})
-    async with proxy_client(app, monkeypatch, upstream) as client:
-        response=await client.post('/api/v1/nova/voice/speech/stream',json={'text':'你好'})
-    assert response.status_code == 200
-    assert response.headers['content-type'].startswith('text/event-stream')
-    assert response.headers['X-Accel-Buffering'] == 'no'
-    assert '"type":"audio"' in response.text
-    assert '"type":"done"' in response.text
-    assert 'private-signed-url' not in response.text
+    monkeypatch.setenv('NOVA_TTS_SPEECH_RATE', '1.3')
+    fake = FakeRealtime([
+        {'type': 'session.created'}, {'type': 'session.updated'}, {'type': 'response.created'},
+        {'type': 'response.audio.delta', 'delta': 'AAABAA=='}, {'type': 'response.audio.done'},
+        {'type': 'response.done', 'response': {'status': 'completed'}}, {'type': 'session.finished'}])
+    monkeypatch.setattr(voice, 'ws_connect', fake)
+    async with proxy_client(app, monkeypatch, lambda _: pytest.fail('Unexpected HTTP provider call')) as client:
+        response = await client.post('/api/v1/nova/voice/speech/stream', json={'text': '你好'})
+    assert response.status_code == 200 and response.headers['X-Accel-Buffering'] == 'no'
+    assert '"type":"audio","data":"AAABAA=="' in response.text and '"type":"done"' in response.text
+    assert fake.url.endswith('model=qwen3-tts-flash-realtime')
+    assert fake.headers == {'Authorization': 'Bearer test-key'}
+    assert [e['type'] for e in fake.sent] == ['session.update', 'input_text_buffer.append',
+                                             'input_text_buffer.commit', 'session.finish']
+    session = fake.sent[0]['session']
+    assert session['speech_rate'] == 1.3 and session['mode'] == 'commit'
+    assert session['response_format'] == 'pcm' and session['sample_rate'] == 24000
+    assert fake.sent[1]['text'] == '你好'
     assert not voice.speech_users
 
 
 @pytest.mark.asyncio
-async def test_stream_speech_sanitizes_provider_error(app, monkeypatch):
+async def test_stream_speech_sanitizes_realtime_error_and_clamps_rate(app, monkeypatch):
     monkeypatch.setenv('DASHSCOPE_API_KEY', 'test-key')
-    def upstream(_):
-        return httpx.Response(200,content=b'data: {"code":"BadRequest","message":"private provider message"}\n\n',
-                              headers={'Content-Type':'text/event-stream'})
-    async with proxy_client(app, monkeypatch, upstream) as client:
-        response=await client.post('/api/v1/nova/voice/speech/stream',json={'text':'你好'})
-    assert '"type":"error"' in response.text
+    monkeypatch.setenv('NOVA_TTS_SPEECH_RATE', '9')
+    fake = FakeRealtime([{'type': 'session.created'},
+                         {'type': 'error', 'error': {'code': 'invalid_value', 'message': 'private provider message'}}])
+    monkeypatch.setattr(voice, 'ws_connect', fake)
+    async with proxy_client(app, monkeypatch, lambda _: pytest.fail('Unexpected HTTP provider call')) as client:
+        response = await client.post('/api/v1/nova/voice/speech/stream', json={'text': '你好'})
+    assert '"type":"error"' in response.text and '"type":"done"' not in response.text
     assert 'private provider message' not in response.text
+    assert fake.sent[0]['session']['speech_rate'] == 2.0
     assert not voice.speech_users

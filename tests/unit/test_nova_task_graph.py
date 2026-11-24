@@ -1561,3 +1561,77 @@ async def test_node_sees_live_results_of_cards_linked_to_its_prerequisites(monke
     message = await graph_runner._related_cards_message(None, graph, graph['nodes'][1])
     assert seen == [['T1']] and 'SUCCEEDED' in message['content'] and '以此为准' in message['content']
     assert await graph_runner._related_cards_message(None, graph, graph['nodes'][0]) is None
+
+
+
+@pytest.mark.asyncio
+async def test_summary_and_answer_text_stream_as_the_model_writes_them(context, monkeypatch):
+    async def execute(call, _context):
+        return {"data": {"total_fen": 120000}}
+
+    monkeypatch.setattr(nova, "execute_tool", execute)
+
+    class StreamingModel(GraphModel):
+        async def generate_text(self, **kwargs):
+            pieces = ['本月支出', '1200元。']
+            if kwargs.get('on_delta') is not None:
+                for piece in pieces:
+                    await kwargs['on_delta'](piece)
+            return SimpleNamespace(data=''.join(pieces))
+
+    async def run(plan, request_id):
+        events = []
+
+        async def on_event(event):
+            events.append(event)
+
+        model = StreamingModel([plan], node_calls={'n1': [PlannedCall(name='get_bill_analysis', arguments={})],
+                                                   'n2': [PlannedCall(name='get_budget_status', arguments={})]})
+        result = await nova_runtime.chat('看本月支出', [], model=model,
+                                         context=replace(context, request_id=request_id), on_event=on_event)
+        await nova._stream_reply(on_event, result)  # what nova.chat does after the runtime
+        return result, [event for event in events if event['type'] in {'delta', 'reset'}]
+
+    # Two queries end in the summary reply, streamed piece by piece and not resent afterwards.
+    result, events = await run(draft(node('n1', '汇总本月支出', domains=['bills']),
+                                     node('n2', '查看现有预算', domains=['planning'])), 'r-stream-1')
+    assert result['reply'] == '本月支出1200元。' and '_streamed' not in result
+    assert events == [{'type': 'delta', 'text': '本月支出'}, {'type': 'delta', 'text': '1200元。'}]
+
+    # An answer node streams its own text; the summary is then not generated.
+    result, events = await run(draft(node('n1', '汇总本月支出', domains=['bills']),
+                                     node('n2', '说明支出', kind='answer', depends_on=['n1'])), 'r-stream-2')
+    assert result['reply'] == '本月支出1200元。'
+    assert [event['text'] for event in events] == ['本月支出', '1200元。']
+
+
+def test_model_sees_the_card_view_not_the_frontend_card_payload():
+    """理财卡等工具结果带着给前端用的整组卡片数据（单张十几万字）；模型只看统一卡片视图 card，
+    否则截断后只剩前端数据、看不到 card，多轮累积还会超出上下文上限。"""
+    huge = [{'task_id': 'W1', 'form': {'candidate_groups': ['x' * 50000] * 4}}]
+    value = {'reply': '已更新', 'wealth_cards': huge, 'card_id': 'W1', 'card': {'card_id': 'W1', 'step': 'selected'}}
+    content = graph_runner._tool_content(value)
+    assert '"card": {"card_id": "W1"' in content and 'candidate_groups' not in content
+    assert len(content) < 1000 and value['wealth_cards'] is huge  # 原结果不被修改
+    # 没有统一卡片视图的结果照旧（只按长度截断）
+    plain = graph_runner._tool_content({'wealth_cards': huge})
+    assert 'candidate_groups' in plain and len(plain) <= graph_runner.MAX_TOOL_CONTENT + 40
+
+
+@pytest.mark.asyncio
+async def test_task_space_stores_compact_results_but_the_reply_keeps_frontend_cards(context, monkeypatch):
+    """任务空间的节点结果不重复保存前端整组卡片数据；本轮回复（给前端）仍带着完整结果。"""
+    huge = [{'task_id': 'W1', 'form': {'candidate_groups': ['x' * 50000]}}]
+
+    async def execute(call, _context):
+        return {'data': {}, 'wealth_cards': huge, 'card': {'card_id': 'W1'}}
+
+    monkeypatch.setattr(nova, "execute_tool", execute)
+    model = GraphModel([draft(node('n1', '汇总本月支出', domains=['bills']))],
+                       node_calls={'n1': [PlannedCall(name='get_bill_analysis', arguments={})]})
+    result = await nova_runtime.chat('看本月支出', [], model=model, context=context)
+    saved = await latest_snapshot(context.db, 'u1', 'graph-session')
+    stored = [item for graph in saved['graphs'] for item in graph['node_results']]
+    assert stored and all('wealth_cards' not in item['result'] and item['result']['card'] == {'card_id': 'W1'}
+                          for item in stored)
+    assert any(call.get('result', {}).get('wealth_cards') == huge for call in result['tool_calls'])

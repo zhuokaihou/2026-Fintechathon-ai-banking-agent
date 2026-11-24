@@ -495,3 +495,17 @@ def test_root_dotenv_loading_preserves_process_overrides(tmp_path, monkeypatch):
     monkeypatch.setattr(environment, "__file__", str(docker / "environment.py"))
     environment.load_environment()
     assert get_settings().model == "process-model"
+
+
+def test_one_reply_may_create_a_card_per_contact_and_finish_in_the_same_round():
+    """“给每位联系人转账”会在一次回复里发出多张卡再同轮收尾；上限按节点调用数加 finish_node 计。"""
+    from backend.app.services.ai.llm import client as llm_client
+    from backend.app.services.ai.llm.errors import LLMError as Error
+
+    def calls(n):
+        return [{'id': f'c{i}', 'type': 'function', 'function': {'name': 'manage_task_card', 'arguments': '{}'}}
+                for i in range(n)]
+    llm_client._validate_tool_calls(calls(5), 'MODEL_RESPONSE_INVALID')
+    llm_client._validate_tool_calls(calls(llm_client.MAX_TOOL_CALLS_PER_RESPONSE), 'MODEL_RESPONSE_INVALID')
+    with pytest.raises(Error):
+        llm_client._validate_tool_calls(calls(llm_client.MAX_TOOL_CALLS_PER_RESPONSE + 1), 'MODEL_RESPONSE_INVALID')

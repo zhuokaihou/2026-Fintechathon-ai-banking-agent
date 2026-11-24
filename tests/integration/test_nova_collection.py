@@ -223,6 +223,34 @@ async def test_user_and_model_edit_the_same_collection_card_then_user_sends(db, 
 
 
 @pytest.mark.asyncio
+async def test_aa_card_shows_each_share_including_the_requester_and_sends_it(db, monkeypatch):
+    """AA 默认含本人：两位付款人加本人共 3 人分 300 元，卡上每人应付 100 元，发出时每位付款人各收 100 元。"""
+    calls = []
+
+    async def fake_batch(**kwargs):
+        calls.append(kwargs)
+        return [{"payment_request_id": f"PR-{index}"} for index, _ in enumerate(kwargs["payer_user_ids"])]
+
+    monkeypatch.setattr(collection_manager, "create_payment_request_batch", fake_batch)
+    await add_contact(db, "C2", "李四", "13900000002", "小李")
+    await add_wangwu(db)
+    conversation = await bank_conversations.create(db, "U1")
+    session_id = conversation["session_id"]
+    context = ToolContext(user_id="U1", db=db, page=PageContext(), original_message="我们三个AA 300",
+                          request_id=uuid4().hex, session_id=session_id)
+    created = await nova_service.execute_tool(collection_call({
+        "action": "create", "payers": named("set", "小李", "王五"), "amount_fen": 30000, "split_equally": True}), context)
+    card = created["card"]
+    assert card["fields"]["per_payer_fen"] == 10000 and card["fields"]["split_people"] == 3
+    assert "每位付款人应付100.00元" in created["reply"] and card["missing_fields"] == []
+    async with client_for(db) as client:
+        url = f"/api/v1/nova/task-sessions/{session_id}/collections/{card['card_id']}/send"
+        sent = await client.post(url, json={"card_version": card["version"]})
+    assert sent.status_code == 200, sent.text
+    assert calls[0]["amount"] == 100 and calls[0]["split_equally"] is False
+
+
+@pytest.mark.asyncio
 async def test_offline_mode_does_not_guess_collection(db, monkeypatch):
     monkeypatch.setenv("LLM_MODE", "offline")
     async with client_for(db) as client:

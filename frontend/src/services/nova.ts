@@ -279,6 +279,8 @@ export type NovaCollectionCard = {
 export type NovaCollectionCardView = NovaTaskCard<{
   amount_fen: number | null; split_equally: boolean; note: string | null; receive_account_id: string | null;
   receive_account_label: string | null; payer_scope: string; requested_names: string[]; selected_payer_count: number;
+  /** 每位付款人应付（分）；AA 时含本人均分。 */
+  per_payer_fen: number | null; split_people?: number;
 }, {
   payers: { option_id: string; label: string; name: string; nickname: string | null; selected: boolean }[];
   receive_accounts: { option_id: string; label: string; selected: boolean }[];

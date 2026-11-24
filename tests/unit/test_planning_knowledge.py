@@ -132,3 +132,20 @@ async def test_actual_deepseek_http_payload_has_full_knowledge_and_generated_tex
     assert 'tools' not in body
     assert reply == GENERATED + ('\n\n' + knowledge.START_LINK if phase == 'offer' else '')
     assert QUOTE not in reply
+
+
+@pytest.mark.asyncio
+async def test_planning_question_and_history_are_redacted_before_the_model(context, monkeypatch):
+    """理财规划问答拿到的是只去掉验证码的原话；手机号、银行卡号在发给模型前必须隐藏。"""
+    from dataclasses import replace
+    model = Model()
+    monkeypatch.setattr(wealth_agent.llm, 'generate_structured', model.generate_structured)
+    leaky = replace(context, original_message='规划一下，我手机13812345678，卡号6222021234567890123',
+                    conversation_history=[{'role': 'user', 'content': '上次说的卡 6222 0212 3456 7890 123'}])
+    await nova.execute_tool({'function': {'name': 'discuss_wealth_planning',
+        'arguments': '{"mode":"explain"}'}}, leaky)
+    sent = model.seen[0]['messages'][1]['content']
+    assert '13812345678' not in sent and '6222021234567890123' not in sent and '6222 0212' not in sent
+    payload = json.loads(sent)
+    assert '[手机号已隐藏]' in payload['question'] and '[银行卡号已隐藏]' in payload['question']
+    assert '[银行卡号已隐藏]' in payload['recent_turns'][0]['content']

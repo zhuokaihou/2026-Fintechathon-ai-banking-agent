@@ -176,3 +176,32 @@ async def test_voice_reply_is_separate_and_stored_reply_is_owner_scoped(monkeypa
         client.headers['Authorization'] = 'Bearer ' + create_access_token({'sub': 'U002'})
         forbidden = await client.post(f'/api/v1/nova/conversations/{session}/replies/voice-test-001/voice')
         assert forbidden.status_code == 404
+
+
+
+@pytest.mark.asyncio
+async def test_streamed_reply_is_not_sent_twice_and_a_replaced_reply_is_reset():
+    events = []
+
+    async def on_event(event):
+        events.append(event)
+
+    shown = {'reply': '你有两张卡', 'mode': 'model', '_streamed': '你有两张卡'}
+    await nova._stream_reply(on_event, shown)
+    assert events == [] and '_streamed' not in shown
+
+    # Generation broke off and the reply was replaced: clear what was shown, then send the final reply.
+    replaced = {'reply': '回复未能完整生成，请重试。', 'mode': 'model', '_streamed': '你有两'}
+    await nova._stream_reply(on_event, replaced)
+    assert events[0] == {'type': 'reset'}
+    assert ''.join(event['text'] for event in events[1:]) == replaced['reply']
+
+    # Replies that were not streamed are still sent in segments.
+    events.clear()
+    await nova._stream_reply(on_event, {'reply': '固定回复', 'mode': 'model'})
+    assert events == [{'type': 'delta', 'text': '固定回复'}]
+
+    # Without a stream the internal marker is still removed from the response body.
+    plain = {'reply': '你好', 'mode': 'model', '_streamed': '你好'}
+    await nova._stream_reply(None, plain)
+    assert '_streamed' not in plain

@@ -31,8 +31,13 @@ def _validate_messages(messages: list[dict[str, Any]]) -> None:
         raise LLMError("MODEL_REQUEST_INVALID")
 
 
+# 一次回复里的工具调用上限：一个节点最多 12 次业务调用，再加同轮发出的 finish_node。
+# 原先是 4，“给每位联系人建一张卡”这类一次发出多张卡、再同轮收尾的回复会被整体判为无效。
+MAX_TOOL_CALLS_PER_RESPONSE = 13
+
+
 def _validate_tool_calls(calls: Any, code: str) -> None:
-    if not isinstance(calls, list) or not 1 <= len(calls) <= 4:
+    if not isinstance(calls, list) or not 1 <= len(calls) <= MAX_TOOL_CALLS_PER_RESPONSE:
         raise LLMError(code)
     ids = set()
     for call in calls:

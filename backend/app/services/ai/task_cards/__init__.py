@@ -58,7 +58,8 @@ CARD_TYPES: dict[str, CardType] = {
         "本人主动给别人钱用 transfer。一张卡可有多个付款人但只有一个金额，付款人各自金额不同时分成多张卡。"
         "付款人用 payers 按姓名指定（change=set/add/remove；scope=all_saved_contacts 表示全部已保存联系人，范围词不能填成人名），"
         "或用 select/deselect 勾选、取消勾选卡片 options.payers 中的联系人；未保存的姓名会列为待补全联系人。"
-        "amount_fen 是整数分，split_equally=true 表示总额 AA 均分、false 表示每人各付；用户要求平摊总额时必须显式填 true，没提方式时不填。"
+        "amount_fen 是整数分，split_equally=true 表示总额由本人和付款人一起 AA 均分（本人也算一份）、false 表示每人各付；"
+        "用户要求平摊总额时必须显式填 true，没提方式时不填。卡片 fields.per_payer_fen 是每位付款人实际应付，描述金额以它为准。"
         "收款账户从 options.receive_accounts 选。去掉或改变某项设置用 update，不再需要整张收款单才用 cancel。"
         "发出收款申请须本人在卡片上点击。")),
     "contact": CardType("contact", "联系人", contact_card, contact_card.ContactChanges, (

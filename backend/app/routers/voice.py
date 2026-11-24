@@ -1,12 +1,17 @@
 """Authenticated speech input and reply playback; neither invokes bank actions."""
-import os
+import asyncio
 import json
+import logging
+import os
+from uuid import uuid4
 from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+from websockets.asyncio.client import connect as ws_connect
+from websockets.exceptions import WebSocketException
 
 from ..middleware.auth import get_current_user
 
@@ -18,6 +23,77 @@ speech_users: set[str] = set()
 TTS_URL = 'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation'
 TTS_AUDIO_HOST = 'dashscope-result-bj.oss-cn-beijing.aliyuncs.com'
 MAX_SPEECH_BYTES = 8 * 1024 * 1024
+# 流式朗读用实时版：只有它支持语速参数 speech_rate（0.5–2.0）。
+TTS_REALTIME_URL = 'wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen3-tts-flash-realtime'
+TTS_VOICE = 'Cherry'
+DEFAULT_SPEECH_RATE = 1.1
+TTS_TIMEOUT_SECONDS = 60
+logger = logging.getLogger(__name__)
+
+
+def _speech_rate() -> float:
+    """朗读语速，默认 1.1 倍；NOVA_TTS_SPEECH_RATE 可调，限制在接口允许的 0.5–2.0。"""
+    try:
+        value = float(os.getenv('NOVA_TTS_SPEECH_RATE', '') or DEFAULT_SPEECH_RATE)
+    except ValueError:
+        value = DEFAULT_SPEECH_RATE
+    return min(2.0, max(0.5, value))
+
+
+def _realtime_event(kind: str, **fields) -> str:
+    return json.dumps({'event_id': 'event_' + uuid4().hex, 'type': kind, **fields}, ensure_ascii=False)
+
+
+async def _realtime_speech(key: str, text: str):
+    """用实时版语音合成（WebSocket）生成整段朗读，逐段产出 Base64 PCM（24kHz、16 位、单声道）。
+
+    顺序：等 session.created → session.update（commit 模式、语速）→ 等 session.updated →
+    追加文本、commit、session.finish → 转发 response.audio.delta，直到 session.finished。
+    上游的错误详情只记日志，不转发给前端。"""
+    async with asyncio.timeout(TTS_TIMEOUT_SECONDS):
+        async with ws_connect(TTS_REALTIME_URL, additional_headers={'Authorization': f'Bearer {key}'},
+                              open_timeout=5, close_timeout=2, max_size=MAX_SPEECH_BYTES) as ws:
+            async def receive() -> dict:
+                payload = json.loads(await ws.recv())
+                if not isinstance(payload, dict):
+                    raise ValueError('TTS event invalid')
+                if payload.get('type') == 'error':
+                    error = payload.get('error') if isinstance(payload.get('error'), dict) else {}
+                    logger.warning('实时朗读上游错误：%s', error.get('code'))
+                    raise ValueError('TTS realtime error')
+                return payload
+
+            async def expect(kind: str) -> None:
+                while (await receive()).get('type') != kind:
+                    pass
+
+            await expect('session.created')
+            await ws.send(_realtime_event('session.update', session={
+                'mode': 'commit', 'voice': TTS_VOICE, 'language_type': 'Chinese',
+                'response_format': 'pcm', 'sample_rate': 24000, 'speech_rate': _speech_rate()}))
+            await expect('session.updated')
+            await ws.send(_realtime_event('input_text_buffer.append', text=text))
+            await ws.send(_realtime_event('input_text_buffer.commit'))
+            await ws.send(_realtime_event('session.finish'))
+            completed = False
+            while True:
+                payload = await receive()
+                kind = payload.get('type')
+                if kind == 'response.audio.delta':
+                    chunk = payload.get('delta') or ''
+                    if not isinstance(chunk, str):
+                        raise ValueError('TTS audio invalid')
+                    if chunk:
+                        yield chunk
+                elif kind == 'response.done':
+                    status = (payload.get('response') or {}).get('status')
+                    if status != 'completed':
+                        raise ValueError('TTS response ' + str(status))
+                    completed = True
+                elif kind == 'session.finished':
+                    if not completed:
+                        raise ValueError('TTS finished without audio')
+                    return
 
 
 class SpeechRequest(BaseModel):
@@ -26,7 +102,7 @@ class SpeechRequest(BaseModel):
 
 @router.post('/speech/stream')
 async def stream_speech(body: SpeechRequest, user: dict = Depends(get_current_user)):
-    """Relay only generated PCM chunks; cloud credentials and signed URLs stay server-side."""
+    """Relay only generated PCM chunks from the realtime TTS session; credentials stay server-side."""
     key = os.getenv('DASHSCOPE_API_KEY', '').strip()
     if not key:
         raise HTTPException(503, detail={'code': 'TTS_UNAVAILABLE', 'message': '朗读服务未配置，请联系管理员。'})
@@ -42,49 +118,16 @@ async def stream_speech(body: SpeechRequest, user: dict = Depends(get_current_us
             return 'data: ' + json.dumps({'type': kind, **fields}, separators=(',', ':')) + '\n\n'
 
         sent_bytes = 0
-        completed = False
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(60, connect=5), trust_env=False,
-                                         follow_redirects=False) as client:
-                async with client.stream('POST', TTS_URL,
-                    headers={'Authorization': f'Bearer {key}', 'X-DashScope-SSE': 'enable'},
-                    json={'model': 'qwen3-tts-flash', 'input': {
-                        'text': body.text.strip(), 'voice': 'Cherry', 'language_type': 'Chinese'}}) as upstream:
-                    upstream.raise_for_status()
-                    if 'text/event-stream' not in upstream.headers.get('content-type', ''):
-                        raise ValueError('TTS did not stream')
-                    data_lines = []
-                    async for line in upstream.aiter_lines():
-                        if line.startswith('data:'):
-                            data_lines.append(line[5:].strip())
-                            continue
-                        if line or not data_lines:
-                            continue
-                        payload = json.loads('\n'.join(data_lines))
-                        data_lines.clear()
-                        if not isinstance(payload, dict) or payload.get('code') or payload.get('status_code', 200) != 200:
-                            raise ValueError('TTS stream error')
-                        output = payload.get('output')
-                        audio = output.get('audio') if isinstance(output, dict) else None
-                        if not isinstance(audio, dict):
-                            raise ValueError('TTS audio missing')
-                        chunk = audio.get('data') or ''
-                        if not isinstance(chunk, str):
-                            raise ValueError('TTS audio invalid')
-                        if chunk:
-                            sent_bytes += len(chunk)
-                            if sent_bytes > MAX_SPEECH_BYTES * 2:
-                                raise ValueError('TTS audio too large')
-                            yield event('audio', data=chunk)
-                        if output.get('finish_reason') == 'stop' or audio.get('url'):
-                            completed = True
-                            yield event('done')
-                            break
-            if not completed:
-                yield event('error', message='朗读生成中断，请重试。')
-        except httpx.TimeoutException:
+            async for chunk in _realtime_speech(key, body.text.strip()):
+                sent_bytes += len(chunk)
+                if sent_bytes > MAX_SPEECH_BYTES * 2:
+                    raise ValueError('TTS audio too large')
+                yield event('audio', data=chunk)
+            yield event('done')
+        except TimeoutError:
             yield event('error', message='朗读生成超时，请稍后重试。')
-        except (httpx.HTTPError, ValueError, TypeError, KeyError):
+        except (OSError, ValueError, TypeError, KeyError, WebSocketException):
             yield event('error', message='朗读服务暂不可用，请稍后重试。')
         finally:
             speech_users.discard(owner)
