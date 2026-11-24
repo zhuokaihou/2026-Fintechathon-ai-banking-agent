@@ -416,7 +416,9 @@ def _sse(event: dict) -> str:
 @router.post("/chat/stream")
 async def chat_stream(request: ChatRequest, current_user: dict = Depends(get_current_user),
                       db: AsyncSession = Depends(get_db)) -> StreamingResponse:
-    """与 /chat 同一套工具与事实规则；先tool进度，核验后delta正文，最后done/error。
+    """与 /chat 同一套工具与事实规则；先tool进度，模型生成正文时实时推送delta，最后done/error。
+
+    已推送的正文与最终回复不一致时（生成中断或被替换），先发reset再补发最终回复。
 
     认证与参数错误仍在开始推送前以 HTTP 状态码返回；done 的内容与 /chat 的响应体相同。
     """
