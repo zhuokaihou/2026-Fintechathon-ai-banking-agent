@@ -30,13 +30,10 @@ async def analysis(query: BillQuery = Depends(), current_user=Depends(get_curren
 async def details(query: BillQuery = Depends(), page: int = Query(1, ge=1),
                   page_size: int = Query(20, ge=1, le=100),
                   tx_ids: str | None = Query(None, max_length=200), as_of: datetime | None = None,
-                  day: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
-                  consumption_only: bool = False,
                   current_user=Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     try:
         return await transactions(db, current_user["user_id"], query, page=page, page_size=page_size,
-                                  tx_ids=tx_ids.split(",") if tx_ids else None, as_of=as_of,
-                                  day=day, consumption_only=consumption_only)
+                                  tx_ids=tx_ids.split(",") if tx_ids else None, as_of=as_of)
     except BankError as error:
         raise bank_error(error) from error
 

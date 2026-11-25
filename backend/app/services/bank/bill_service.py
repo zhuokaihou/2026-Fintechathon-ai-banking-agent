@@ -254,25 +254,11 @@ async def analyze(db: AsyncSession, user_id: str, query: BillQuery, *, now=None,
                 categories=categories, trend=points, anomalies=anomalies, report=report, notices=notices)
 
 
-async def transactions(db, user_id, query, *, page=1, page_size=20, tx_ids=None, as_of=None,
-                       day=None, consumption_only=False):
+async def transactions(db, user_id, query, *, page=1, page_size=20, tx_ids=None, as_of=None):
     if as_of and (as_of.tzinfo is None or as_of > datetime.now(timezone.utc)):
         raise BankError("数据截止时间必须带时区且不能晚于当前时间", "INVALID_AS_OF", 422)
     b = bounds(query, as_of)
-    start, end = b["start"], b["end_exclusive"]
-    if day is not None:
-        # 单日明细：北京时间当天 0 点到次日 0 点，且必须落在查询账期内。
-        try:
-            day_start = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=TZ)
-        except ValueError:
-            raise BankError("日期格式应为 YYYY-MM-DD", "INVALID_DAY", 422) from None
-        if not start <= day_start < end:
-            raise BankError("日期不在查询账期内", "INVALID_DAY", 422)
-        start, end = day_start, min(day_start + timedelta(days=1), end)
-    predicates = interval(await scope(db, user_id, query), start, end)
-    if consumption_only:
-        # 与账单分析的消费口径一致：只计购买和订阅。
-        predicates.append(Tx.type.in_(CONSUMPTION))
+    predicates = interval(await scope(db, user_id, query), b["start"], b["end_exclusive"])
     if tx_ids:
         predicates.append(Tx.tx_id.in_(tx_ids))
     total = await db.scalar(select(func.count()).select_from(Tx).where(*predicates))
