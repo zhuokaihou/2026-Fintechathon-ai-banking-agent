@@ -30,6 +30,71 @@
   gap:20px;
   min-width:0
 }
+/* Overview panels keep their footprint as data grows or refreshes. */
+@media (min-width:1101px) {
+  .financial-overview .overview-column {
+    display:grid;
+    grid-template-rows:repeat(2,440px);
+  }
+  .home-workspace .financial-overview .home-data-card {
+    display:flex;
+    flex-direction:column;
+    box-sizing:border-box;
+    height:100%;
+    min-height:0;
+    overflow:hidden;
+    margin:0;
+  }
+  .financial-overview .home-data-card>.section-heading,
+  .financial-overview .home-data-card>.home-card-link,
+  .financial-overview .home-data-card>.overview-shortcuts {
+    flex-shrink:0;
+  }
+  .financial-overview .home-data-card>.home-card-link {align-self:flex-start}
+  .financial-overview .home-card-body {
+    flex:1;
+    min-height:0;
+    overflow:auto;
+    scrollbar-gutter:stable;
+    overscroll-behavior:auto;
+  }
+  .financial-overview .home-card-body:focus-visible {outline:2px solid #b5aaf9;outline-offset:-2px}
+  .home-workspace .financial-overview .asset-summary-hero {
+    box-sizing:border-box;
+    height:100%;
+    min-height:0;
+    overflow:auto;
+    scrollbar-gutter:stable;
+    overscroll-behavior:auto;
+  }
+  /* Keep the decorative rings inside the asset panel's scrollable bounds. */
+  .home-workspace .financial-overview .asset-summary-hero::after {
+    right:0;
+    bottom:0;
+    width:160px;
+    height:160px;
+    border-radius:100% 0 0 0;
+    border-right:0;
+    border-bottom:0;
+  }
+  .home-workspace .overview-ledger {
+    box-sizing:border-box;
+    height:440px;
+    min-height:0;
+    display:flex;
+    flex-direction:column;
+    overflow:hidden;
+  }
+  .home-workspace .overview-ledger .ledger-table-wrap {
+    flex:1;
+    min-height:0;
+    overflow:auto;
+    overscroll-behavior:auto;
+    scrollbar-gutter:stable;
+  }
+  .home-workspace .overview-ledger>.transfer-heading,
+  .home-workspace .overview-ledger .ledger-pager {flex-shrink:0}
+}
 .home-workspace .home-data-card {
   padding:24px;
   border:1px solid #e7e9f0;

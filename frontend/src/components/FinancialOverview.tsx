@@ -76,7 +76,7 @@ export default function FinancialOverview({userId,revision,accounts,subscription
     <div className="overview-column">
       <AssetSummaryCard {...assetSummary} onRefresh={assetSummary.refresh} variant="hero" />
       <article className="card home-data-card"><div className="section-heading"><h2>账户与卡片</h2><button className="text-button home-destination" data-destination="cards" onClick={()=>onNavigate('cards')}>管理卡片 ↗</button></div>
-        {sourceState || (accounts.length?accounts.map(account=><div className="home-data-row home-account-row" key={account.account_id}>
+        <div className="home-card-body" tabIndex={0} role="region" aria-label="账户与卡片列表">{sourceState || (accounts.length?accounts.map(account=><div className="home-data-row home-account-row" key={account.account_id}>
           <span className="bank-card-graphic" data-account-type={account.account_type} aria-hidden="true"><svg viewBox="0 0 48 32" fill="none"><rect x="1" y="1" width="46" height="30" rx="5" fill="currentColor"/><rect x="7" y="9" width="9" height="7" rx="1.5" stroke="white" opacity=".8"/><path d="M27 24h3m4 0h3m4 0h1" stroke="white" strokeWidth="2"/>{account.account_type==='credit'&&<path d="M30 10h11" stroke="white" strokeWidth="2" opacity=".55"/>}</svg></span>
           <div><strong>{account.account_type==='savings'?'活期账户':account.account_type==='credit'?'信用账户':account.account_type}</strong><small>{account.card_number}</small></div>
           <div className="home-money"><strong>{money(account.balance)}</strong><small>{account.account_type==='credit'?'信用账户余额 · 不计入总资产':'账户余额'}</small></div>
@@ -85,6 +85,7 @@ export default function FinancialOverview({userId,revision,accounts,subscription
             {cards&&!cards.some(card=>card.account_id===account.account_id)&&<small>暂无关联卡片</small>}</div>
         </div>):<p className="hint">暂无账户记录</p>)}
         <button className="text-button" hidden={!cardError} onClick={()=>setCardRetry(value=>value+1)}>重试卡片</button>
+        </div>
         <div className="overview-shortcuts" aria-label="账户快捷操作">
           <button className="text-button home-card-link home-destination" data-destination="transfer" onClick={()=>onTransfer('transfer')}>转账与收款 →</button>
           <button className="text-button home-card-link home-destination" data-destination="transfer" onClick={()=>onTransfer('collection')}>发起收款 →</button>
@@ -93,6 +94,7 @@ export default function FinancialOverview({userId,revision,accounts,subscription
     </div>
     <div className="overview-column">
       <article className="card home-data-card"><div className="section-heading"><h2>{billSnapshot&&billSnapshot.period!==month?'上次账单':'本月支出'}</h2><div className="home-bill-actions"><span>{billSnapshot?.period || month}</span><button type="button" className="text-button home-bill-refresh" aria-live="polite" disabled={billLoading} onClick={()=>setRetry(value=>value+1)}>{billLoading?'正在刷新…':billError?'重试账单':'刷新账单'}</button></div></div>
+        <div className="home-card-body" tabIndex={0} role="region" aria-label="本月支出明细">
         {!report&&billLoading&&<p role="status">正在读取本月账单…</p>}
         {!report&&billError&&<p role="alert">{billError}</p>}
         {report&&<>
@@ -108,10 +110,12 @@ export default function FinancialOverview({userId,revision,accounts,subscription
             </ExplanationPopover>
           </div>}
         </>}
+        </div>
         <button className="text-button home-card-link home-destination" data-destination="insights" onClick={()=>onNavigate('insights')}>查看账单洞察 →</button>
       </article>
       <article className="card home-data-card"><div className="section-heading"><h2>订阅与下次扣款</h2>{!sourceState&&<span>{active.length} 项生效中</span>}</div>
-        {sourceState || (active.length?active.map(item=><div className="home-data-row" key={item.subscription_id}><div><strong className="home-subscription-name">↻ {item.merchant_name}</strong><small>计划 {beijingTime(item.next_charge_at)}</small></div><strong className="home-money">{money(item.amount_fen/100)}</strong></div>):<p className="hint">暂无生效中的订阅</p>)}
+        <div className="home-card-body" tabIndex={0} role="region" aria-label="订阅与下次扣款列表">{sourceState || (active.length?active.map(item=><div className="home-data-row" key={item.subscription_id}><div><strong className="home-subscription-name">↻ {item.merchant_name}</strong><small>计划 {beijingTime(item.next_charge_at)}</small></div><strong className="home-money">{money(item.amount_fen/100)}</strong></div>):<p className="hint">暂无生效中的订阅</p>)}
+        </div>
         <button className="text-button home-card-link home-destination" data-destination="subscriptions" onClick={()=>onNavigate('subscriptions')}>管理订阅 →</button>
       </article>
     </div>

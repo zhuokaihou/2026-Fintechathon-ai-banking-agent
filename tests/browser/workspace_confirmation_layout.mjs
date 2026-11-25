@@ -17,7 +17,7 @@ const assetSummary={
 };
 const task={task_id:'layout-task',phase:'AWAITING_CONFIRMATION',message:'请核对转账信息并确认',state_version:1,allowed_actions:['confirm','cancel'],operation:{from_account:'A1',to_account:'A2',amount:15,note:'布局验证'},confirmation_card:{from_account:'A1',recipient_name:'演示收款人',amount:15,note:'布局验证',risk_level:'yellow'}};
 const cards=Array.from({length:4},(_,i)=>({card_id:'C'+i,account_id:'A1',account_label:'演示账户',card_type:'DEBIT',is_virtual:true,card_number:'62220000'+i,status:'ACTIVE',single_txn_limit_fen:10000,daily_txn_limit_fen:50000,online_enabled:true,atm_enabled:true,overseas_enabled:false,contactless_enabled:true}));
-const subscriptions=Array.from({length:5},(_,i)=>({subscription_id:'S'+i,merchant_name:'演示订阅'+i,debit_account_label:'演示账户',amount:15,status:'ACTIVE',next_charge_at:'2026-11-15T00:00:00Z'}));
+const subscriptions=Array.from({length:5},(_,i)=>({subscription_id:'S'+i,merchant_name:'演示订阅'+i,debit_account_id:'A1',debit_account_label:'演示账户',amount:15,amount_fen:1500,currency:'CNY',billing_cycle:'MONTHLY',status:'ACTIVE',next_charge_at:'2026-11-15T00:00:00Z'}));
 const payment={payment_request_id:'R1',payer_user_id:'LAYOUT',requester_user_id:'SHOP',requester_name:'测试花店',amount:15,status:'ACCEPTED',created_at:'2026-11-15T00:00:00Z',state_version:2};
 const pendingCakeOrder={order_id:'ORDER-R1',product_name:'测试蛋糕',quantity:1,total:15,status:'PENDING_PAYMENT',payment_request_id:'R1',created_at:'2026-11-15T00:00:00Z'};
 const paymentTask={...task,task_id:'payment-task'};
@@ -101,7 +101,7 @@ try{
   const page=await browser.newPage({viewport:{width,height:1000}});const errors=[],writes=[];
   let voiceReady=true;
   let riskAssessment=null;
-  let billGate,assetGate,auditGate,returnsGate,calendarGate,billFailure=false,spend=0,assets=assetSummary;
+  let billGate,assetGate,auditGate,returnsGate,calendarGate,cancellationPreviewGate,billFailure=false,spend=0,assets=assetSummary;
   const calendarItems=[{
     event_id:'calendar-before',title:'已加载日程',description:'布局验证',location:'',
     starts_at:new Date().toISOString(),ends_at:null,all_day:false,recurring:false,source:'manual',
@@ -216,7 +216,7 @@ try{
    if(p.endsWith('/tasks/conversations/legacy-fixture'))return json({task:{...task,task_id:'legacy-transfer',message:'旧会话中的原转账任务',allowed_actions:['confirm','cancel','modify']}});
    if(p.endsWith('/transactions/history'))return json(Array.from({length:7},(_,i)=>({tx_id:'T'+i,type:'transfer_out',amount:15,status:'SUCCESS',timestamp:'2026-10-30T12:00:00Z',counterparty:'演示对方',note:'演示流水'})));
    if(p.endsWith('/subscriptions'))return json(subscriptions);
-   if(p.endsWith('/cancel-preview'))return json({subscription:subscriptions[0],confirmation_token:'preview-only',expires_at:'2026-11-01T00:00:00Z'});
+   if(p.endsWith('/cancel-preview')){await cancellationPreviewGate;return json({subscription:subscriptions[0],confirmation_token:'preview-only',expires_at:'2026-11-01T00:00:00Z'});}
    if(p.endsWith('/cards/operations'))return json({operation_id:'OP',action:'card_lock',card_id:'C0',permission_level:'yellow',message:'演示确认',changes:[],expires_at:'2026-11-01T00:00:00Z',allowed_actions:['confirm','cancel']});
    if(p.endsWith('/cards'))return json(cards);
    if(p.endsWith('/totp/status'))return json({enabled:false});
@@ -321,6 +321,12 @@ try{
     const [left,right] = [...overview.children].map(bounds);
     return {left,right,ledger:bounds(document.querySelector('.overview-ledger'))};
   });
+  const overviewPanels=page.locator('.financial-overview .home-data-card,.financial-overview .asset-summary-hero,.overview-ledger');
+  const overviewHeights=await overviewPanels.evaluateAll(items=>items.map(item=>item.getBoundingClientRect().height));
+  assert.equal(overviewHeights.length,5);
+  assert.ok(overviewHeights.every(height=>height===440),'Overview panels keep equal fixed heights');
+  const subscriptionScroll=page.getByRole('region',{name:'订阅与下次扣款列表'});
+  assert.ok(await subscriptionScroll.evaluate(element=>element.scrollHeight>element.clientHeight),'Subscription overflow stays inside its panel');
   assert.ok(homeLayout.right.left > homeLayout.left.left);
   assert.ok(Math.abs(homeLayout.right.top - homeLayout.left.top) < 1);
   assert.ok(homeLayout.ledger.top > Math.max(homeLayout.left.bottom,homeLayout.right.bottom));
@@ -486,12 +492,27 @@ try{
   assert.ok((await rect(page.locator('.card-list > li').nth(1))).y>(await rect(row.locator('.subscription-confirm'))).y);
   await page.screenshot({path:`.deps/workspace-redesign/cards-${width}.png`,fullPage:true});
   await page.locator('.bank-sidebar [data-destination="subscriptions"]').click();
-  const sub=page.locator('.subscription-card > .history > li').first();await sub.getByRole('button',{name:'取消订阅',exact:true}).click();
-  await sub.getByRole('button',{name:'确认取消',exact:true}).waitFor();
-  assert.ok((await rect(page.locator('.subscription-card > .history > li').nth(1))).y>(await rect(sub.locator('.subscription-confirm'))).y);
+  const sub=page.locator('.subscription-grid > li').first();
+  const subscriptionLayout=await page.locator('.subscription-grid > li').evaluateAll(items=>items.map(item=>({top:item.getBoundingClientRect().top+scrollY,height:item.getBoundingClientRect().height})));
+  const assertSubscriptionLayout=async()=>assert.deepEqual(await page.locator('.subscription-grid > li').evaluateAll(items=>items.map(item=>({top:item.getBoundingClientRect().top+scrollY,height:item.getBoundingClientRect().height}))),subscriptionLayout);
+  let releaseCancellationPreview;
+  cancellationPreviewGate=new Promise(resolve=>{releaseCancellationPreview=resolve;});
+  await sub.getByRole('button',{name:'取消订阅',exact:true}).click();
+  await sub.getByRole('button',{name:'正在核对…',exact:true}).waitFor();
+  assert.ok(await sub.getByRole('button',{name:'正在核对…',exact:true}).isDisabled());
+  await assertSubscriptionLayout();
+  releaseCancellationPreview();
+  await sub.getByRole('button',{name:'确认取消',exact:true}).waitFor({state:'visible'});
+  await page.waitForFunction(()=>!document.querySelector('.subscription-confirmation-overlay [disabled]'));
+  const outer=await rect(sub),overlay=await rect(sub.locator('.subscription-confirmation-overlay'));
+  assert.ok(Math.abs(overlay.x-outer.x-1)<0.5 && Math.abs(overlay.width-outer.width+2)<0.5,'Confirmation background fills the card inside its border');
+  await assertSubscriptionLayout();
+  assert.ok(await sub.locator('.subscription-face').evaluate(el=>el.inert));
   await sub.getByRole('button',{name:'返回',exact:true}).click();
+  await assertSubscriptionLayout();
   await sub.getByRole('button',{name:'模拟扣费',exact:true}).click();await sub.getByRole('button',{name:'确认模拟扣费',exact:true}).waitFor();
-  assert.equal(await page.locator('.subscription-card .subscription-confirm').count(),1);
+  assert.equal(await page.locator('.subscription-workspace .subscription-confirm').count(),1);
+  await assertSubscriptionLayout();
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   if (width === 1600) {
     const nav = section => page.locator('.bank-sidebar [data-destination="' + section + '"]');

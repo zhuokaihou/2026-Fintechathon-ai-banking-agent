@@ -24,6 +24,7 @@ import FinancialOverview from './components/FinancialOverview';
 import WorkspaceTabs from './components/WorkspaceTabs';
 import './homeWorkspace.css';
 import './subscriptions.css';
+import SubscriptionWorkspace, { SubscriptionConfirmation } from './components/SubscriptionWorkspace';
 import './cards.css';
 import './transfers.css';
 import {flushSync} from 'react-dom';
@@ -133,9 +134,8 @@ function App() {
   },[user?.user_id,workspaceRetry]);
   const [paymentRequests, setPaymentRequests] = useState<bank.PaymentRequest[]>([]);
   const [subscriptions, setSubscriptions] = useState<bank.Subscription[]>([]);
-  const [showCancelledSubscriptions, setShowCancelledSubscriptions] = useState(false);
   const activeSubscriptions = subscriptions.filter(item => item.status === 'ACTIVE');
-  const cancelledSubscriptions = subscriptions.filter(item => item.status === 'CANCELLED');
+  const [subscriptionError, setSubscriptionError] = useState<{ id: string; message: string } | null>(null);
   const [pendingSubscription, setPendingSubscription] = useState<bank.Subscription | null>(null);
   const [pendingChargeSubscription, setPendingChargeSubscription] = useState<bank.Subscription | null>(null);
   const [subscriptionCancellationToken, setSubscriptionCancellationToken] = useState('');
@@ -254,7 +254,7 @@ function App() {
   useEffect(() => {
     setSelectedSubscriptionId(current => subscriptions.some(item => item.subscription_id === current && item.status === 'ACTIVE') ? current : undefined);
   }, [subscriptions]);
-  useEffect(() => { setShowCancelledSubscriptions(false);setBillNavigation(undefined); }, [user?.user_id]);
+  useEffect(() => { setBillNavigation(undefined); }, [user?.user_id]);
   const [billNavigation,setBillNavigation]=useState<{id:string;target:BillResultTarget;action?:NovaBillAction}>();
   const [billPageContext, setBillPageContext] = useState<NovaPageContext>({ version: 1, page: 'insights' });
   const [thirdPartyPageContext, setThirdPartyPageContext] = useState<NovaPageContext>({ version: 1, page: 'thirdParty' });
@@ -319,14 +319,6 @@ function App() {
     if (focusWorkspaceTarget(target, region)) setTransferFocus(undefined);
   }, [transferFocus, transferTab, agentExpanded, appView, bankingSection, highlightedPaymentRequest, paymentRequests, overviewLoading]);
 
-  useEffect(() => {
-    if (!subscriptionFocusId || agentExpanded || appView !== 'banking' || bankingSection !== 'subscriptions') return;
-    const row = document.getElementById('subscription-' + subscriptionFocusId);
-    if (!row && overviewLoading) return;
-    const target = row?.querySelector<HTMLElement>('.workbench-inline-panel') ?? row ?? document.getElementById('workspace-title');
-    if (focusWorkspaceTarget(target)) setSubscriptionFocusId(undefined);
-  }, [subscriptionFocusId, agentExpanded, appView, bankingSection, subscriptions, showCancelledSubscriptions, pendingSubscription, overviewLoading]);
-
   useManualPrefill(['transfer','collection','payment_request','subscription'],({key,draft,task,handoff={}})=>{
     const text=(value:unknown)=>typeof value==='string'?value:'';
     const known=(id:unknown)=>typeof id==='string'&&accounts.some(account=>account.account_id===id);
@@ -379,7 +371,6 @@ function App() {
         const target = subscriptions.find(item => item.subscription_id === id);
         setSelectedSubscriptionId(id);
         setSubscriptionFocusId(id);
-        if (target?.status === 'CANCELLED') setShowCancelledSubscriptions(true);
         if (!target) setStatus('找不到这项订阅，请刷新后重试。');
       }
     }
@@ -695,38 +686,36 @@ function App() {
 
   const confirmSubscriptionCancellation = async () => {
     if (!pendingSubscription || !subscriptionCancellationToken || isActing) return;
-    setIsActing(true); setStatus('');
+    setIsActing(true); setStatus(''); setSubscriptionError(null);
     try {
       const updated = await bank.cancelSubscription(pendingSubscription, subscriptionCancellationToken);
       setSubscriptions(items => items.map(item => item.subscription_id === updated.subscription_id ? updated : item));
       setPendingSubscription(null); setSubscriptionCancellationToken('');
-      setStatus(`已取消 ${updated.merchant_name} 订阅，后续不会再自动扣费`);
       await load();
-    } catch (error) { setStatus(message(error)); }
+    } catch (error) { setSubscriptionError({ id: pendingSubscription.subscription_id, message: message(error) }); }
     finally { setIsActing(false); }
   };
 
   const restoreSubscriptionForTesting = async (subscription: bank.Subscription) => {
     if (isActing) return;
-    setIsActing(true); setStatus('');
+    setIsActing(true); setStatus(''); setSubscriptionError(null);
     try {
       const updated = await bank.restoreSubscriptionForTesting(subscription);
       setSubscriptions(items => items.map(item => item.subscription_id === updated.subscription_id ? updated : item));
-      setStatus(`测试专用：已恢复 ${updated.merchant_name} 订阅，未扣款，计划扣费日期保持不变`);
       await load();
-    } catch (error) { setStatus(message(error)); }
+    } catch (error) { setSubscriptionError({ id: subscription.subscription_id, message: message(error) }); }
     finally { setIsActing(false); }
   };
 
   const confirmSubscriptionCharge = async () => {
     if (!pendingChargeSubscription || !subscriptionChargeId || isActing) return;
-    setIsActing(true); setStatus('');
+    setIsActing(true); setStatus(''); setSubscriptionError(null);
     try {
       const result = await bank.simulateSubscriptionCharge(pendingChargeSubscription, subscriptionChargeId);
       setSubscriptions(items => items.map(item => item.subscription_id === result.subscription.subscription_id ? result.subscription : item));
-      setPendingChargeSubscription(null); setSubscriptionChargeId(''); setStatus(result.message);
+      setPendingChargeSubscription(null); setSubscriptionChargeId('');
       await load();
-    } catch (error) { setStatus(message(error)); }
+    } catch (error) { setSubscriptionError({ id: pendingChargeSubscription.subscription_id, message: message(error) }); }
     finally { setIsActing(false); }
   };
 
@@ -971,7 +960,7 @@ function App() {
       <div className="bank-workspace">
         <header className="bank-topbar"><div><BeijingClock /><h1 className="workspace-label" id="workspace-title" tabIndex={-1}>{desktopLayout && workbenchCovered ? 'NOVA 银行智能体' : appView === 'thirdParty' ? '生活服务' : ({home:'财务概览',transfer:'转账与收款',insights:'账单洞察',cards:'卡片管理',subscriptions:'订阅管理',scheduled:'定时任务',wealth:'理财',audit:'操作记录'} as Record<BankingSection,string>)[bankingSection]}</h1>{desktopLayout && workbenchCovered && visibleReference && <small className="nova-reference-context">参考工作台：{visibleReference}</small>}</div><div className="top-actions"><div className="nova-header-slot" ref={setNovaControls} /><button id="nova-toggle" className="agent-button" aria-expanded={desktopLayout ? novaExpanded : agentOpen} aria-controls="nova-panel" title={desktopLayout ? (novaExpanded ? '切换为侧边对话，查看财务概览' : '展开 NOVA 对话') : (agentOpen ? '收起 NOVA 对话' : '打开 NOVA 对话')} onClick={switchAgentMode}>{(desktopLayout ? novaExpanded : agentOpen) ? '收起 NOVA' : '展开 NOVA'}</button><button className="icon-button auth-enroll-button" disabled={isActing} onClick={openEnroll} aria-label={totpEnabled ? '已绑定验证器' : '绑定验证器'} title={totpEnabled ? '已绑定验证器' : '绑定验证器'}>⌾</button><button className="profile-button" onClick={signOut} title="退出登录" aria-label="退出登录">{user.name.slice(0,1)}</button></div></header>
         <SecurityNotice userId={user.user_id} />
-        {status && <p className="notice global-notice">{status}</p>}
+        {status && !(appView === 'banking' && bankingSection === 'subscriptions') && <p className="notice global-notice">{status}</p>}
         <div className="workspace-content" ref={setWorkbenchInert}>
         {appView==='banking'&&bankingSection==='wealth'&&import.meta.env.DEV&&import.meta.env.VITE_B6_BROWSER_TEST==='true'&&<p className="notice" role="status">B6 理财验收环境 · 固定方案与独立账户</p>}
         {appView === 'thirdParty' ? <Suspense fallback={<section className="card"><p>正在加载第三方服务…</p></section>}>
@@ -1070,35 +1059,27 @@ function App() {
           </section>
         </div>}
     {bankingSection === 'cards' && <><Suspense fallback={<section className="card"><p>正在加载卡片管理…</p></section>}><CardManagement key={user.user_id} accounts={accounts} revision={bankRevision} onActivity={load} selectedCardId={selectedCardId} onSelectCard={setSelectedCardId} pendingOperationId={pendingCardOperationId} onPendingHandled={() => setPendingCardOperationId(undefined)} /></Suspense></>}
-    {bankingSection === 'subscriptions' && <><section className="card subscription-card">
-
-      {overviewError && !subscriptions.length ? <p role="alert">{overviewError} <button className="secondary" onClick={() => void load()}>重试</button></p> : overviewLoading && !subscriptions.length ? <p role="status">正在读取订阅…</p> : activeSubscriptions.length === 0 ? <p className="hint">暂无生效中的订阅</p> : <ul className="history">{activeSubscriptions.map(subscription => {
+    {bankingSection === 'subscriptions' && <SubscriptionWorkspace subscriptions={subscriptions} loading={overviewLoading} error={overviewError} onRetry={() => void load()}
+      focusId={subscriptionFocusId} focusEnabled={!agentExpanded && appView === 'banking'} onFocused={() => setSubscriptionFocusId(undefined)}
+      renderSubscription={(subscription, highlighted) => {
         const active = subscription.status === 'ACTIVE';
-        return <li key={subscription.subscription_id} id={'subscription-' + subscription.subscription_id} tabIndex={-1} className={selectedSubscriptionId === subscription.subscription_id ? 'nova-selected-row' : undefined}><span><strong>{subscription.merchant_name}</strong><small>{subscription.debit_account_label} · 每月 {formatYuan(subscription.amount)}</small><small>{active ? `计划扣费：${beijingTime(subscription.next_charge_at)}` : `已于 ${subscription.cancelled_at ? beijingTime(subscription.cancelled_at) : '-'} 取消`}</small>{subscription.source_transaction_id && <small>识别依据：已有历史扣费</small>}</span><div className="subscription-action"><strong className={active ? 'in' : 'hint'}>{active ? '生效中' : '已取消'}</strong>{active ? <><button disabled={isActing} onClick={() => { setPendingSubscription(null); setPendingChargeSubscription(subscription); setSubscriptionChargeId(newId()); }}>模拟扣费</button><button className="secondary" disabled={isActing} onClick={async () => {
-          setIsActing(true); setPendingSubscription(null); setSubscriptionCancellationToken('');
+        const confirming = pendingSubscription?.subscription_id === subscription.subscription_id || pendingChargeSubscription?.subscription_id === subscription.subscription_id;
+        const operationError = subscriptionError?.id === subscription.subscription_id ? subscriptionError.message : undefined;
+        return <li key={subscription.subscription_id} id={'subscription-' + subscription.subscription_id} tabIndex={-1} className={[selectedSubscriptionId === subscription.subscription_id ? 'nova-selected-row' : '', highlighted ? 'subscription-date-selected' : '', confirming ? 'subscription-confirming' : ''].join(' ')}><div className="subscription-face" aria-hidden={confirming || undefined} {...(confirming ? { inert: '' } : {})}><span className="subscription-monogram" aria-hidden="true">{subscription.merchant_name.slice(0, 1)}</span><span className="subscription-info"><strong>{subscription.merchant_name}</strong><b className="subscription-price">{formatYuan(subscription.amount)}<small> / 月</small></b><small>扣费账户：{subscription.debit_account_label}</small><small>{active ? `计划扣费：${beijingTime(subscription.next_charge_at)}` : `已于 ${subscription.cancelled_at ? beijingTime(subscription.cancelled_at) : '-'} 取消`}</small>{subscription.source_transaction_id && <small>识别依据：已有历史扣费</small>}</span><div className="subscription-action"><strong className={active ? 'in' : 'hint'}>{active ? '生效中' : '已取消'}</strong>{active ? <><button disabled={isActing} onClick={() => { setPendingSubscription(null); setPendingChargeSubscription(subscription); setSubscriptionChargeId(newId()); }}>模拟扣费</button><button className="secondary" disabled={isActing} onClick={async () => {
+          setIsActing(true); setSubscriptionError(null); setPendingSubscription(subscription); setSubscriptionCancellationToken('');
           setPendingChargeSubscription(null); setSubscriptionChargeId('');
           try {
             const preview = await bank.previewSubscriptionCancellation(subscription);
             setPendingSubscription(preview.subscription);
             setSubscriptionCancellationToken(preview.confirmation_token);
-          } catch (error) { setStatus(message(error)); }
+          } catch (error) { setSubscriptionError({ id: subscription.subscription_id, message: message(error) }); }
           finally { setIsActing(false); }
-        }}>取消订阅</button></> : <small>不会继续扣费</small>}</div>{(pendingSubscription?.subscription_id === subscription.subscription_id || pendingChargeSubscription?.subscription_id === subscription.subscription_id) && <div className="workbench-inline-panel">
-      {pendingSubscription?.subscription_id === subscription.subscription_id && <div className="subscription-confirm"><p><strong>确认取消 {pendingSubscription.merchant_name}？</strong></p><p>扣费账户：{pendingSubscription.debit_account_label} · 每月 {formatYuan(pendingSubscription.amount)}<br />计划扣费：{beijingTime(pendingSubscription.next_charge_at)}</p><p className="hint">取消后将停止自动扣费。</p><div className="confirm"><button className="secondary" disabled={isActing} onClick={() => { setPendingSubscription(null); setSubscriptionCancellationToken(''); }}>返回</button><button disabled={isActing} onClick={confirmSubscriptionCancellation}>{isActing ? '正在取消…' : '确认取消'}</button></div></div>}
+        }}>取消订阅</button></> : <button className="secondary" disabled={isActing} onClick={() => restoreSubscriptionForTesting(subscription)}>恢复订阅（测试专用）</button>}</div></div>{confirming && <SubscriptionConfirmation label={`${subscription.merchant_name}操作确认`} returnFocusLabel={pendingSubscription?.subscription_id === subscription.subscription_id ? '取消订阅' : '模拟扣费'} busy={isActing} onBack={() => { setPendingSubscription(null); setSubscriptionCancellationToken(''); setPendingChargeSubscription(null); setSubscriptionChargeId(''); setSubscriptionError(null); }}>
+      {pendingSubscription?.subscription_id === subscription.subscription_id && <div className="subscription-confirm"><p><strong>确认取消 {pendingSubscription.merchant_name}？</strong></p><p>扣费账户：{pendingSubscription.debit_account_label} · 每月 {formatYuan(pendingSubscription.amount)}<br />计划扣费：{beijingTime(pendingSubscription.next_charge_at)}</p><p className="hint">取消后将停止自动扣费。</p><div className="confirm"><button className="secondary" disabled={isActing} onClick={() => { setPendingSubscription(null); setSubscriptionCancellationToken(''); }}>返回</button><button disabled={isActing || !subscriptionCancellationToken} onClick={confirmSubscriptionCancellation}>{isActing ? (subscriptionCancellationToken ? '正在取消…' : '正在核对…') : '确认取消'}</button></div></div>}
       {pendingChargeSubscription?.subscription_id === subscription.subscription_id && <div className="subscription-confirm"><p><strong>模拟扣除 {pendingChargeSubscription.merchant_name} {formatYuan(pendingChargeSubscription.amount)}？</strong></p><p className="hint">将从演示账户扣除本期金额，并把下次扣费日顺延一个月。</p><div className="confirm"><button className="secondary" disabled={isActing} onClick={() => { setPendingChargeSubscription(null); setSubscriptionChargeId(''); }}>返回</button><button disabled={isActing} onClick={confirmSubscriptionCharge}>{isActing ? '正在扣费…' : '确认模拟扣费'}</button></div></div>}
-</div>}</li>;
-      })}</ul>}
-      {cancelledSubscriptions.length > 0 && <div className="cancelled-subscriptions">
-        <label className="hint"><input type="checkbox" checked={showCancelledSubscriptions} onChange={event => setShowCancelledSubscriptions(event.target.checked)} aria-controls="cancelled-subscription-list" aria-expanded={showCancelledSubscriptions} /> 显示已取消订阅（{cancelledSubscriptions.length}）</label>
-        {showCancelledSubscriptions && <div id="cancelled-subscription-list">
-          <p className="hint">恢复后沿用原计划扣费日。</p>
-          <ul className="history">{cancelledSubscriptions.map(subscription => <li key={subscription.subscription_id} id={'subscription-' + subscription.subscription_id} tabIndex={-1}>
-            <span><strong>{subscription.merchant_name}</strong><small>{subscription.debit_account_label} · 每月 {formatYuan(subscription.amount)}</small><small>已于 {subscription.cancelled_at ? beijingTime(subscription.cancelled_at) : '-'} 取消</small>{subscription.source_transaction_id && <small>识别依据：已有历史扣费</small>}</span>
-            <div className="subscription-action"><strong className="hint">已取消</strong><small>不会继续扣费</small><button className="secondary" disabled={isActing} onClick={() => restoreSubscriptionForTesting(subscription)}>恢复订阅（测试专用）</button></div>
-          </li>)}</ul>
-        </div>}
-      </div>}
-    </section></>}
+{operationError && <p className="subscription-operation-error" role="alert">{operationError}</p>}</SubscriptionConfirmation>}{operationError && !confirming && <p className="subscription-operation-error" role="alert">{operationError}</p>}</li>;
+
+      }} />}
     </>}
         </div>
       </div>
