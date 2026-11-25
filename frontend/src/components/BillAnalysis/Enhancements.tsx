@@ -1,6 +1,7 @@
 import ExplanationPopover from '../ExplanationPopover';
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import ReactECharts from './Chart';
+import {cashflowLineStyles} from './cashflowChartStyle';
 import * as echarts from 'echarts/core';
 import {ForecastHistory} from './Decisions';
 import {fromBeijingInput} from '../../utils/time';
@@ -104,13 +105,15 @@ export function CashflowPanel({ accountId, revision, onSaved }: { accountId: str
       <p className="hint">{data.calibration?.reason} · 消费校准系数 {data.calibration?.factor||1}</p>
       <p>当前占款 {money(data.held_fen)} · 计划流出 {money(data.planned_outflow_fen)} · 历史收入估计 {money(data.estimated_income_fen)} · 周期支出估计 {money(data.estimated_recurring_spending_fen)} · 日常消费估计 {money(data.estimated_variable_spending_fen)}</p>
       <p className={data.first_negative_date ? 'notice' : 'hint'}>{data.first_negative_date ? `基准路径在 ${data.first_negative_date} 首次低于零，建议核对计划和估计。` : '基准预测中的日末余额均不低于零。'}</p>
-      <div className="cashflow-chart"><ReactECharts echarts={echarts} style={{ height: 310 }} option={{ animation: false, aria: { enabled: true, description: `未来${data.days}天现金流估计，金额人民币元。基准期末${money(data.baseline_end_fen)}，假设情景期末${money(data.scenario_end_fen)}。` }, tooltip: { trigger: 'axis', valueFormatter: (v: number) => money(v) }, legend: { data: ['基准估计', '假设情景', '仅计划', '历史高支出', '历史低支出'], bottom: 0 }, grid: { left: 75, right: 15, bottom: 65, top: 25 }, xAxis: { type: 'category', data: data.timeline.map(p => p.date.slice(5)) }, yAxis: { type: 'value', axisLabel: { formatter: (v: number) => `¥${v / 100}` } }, series: [
-        { name: '基准估计', type: 'line', data: data.timeline.map(p => p.baseline_balance_fen), showSymbol: false },
-        { name: '假设情景', type: 'line', data: data.timeline.map(p => p.scenario_balance_fen), showSymbol: false },
-        { name: '仅计划', type: 'line', data: data.timeline.map(p => p.planned_balance_fen), showSymbol: false, lineStyle: { type: 'dashed' } },
-        { name: '历史高支出', type: 'line', data: data.timeline.map(p => p.historical_low_balance_fen), showSymbol: false, lineStyle: { type: 'dotted', opacity: .5 } },
-        { name: '历史低支出', type: 'line', data: data.timeline.map(p => p.historical_high_balance_fen), showSymbol: false, lineStyle: { type: 'dotted', opacity: .5 } },
-      ], color: ['#ad490d', '#087785', '#815ac0', '#bc5b7f', '#5475aa'] }} /></div>
+      <div className="cashflow-chart"><ReactECharts echarts={echarts} style={{ height: 310 }} option={{ animation: false, aria: { enabled: true, description: `未来${data.days}天现金流估计，金额人民币元。基准期末${money(data.baseline_end_fen)}，假设情景期末${money(data.scenario_end_fen)}。` }, tooltip: { trigger: 'axis', valueFormatter: (v: number) => money(v) }, legend: { bottom: 0 }, grid: { left: 75, right: 15, bottom: 65, top: 25 }, xAxis: { type: 'category', data: data.timeline.map(p => p.date.slice(5)) }, yAxis: { type: 'value', axisLabel: { formatter: (v: number) => `¥${v / 100}` } }, series: ([
+        ['基准估计', 'baseline_balance_fen'],
+        ['假设情景', 'scenario_balance_fen'],
+        ['仅已知计划', 'planned_balance_fen'],
+        ['历史高支出', 'historical_low_balance_fen'],
+        ['历史低支出', 'historical_high_balance_fen'],
+      ] as const).map(([name, field]) => ({ name, type: 'line', data: data.timeline.map(point => point[field]),
+        showSymbol: false, itemStyle: { color: cashflowLineStyles[name].color }, lineStyle: cashflowLineStyles[name],
+      })) }} /></div>
       <details className="insight-evidence"><summary>计划与估计依据 · {data.events.length} 项</summary>{data.events.map((e, i) => <p key={`${e.reference_id}-${i}`}>{time(e.at)} · {e.label} · {money(e.amount_fen)}{e.excluded_in_scenario && ' · 本次假设排除'}<small>{['salary_estimate', 'recurring_estimate'].includes(e.source) ? `历史周期估计，依据 ${e.evidence_tx_ids.length} 笔流水` : e.source==='scenario'?'本次预测假设':'当前已保存计划，尚未执行'}</small></p>)}{data.spending_baselines.map(b => <p key={b.category}>{labels[b.category]}：{b.sample_count} 笔／{b.observed_months} 个月样本，日均约 {money(b.daily_fen)}；本期基准 {money(b.estimated_total_fen)}，假设 {money(b.scenario_total_fen)}。</p>)}</details>
       <ForecastHistory scenario={data.scenario} dirty={!!error||!!dirty} refreshing={busy} mode="save" onSaved={onSaved}/>
       {data.notices.length > 0 && <ExplanationPopover label="预测方法与数据说明" wide><ul>{data.notices.map(n => <li key={n}>{n}</li>)}</ul></ExplanationPopover>}

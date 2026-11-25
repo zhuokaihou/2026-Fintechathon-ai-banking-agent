@@ -9,18 +9,23 @@ import {useWealthChoices} from './formOptions';
 
 type HoldingInput={mode:string;value:string;redemption:string};
 /** serverInputs/onInputCommit：聊天赎回卡上每只持仓的输入存在卡片里，本人与模型改的是同一份，填写表按卡片显示。 */
-export default function RedemptionDialog({rows,contextId,fixtureOnly,blockedAccounts=[],sessionId,onCompleted,onClose,onActivity,onPrepared,inline=false,initialInput,novaTaskId,autoPrepare=false,serverInputs,onInputCommit}:{
+export default function RedemptionDialog({rows,contextId,fixtureOnly,blockedAccounts=[],sessionId,onCompleted,onClose,onActivity,onPrepared,inline=false,initialInput,initialInputs,novaTaskId,autoPrepare=false,serverInputs,onInputCommit}:{
+  initialInputs?:Record<string,Record<string,string>>;
   serverInputs?:Record<string,Record<string,string>>;onInputCommit?:(key:string,input:HoldingInput)=>void;
   autoPrepare?:boolean;inline?:boolean;initialInput?:{mode:string;value:string;redemption:string};novaTaskId?:string;onPrepared?:(id:string)=>Promise<void>;rows:w.PositionRow[];contextId:string;fixtureOnly:boolean;blockedAccounts?:string[];sessionId?:string;onCompleted?:(message:string)=>void;onClose:()=>void;onActivity:()=>void
 }){
   // 输入方式的选项与模型写卡字段 input_mode 同源（统一选项定义）。
   const inputMethods=useWealthChoices('input_mode');
-  const fromServer=()=>Object.fromEntries(Object.entries(serverInputs??{}).map(([key,value])=>[key,{mode:value.mode??'units',value:value.value??'',redemption:'standard'}]));
-  const [inputs,setInputs]=useState<Record<string,HoldingInput>>(()=>serverInputs?fromServer():initialInput?Object.fromEntries(rows.map(r=>[r.position_key,{...initialInput}])):{});
+  const normalizeInputs=(entries:Record<string,Record<string,string>>)=>Object.fromEntries(Object.entries(entries).map(([key,value])=>[key,{mode:value.mode??'units',value:value.value??'',redemption:'standard'}]));
+  const [inputs,setInputs]=useState<Record<string,HoldingInput>>(()=>{
+    const savedInputs=serverInputs??initialInputs;
+    if(savedInputs)return normalizeInputs(savedInputs);
+    return initialInput?Object.fromEntries(rows.map(row=>[row.position_key,{...initialInput}])):{};
+  });
   const editing=useRef<string|null>(null);
   const serverKey=JSON.stringify(serverInputs??null);
   // 卡片上的输入变了（模型写入或本人在别处修改），填写表随之更新；正在输入的那一项保留本地内容。
-  useEffect(()=>{if(!serverInputs)return;const next=fromServer();setInputs(current=>editing.current&&current[editing.current]?{...next,[editing.current]:current[editing.current]}:next);
+  useEffect(()=>{if(!serverInputs)return;const next=normalizeInputs(serverInputs);setInputs(current=>editing.current&&current[editing.current]?{...next,[editing.current]:current[editing.current]}:next);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   },[serverKey]);
   const emptyInput: HoldingInput = {mode:'units',value:'',redemption:'standard'};
@@ -79,7 +84,7 @@ export default function RedemptionDialog({rows,contextId,fixtureOnly,blockedAcco
         {blockedAccounts.includes(row.account_id)&&<p>该账户已有人工接管或暂停任务，暂不可发起赎回。</p>}
       </article>;})}
       <button disabled={busy||!rows.length||rows.some(row=>!inputs[row.position_key]?.value||row.disclosure_version==null||blockedAccounts.includes(row.account_id))} onClick={()=>void prepare()}>{busy?'正在核对全部赎回…':`统一核对${rows.length}只赎回`}</button>
-    </AgentStepCard>:<><h3>核对全部赎回</h3><p>以下逐笔列出份额、预计到账和披露；只需一次本人确认与验证码。部分失败时按原操作号核对，不自动撤销已成功赎回。</p><PlanExecution key={result.plan.plan_id} plan={result.plan} initialPreview={result.preview} onActivity={onActivity} onCompleted={message=>{steps?.complete('trade');onCompleted?.(message);}}/></>}
+    </AgentStepCard>:<><h3>核对全部赎回</h3><PlanExecution key={result.plan.plan_id} plan={result.plan} initialPreview={result.preview} onActivity={onActivity} onCompleted={message=>{steps?.complete('trade');onCompleted?.(message);}}/></>}
     {error&&<p role="alert">{error}</p>}{inline&&<button className="secondary" disabled={busy} onClick={onClose}>收起赎回卡片</button>}
   </section></Modal>;
 }

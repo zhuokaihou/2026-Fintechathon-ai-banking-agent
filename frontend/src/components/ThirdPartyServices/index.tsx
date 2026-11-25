@@ -2,7 +2,7 @@ import {focusWorkspaceTarget} from '../../utils/workspaceFocus';
 import Modal from '../Modal';
 import WorkspaceTabs from '../WorkspaceTabs';
 import { beijingTime } from '../../utils/time';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import * as flowerShop from '../../services/flowerShop';
 import * as cakeShop from '../../services/cakeShop';
 import Calendar from '../Calendar';
@@ -17,8 +17,9 @@ type ServiceTab = typeof services[number][0];
 interface Props {
   requestedTab?: { tab: ServiceTab };
   revision: number;
+  scheduledTasks: ReactNode;
   onContextChange?: (context: NovaPageContext) => void;
-  onGoBank: (paymentRequestId?: string) => void;
+  onGoBank: (paymentRequestId?: string, accountId?: string) => void;
 }
 
 const newId = () => crypto.randomUUID?.() ?? `shop-${Date.now()}-${Math.random()}`;
@@ -40,8 +41,8 @@ const statusText: Record<flowerShop.FlowerOrder['status'], string> = {
   PARTIALLY_REFUNDED: '部分退款',
 };
 
-export default function ThirdPartyServices({ revision, onGoBank, onContextChange, requestedTab }: Props) {
-  const [tab, setTab] = useState<ServiceTab>(requestedTab?.tab ?? 'flower');
+export default function ThirdPartyServices({ revision, onGoBank, onContextChange, requestedTab, scheduledTasks }: Props) {
+  const [tab, setTab] = useState<ServiceTab>(requestedTab?.tab ?? 'calendar');
   useEffect(()=>{if(requestedTab)setTab(requestedTab.tab);},[requestedTab]);
   useEffect(() => {
     if (tab !== 'calendar') onContextChange?.({ version: 1, page: 'thirdParty', shop: { shop: tab } });
@@ -52,7 +53,7 @@ export default function ThirdPartyServices({ revision, onGoBank, onContextChange
       <div key={service} role="tabpanel" id={'services-panel-' + service}
         aria-labelledby={'services-tab-' + service} hidden={tab !== service}>
         {tab === service && (service === 'calendar'
-          ? <Calendar revision={revision} onContextChange={onContextChange} />
+          ? <Calendar revision={revision} onContextChange={onContextChange} scheduledTasks={scheduledTasks} />
           : <Storefront shopType={service} revision={revision} onGoBank={onGoBank} onContextChange={onContextChange} />)}
       </div>
     ))}
@@ -67,11 +68,13 @@ function Storefront({ revision, onGoBank, shopType, onContextChange }: Pick<Prop
   const [orders, setOrders] = useState<flowerShop.FlowerOrder[]>([]);
   const [quantities, setQuantities] = useState<Record<string, number>>({});
   const [pendingProduct, setPendingProduct] = useState<flowerShop.FlowerProduct | null>(null);
+  const [pendingPaymentAccount,setPendingPaymentAccount]=useState<string>();
   const [idempotencyKey, setIdempotencyKey] = useState('');
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [notice, setNotice] = useState('');
   const [focusedOrder, setFocusedOrder] = useState<string>();
+  const [paymentAccountByOrder,setPaymentAccountByOrder]=useState<Record<string,string>>({});
   const [selected, setSelected] = useState<{ type: 'product' | 'order'; id: string } | null>(null);
   useEffect(() => {
     const valid = selected && (selected.type === 'product' ? products.some(p => p.product_id === selected.id) : orders.some(o => o.order_id === selected.id));
@@ -110,6 +113,7 @@ function Storefront({ revision, onGoBank, shopType, onContextChange }: Pick<Prop
 
   const openConfirmation = (product: flowerShop.FlowerProduct) => {
     setPendingProduct(product);
+    setPendingPaymentAccount(undefined);
     setIdempotencyKey(newId());
     setNotice('');
   };
@@ -122,21 +126,26 @@ function Storefront({ revision, onGoBank, shopType, onContextChange }: Pick<Prop
 
   // 人工接管：带入 NOVA 中选好的商品与数量，在本店原下单确认中继续；已下单则定位该订单。
   useManualPrefill(['shop'], ({ draft, task }) => {
-    if ((task.shop ?? draft.shop) !== shopType) return false;
-    const order = task.order as { order_id: string } | null | undefined;
+    const card=task as Partial<import('../../services/nova').NovaChatShopTask>;
+    const fields=card.card?.fields;
+    if ((fields?.shop ?? task.shop ?? draft.shop) !== shopType) return false;
+    const order=card.order;
     if (order) {
       if (orders.some(item => item.order_id === order.order_id)) {
         setSelected({ type: 'order', id: order.order_id });
         setFocusedOrder(order.order_id);
+        const account=fields?.payment_account_id;
+        if(account)setPaymentAccountByOrder(current=>({...current,[order.order_id]:account}));
       } else setNotice('此订单当前不可用。');
       return;
     }
-    const product = products.find(item => item.product_id === draft.productId);
+    const product = products.find(item => item.product_id === (draft.productId??fields?.product_id??card.prefill?.product_id));
     if (!product) { setNotice('此商品当前不可用。'); return; }
-    const quantity = Math.min(5, Math.max(1, Number(draft.quantity) || 1));
+    const quantity = Math.min(20, Math.max(1, Number(draft.quantity??fields?.quantity??card.prefill?.quantity) || 1));
     setQuantities(current => ({ ...current, [product.product_id]: quantity }));
     setSelected({ type: 'product', id: product.product_id });
     openConfirmation(product);
+    setPendingPaymentAccount(fields?.payment_account_id??undefined);
   }, !isLoading);
 
   const submitOrder = async () => {
@@ -149,6 +158,7 @@ function Storefront({ revision, onGoBank, shopType, onContextChange }: Pick<Prop
         idempotency_key: idempotencyKey,
       });
       setOrders(current => [created, ...current.filter(item => item.order_id !== created.order_id)]);
+      if(pendingPaymentAccount)setPaymentAccountByOrder(current=>({...current,[created.order_id]:pendingPaymentAccount}));
       setPendingProduct(null);
       setIdempotencyKey('');
       setNotice(`订单已创建，等待银行付款。`);
@@ -165,7 +175,7 @@ function Storefront({ revision, onGoBank, shopType, onContextChange }: Pick<Prop
     {notice && <div className="third-party-notice">
       <span>{notice}</span>
       {latestPending?.payment_request_id &&
-        <button onClick={() => onGoBank(latestPending.payment_request_id)}>前往银行确认</button>}
+        <button onClick={() => onGoBank(latestPending.payment_request_id,paymentAccountByOrder[latestPending.order_id])}>前往银行确认</button>}
     </div>}
 
       <div className="flower-hero card">
@@ -194,7 +204,7 @@ function Storefront({ revision, onGoBank, shopType, onContextChange }: Pick<Prop
                     ...current,
                     [product.product_id]: Number(event.target.value),
                   }))}>
-                    {[1, 2, 3, 4, 5].map(value => <option key={value} value={value}>{value}</option>)}
+                    {Array.from({length:20},(_,index)=>index+1).map(value => <option key={value} value={value}>{value}</option>)}
                   </select>
                 </label>
                 <button onClick={() => openConfirmation(product)}>购买{category}</button>
@@ -221,7 +231,7 @@ function Storefront({ revision, onGoBank, shopType, onContextChange }: Pick<Prop
                   {statusText[order.status]}
                 </span>
                 {order.status === 'PENDING_PAYMENT' && order.payment_request_id &&
-                  <button onClick={() => onGoBank(order.payment_request_id)}>前往付款</button>}
+                  <button onClick={() => onGoBank(order.payment_request_id,paymentAccountByOrder[order.order_id])}>前往付款</button>}
               </div>
             </li>)}
           </ul>}
@@ -229,16 +239,15 @@ function Storefront({ revision, onGoBank, shopType, onContextChange }: Pick<Prop
 
     {pendingProduct && <Modal scope="third-party" className="flower-modal" role="dialog" aria-modal="true" aria-label={`确认${category}订单`}
       onDismiss={() => setPendingProduct(null)} dismissDisabled={isSubmitting}>
-      <section className="card">
-        <p className="eyebrow">订单确认</p>
-        <h2>{pendingProduct.name}</h2>
-        <dl>
-          <div><dt>单价</dt><dd>{formatYuan(pendingProduct.price)}</dd></div>
-          <div><dt>数量</dt><dd>{quantities[pendingProduct.product_id] || 1}</dd></div>
-          <div><dt>订单总额</dt><dd><strong>{formatYuan((pendingProduct.price * (quantities[pendingProduct.product_id] || 1)))}</strong></dd></div>
-        </dl>
-        <p className="hint">下单后，请前往银行核对并确认付款。</p>
-        <div className="confirm">
+      <section className="card confirmation-summary">
+        <ConfirmationHeading title={pendingProduct.name} label="订单确认"
+          amount={formatYuan(pendingProduct.price * (quantities[pendingProduct.product_id] || 1))} amountLabel="订单总额" />
+        <ConfirmationFields fields={[
+          { label: '单价', value: formatYuan(pendingProduct.price) },
+          { label: '数量', value: quantities[pendingProduct.product_id] || 1 },
+        ]} />
+        <p className="confirmation-meta">下单后，请前往银行付款。</p>
+        <div className="confirmation-actions">
           <button className="secondary" disabled={isSubmitting} onClick={() => setPendingProduct(null)}>返回</button>
           <button disabled={isSubmitting} onClick={submitOrder}>{isSubmitting ? '正在提交…' : '提交订单'}</button>
         </div>
@@ -246,3 +255,4 @@ function Storefront({ revision, onGoBank, shopType, onContextChange }: Pick<Prop
     </Modal>}
   </section>;
 }
+import { ConfirmationFields, ConfirmationHeading } from '../ConfirmationSummary';

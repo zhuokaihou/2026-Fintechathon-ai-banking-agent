@@ -2,29 +2,23 @@ import {focusWorkspaceTarget} from '../../utils/workspaceFocus';
 import { useEffect, useRef, useState } from 'react';
 import * as bank from '../../services/bank';
 import { beijingTime } from '../../utils/time';
-import { SecondFactor } from '../SecondFactor';
+import { WorkbenchVerification } from '../SecondFactor/VerificationDialog';
 import { formatFen } from '../../utils/money';
 import { ACTION_HINTS, ACTION_LABELS, CARD_ACTION_OPTIONS, CHANNELS, STATUS_LABELS,
   availableCardActions, initialCardAction } from './cardActions';
 import { useManualPrefill } from '../../services/manualPrefill';
 import type { NovaChatCardTask } from '../../services/nova';
-import NovaCardOperationCard from '../NovaCardOperationCard';
+import CardOperationConfirmation from './CardOperationConfirmation';
 
 const newId = () => crypto.randomUUID?.() ?? `id-${Date.now()}-${Math.random()}`;
 const yuan = (fen?: number | null) => fen == null ? '-' : formatFen(fen);
 const PURCHASE_CHANNELS: [bank.CardTransactionChannel, string][] = [
   ['pos', '线下刷卡'], ['online', '线上支付'], ['contactless', '免密/闪付'], ['atm', 'ATM取现'], ['overseas', '境外交易'],
 ];
-const changeValue = (change: bank.CardChange, value?: boolean | number | string | null) => {
-  if (value == null) return '无';
-  if (typeof value === 'boolean') return value ? '开启' : '关闭';
-  if (change.unit === 'fen' && typeof value === 'number') return yuan(value);
-  return STATUS_LABELS[String(value)] ?? String(value);
-};
 const cardKind = (card: bank.BankCard) => card.card_type === 'CREDIT' ? '信用卡' : card.is_virtual ? '虚拟借记卡' : '借记卡';
 const closed = (card: bank.BankCard) => card.status === 'LOST' || card.status === 'CANCELLED';
 
-type Draft = { action: bank.CardAction; card?: bank.BankCard };
+type Draft = { action: bank.CardAction; card?: bank.BankCard; actions?: bank.CardAction[] };
 type Channels = Record<bank.CardChannelSwitch, boolean>;
 
 export default function CardManagement({ accounts, revision, onActivity, selectedCardId, onSelectCard, pendingOperationId, onPendingHandled }: {
@@ -35,7 +29,7 @@ export default function CardManagement({ accounts, revision, onActivity, selecte
   const [cards, setCards] = useState<bank.BankCard[]>([]);
   const [cardsReady, setCardsReady] = useState(false);
   const [handoffTarget, setHandoffTarget] = useState(0);
-  const [novaHandoff, setNovaHandoff] = useState<{ sessionId: string; task: NovaChatCardTask } | null>(null);
+  const [chooseCard, setChooseCard] = useState<NovaChatCardTask['card']>();
   const [showClosed, setShowClosed] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [accountId, setAccountId] = useState('');
@@ -102,7 +96,7 @@ export default function CardManagement({ accounts, revision, onActivity, selecte
   }, [pendingOperationId]);
 
   const open = (action: bank.CardAction, card?: bank.BankCard) => {
-    setNovaHandoff(null);
+    setChooseCard(undefined);
     setDraft({ action, card }); setOperation(null); setPurchaseCard(null); setCode(''); setFactor({ method: 'totp' }); setStatus(''); setError('');
     setAccountId(eligibleAccounts[0]?.account_id ?? '');
     setSingleLimit(card ? (card.single_txn_limit_fen / 100).toFixed(2) : '');
@@ -111,13 +105,28 @@ export default function CardManagement({ accounts, revision, onActivity, selecte
     setHandoffTarget(target=>target+1);
     if (card) setChannels({ online_enabled: card.online_enabled, atm_enabled: card.atm_enabled, overseas_enabled: card.overseas_enabled, contactless_enabled: card.contactless_enabled });
   };
-  const close = () => { setNovaHandoff(null); setDraft(null); setOperation(null); setCode(''); };
+  const close = () => { setChooseCard(undefined); setDraft(null); setOperation(null); setCode(''); };
+  const fillCardSettings = (values: Record<string, unknown>) => {
+    const {single_txn_limit, daily_txn_limit, credit_limit, account_id}=values;
+    if(typeof single_txn_limit==='string')setSingleLimit(single_txn_limit);
+    if(typeof daily_txn_limit==='string')setDailyLimit(daily_txn_limit);
+    if(typeof credit_limit==='string')setCreditLimit(credit_limit);
+    if(typeof account_id==='string' && eligibleAccounts.some(account=>account.account_id===account_id))setAccountId(account_id);
+    setChannels(current=>{
+      const next={...current};
+      for(const [key] of CHANNELS)if(typeof values[key]==='boolean')next[key]=values[key] as boolean;
+      return next;
+    });
+  };
   // 人工接管：沿用聊天卡片已填写的内容打开本页原表单；已生成的预览直接在此确认。
-  useManualPrefill(['card'], ({ draft: values, task, sessionId }) => {
+  useManualPrefill(['card'], ({ draft: values, task }) => {
     const text = (value: unknown) => typeof value === 'string' ? value : '';
     const pendingOperation = task.operation as bank.CardOperation | null | undefined;
     const card = cards.find(item => item.card_id === (pendingOperation?.card_id || text(values.cardId) || task.card_id));
-    const action = initialCardAction(card, task.action as bank.CardAction);
+    const view=(task as Partial<NovaChatCardTask>).card;
+    const requested=view?.card_type==='card_operation'?view.fields.tab??task.action
+      :view?.card_type==='card_virtual'?'card_apply_virtual':task.action;
+    const action = initialCardAction(card, requested as bank.CardAction);
     const targetId = pendingOperation?.card_id || text(values.cardId) || task.card_id;
     if (targetId && !card) {
       setError('找不到这张卡。请刷新卡片后重试。');
@@ -127,19 +136,26 @@ export default function CardManagement({ accounts, revision, onActivity, selecte
       if (closed(card)) setShowClosed(true);
       onSelectCard(card.card_id);
     }
-    if (sessionId && task.card && typeof task.entry_id === 'string') {
-      close(); setPurchaseCard(null); setError(''); setStatus('');
-      setNovaHandoff({ sessionId, task: task as NovaChatCardTask });
-    } else if (pendingOperation?.allowed_actions.length) {
+    if (pendingOperation?.allowed_actions.length) {
       setDraft({ action: pendingOperation.action, card }); setOperation(pendingOperation); setPurchaseCard(null);
       setCode(''); setFactor({ method: 'totp' }); setError(''); setStatus('');
+    } else if (view?.card_type==='card_select') {
+      close();setPurchaseCard(null);setChooseCard(view);
     } else {
-      open(action, card);
-      if (eligibleAccounts.some(a => a.account_id === values.accountId)) setAccountId(values.accountId as string);
-      if (text(values.singleLimit)) setSingleLimit(text(values.singleLimit));
-      if (text(values.dailyLimit)) setDailyLimit(text(values.dailyLimit));
-      if (text(values.creditLimit)) setCreditLimit(text(values.creditLimit));
-      if (values.channels && typeof values.channels === 'object') setChannels(current => ({ ...current, ...values.channels as Channels }));
+      const selected=view?.card_type==='card_operation'
+        ? view.options.tabs.filter(tab=>tab.pending).map(tab=>tab.option_id) : [];
+      if(view?.card_type==='card_operation' && view.fields.status_action && !selected.includes(view.fields.status_action))
+        selected.push(view.fields.status_action);
+      const chosen=selected.length===1?selected[0]:action;
+      open(chosen, card);
+      if(selected.length>1)setDraft({action:'card_batch_update',card,actions:selected});
+      const saved=view?.fields??{};
+      fillCardSettings({...saved,
+        single_txn_limit:values.singleLimit??('single_txn_limit' in saved?saved.single_txn_limit:undefined),
+        daily_txn_limit:values.dailyLimit??('daily_txn_limit' in saved?saved.daily_txn_limit:undefined),
+        credit_limit:values.creditLimit??('credit_limit' in saved?saved.credit_limit:undefined),
+        account_id:values.accountId??('account_id' in saved?saved.account_id:undefined),
+        ...(values.channels && typeof values.channels==='object'?values.channels:{})});
     }
     setHandoffTarget(target => target + 1);
   }, cardsReady);
@@ -183,6 +199,12 @@ export default function CardManagement({ accounts, revision, onActivity, selecte
     if (draft.action === 'card_set_transaction_limits') { payload.single_txn_limit = singleLimit; payload.daily_txn_limit = dailyLimit; }
     if (draft.action === 'card_adjust_credit_limit') payload.credit_limit = creditLimit;
     if (draft.action === 'card_set_channels') Object.assign(payload, channels);
+    if (draft.actions) payload.items=draft.actions.map(action=>({
+      action,
+      ...(action==='card_set_transaction_limits'?{single_txn_limit:singleLimit,daily_txn_limit:dailyLimit}:{}),
+      ...(action==='card_adjust_credit_limit'?{credit_limit:creditLimit}:{}),
+      ...(action==='card_set_channels'?channels:{}),
+    }));
     run(() => bank.previewCardOperation(payload));
   };
 
@@ -199,31 +221,36 @@ export default function CardManagement({ accounts, revision, onActivity, selecte
     finally { setBusy(false); }
   };
 
-  const actionCardId = novaHandoff?.task.card_id ?? draft?.card?.card_id ?? purchaseCard?.card_id;
+  const actionCardId = draft?.card?.card_id ?? purchaseCard?.card_id;
   const inlineActionCardId = visibleCards.some(card => card.card_id === actionCardId) ? actionCardId : undefined;
   const inlineHistoryCardId = visibleCards.some(card => card.card_id === historyCard?.card_id) ? historyCard?.card_id : undefined;
   const actionPanel = (<div ref={panel} tabIndex={-1} className="workbench-inline-panel">
-    {novaHandoff && <NovaCardOperationCard key={novaHandoff.task.entry_id} task={novaHandoff.task}
-      sessionId={novaHandoff.sessionId} disabled={busy} onActivity={() => { void reload(); onActivity(); }}
-      onUpdated={(tasks, nextCardId) => {
-        const next = tasks.find(task => task.entry_id === (nextCardId ?? novaHandoff.task.entry_id));
-        if (!next || next.card.status === 'CANCELLED') { setNovaHandoff(null); return; }
-        if (next.card_id && next.card_id !== novaHandoff.task.card_id) {
-          onSelectCard(next.card_id); setHandoffTarget(target => target + 1);
-        }
-        setNovaHandoff({ ...novaHandoff, task: next });
-      }} />}
+    {chooseCard?.card_type==='card_select' && <label>选择要办理的银行卡<select value="" onChange={event=>{
+      const selected=cards.find(card=>card.card_id===event.target.value);
+      if(!selected)return;
+      const intent=chooseCard.fields.intent;
+      onSelectCard(selected.card_id);
+      const tabs:bank.CardAction[]=[];
+      if(intent.status_action)tabs.push(intent.status_action);
+      if('single_txn_limit' in intent.prefill || 'daily_txn_limit' in intent.prefill)tabs.push('card_set_transaction_limits');
+      if('credit_limit' in intent.prefill)tabs.push('card_adjust_credit_limit');
+      if(CHANNELS.some(([key])=>key in intent.prefill))tabs.push('card_set_channels');
+      open(initialCardAction(selected,tabs[0]??intent.tab??'card_set_transaction_limits'),selected);
+      if(tabs.length>1)setDraft({action:'card_batch_update',card:selected,actions:tabs});
+      fillCardSettings(intent.prefill);
+    }}><option value="">请选择银行卡</option>{chooseCard.options.cards.map(card=><option key={card.option_id} value={card.option_id}>{card.label}</option>)}</select></label>}
     {draft && !operation && <div className="subscription-confirm">
       <p><strong>{ACTION_LABELS[draft.action]}{draft.card && ` · ${draft.card.card_number}`}</strong></p>
+      {draft.actions && <p>{draft.actions.map(action=>ACTION_LABELS[action]).join('、')}</p>}
       {draft.action === 'card_apply_virtual' && <label>关联借记账户<select value={accountId} onChange={e => setAccountId(e.target.value)}>{eligibleAccounts.map(a => <option key={a.account_id} value={a.account_id}>{a.card_number}</option>)}</select></label>}
-      {draft.action === 'card_set_transaction_limits' && draft.card && <>
+      {(draft.action === 'card_set_transaction_limits' || draft.actions?.includes('card_set_transaction_limits')) && draft.card && <>
         <label>单笔限额（元，银行上限 {yuan(draft.card.single_txn_cap_fen)}）<input type="number" min="0.01" step="0.01" value={singleLimit} onChange={e => setSingleLimit(e.target.value)} /></label>
         <label>单日限额（元，银行上限 {yuan(draft.card.daily_txn_cap_fen)}）<input type="number" min="0.01" step="0.01" value={dailyLimit} onChange={e => setDailyLimit(e.target.value)} /></label>
         <p className="hint">只调低限额需本人确认；调高任一项还需验证码。</p></>}
-      {draft.action === 'card_adjust_credit_limit' && draft.card && <>
+      {(draft.action === 'card_adjust_credit_limit' || draft.actions?.includes('card_adjust_credit_limit')) && draft.card && <>
         <label>新信用额度（元，银行核定上限 {yuan(draft.card.credit_limit_cap_fen)}，不低于已用 {yuan(draft.card.used_credit_fen)}）<input type="number" min="0.01" step="0.01" value={creditLimit} onChange={e => setCreditLimit(e.target.value)} /></label>
         <p className="hint">降额需本人确认；提额还需验证码。</p></>}
-      {draft.action === 'card_set_channels' && <>
+      {(draft.action === 'card_set_channels' || draft.actions?.includes('card_set_channels')) && <>
         {CHANNELS.map(([key, label]) => <label key={key}><input type="checkbox" checked={channels[key]} onChange={e => setChannels({ ...channels, [key]: e.target.checked })} /> {label}</label>)}
         <p className="hint">只关闭渠道需本人确认；打开任一渠道还需验证码。</p></>}
       {ACTION_HINTS[draft.action] && <p className="hint">{ACTION_HINTS[draft.action]}</p>}
@@ -231,17 +258,15 @@ export default function CardManagement({ accounts, revision, onActivity, selecte
         <button disabled={busy || (draft.action === 'card_apply_virtual' && !accountId)} onClick={submitPreview}>{busy ? '正在校验…' : '生成确认信息'}</button></div>
     </div>}
 
-    {operation && <div className="subscription-confirm">
-      <p><strong>{ACTION_LABELS[operation.action]}{draft?.card && ` · ${draft.card.card_number}`}</strong> <span className={`card-level card-level-${operation.permission_level}`}>{operation.permission_level === 'red' ? '🔴 需确认 + 验证器/短信' : '🟡 需本人确认'}</span></p>
-      <p>{operation.message}</p>
-      <ul className="history">{operation.changes.map(change => <li key={change.field}><span>{change.label}</span><span>{changeValue(change, change.before)} → <strong>{changeValue(change, change.after)}</strong></span></li>)}</ul>
-      <small>确认有效期至（北京时间）{beijingTime(operation.expires_at)}</small>
-      {operation.allowed_actions.includes('verify') && <SecondFactor purpose="card" referenceId={operation.operation_id} factor={factor} onChange={setFactor} disabled={busy} />}
-      {operation.allowed_actions.includes('verify') && <div className="row"><input inputMode="numeric" maxLength={6} value={code} placeholder="6 位验证码" onChange={e => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} onKeyDown={e => e.key === 'Enter' && code.length === 6 && factor && run(() => bank.verifyCardOperation(operation, code, factor))} /></div>}
+    {operation && <div className="confirmation-summary">
+      <CardOperationConfirmation operation={operation} title={ACTION_LABELS[operation.action]} cardNumber={draft?.card?.card_number} />
       <div className="confirm">
         {operation.allowed_actions.includes('cancel') && <button className="secondary" disabled={busy} onClick={() => run(() => bank.cancelCardOperation(operation))}>取消</button>}
         {operation.allowed_actions.includes('confirm') && <button disabled={busy} onClick={() => run(() => bank.confirmCardOperation(operation))}>{busy ? '处理中…' : operation.requires_mfa ? '确认，下一步验证' : '确认执行'}</button>}
-        {operation.allowed_actions.includes('verify') && <button disabled={busy || !factor || code.length !== 6} onClick={() => factor && run(() => bank.verifyCardOperation(operation, code, factor))}>{busy ? '验证中…' : '提交验证'}</button>}
+        {operation.allowed_actions.includes('verify') && <WorkbenchVerification key={operation.operation_id}
+          purpose="card" referenceId={operation.operation_id} factor={factor} onFactor={setFactor} code={code} onCode={setCode}
+          disabled={busy} error={error} summary={<p>{ACTION_LABELS[operation.action]}</p>}
+          onSubmit={() => factor ? run(() => bank.verifyCardOperation(operation, code, factor)) : undefined} />}
       </div>
     </div>}
 

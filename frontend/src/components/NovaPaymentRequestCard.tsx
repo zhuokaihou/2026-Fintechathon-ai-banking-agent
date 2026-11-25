@@ -3,6 +3,7 @@ import { useState } from 'react';
 import * as bank from '../services/bank';
 import { cancelNovaTaskCard, changeNovaTaskCard, getNovaTaskSession, NovaPaymentRequestTask, NovaTaskSession } from '../services/nova';
 import { beijingTime } from '../utils/time';
+import TransferConfirmation, { transferReviewStatus } from './TransferConfirmation';
 import { SecondFactor } from './SecondFactor';
 
 type Props = {
@@ -178,18 +179,17 @@ export default function NovaPaymentRequestCard({ task, sessionId, disabled, onUp
           onClick={() => void act(request, 'reject')}>拒绝</button>}
       </div>}
     </li>)}</ul>
-    {paymentTask && paymentRequestId && <section className="nova-transfer-review">
-      <strong>付款计划 · {paymentTask.message}</strong>
-      {paymentTask.confirmation_card && <p>从 {paymentTask.confirmation_card.payer_card_masked || '付款账户'}
-        {' '}转给 {paymentTask.confirmation_card.recipient_name}<br />
-        收款账户：{paymentTask.confirmation_card.recipient_card_masked || paymentTask.confirmation_card.recipient_phone_masked || '请核对收款账户'}<br />
-        金额：¥{paymentTask.confirmation_card.amount.toFixed(2)} · 备注：{paymentTask.confirmation_card.note || '无'}</p>}
-      {paymentTask.allowed_actions.includes('confirm') && <button type="button" disabled={disabled || busy}
-        onClick={() => void confirm()}>确认付款</button>}
+    {paymentTask && paymentRequestId && <section className="confirmation-summary" aria-label="付款计划">
+      {transferReviewStatus(paymentTask) && <p className="confirmation-meta">{transferReviewStatus(paymentTask)}</p>}
+      <TransferConfirmation task={paymentTask} payment />
+      <div className="confirmation-actions">
       {paymentTask.allowed_actions.includes('cancel') && <button type="button" className="secondary" disabled={disabled || busy}
         onClick={() => void cancelPaymentPlan()}>取消付款计划</button>}
       {paymentTask.allowed_actions.includes('reconcile') && <button type="button" className="secondary" disabled={disabled || busy}
         onClick={() => void reconcilePayment()}>核对银行结果</button>}
+      {paymentTask.allowed_actions.includes('confirm') && <button type="button" disabled={disabled || busy}
+        onClick={() => void confirm()}>确认付款</button>}
+      </div>
       {paymentTask.allowed_actions.includes('verify') && <div className="nova-transfer-verify">
         <SecondFactor purpose="transfer" referenceId={paymentTask.task_id} factor={factor} onChange={setFactor} disabled={disabled || busy} />
         <input aria-label="付款验证码" inputMode="numeric" maxLength={6} value={code} disabled={disabled || busy}

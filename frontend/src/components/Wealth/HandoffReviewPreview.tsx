@@ -12,7 +12,7 @@ const rows:ReviewCommand[]=[
 export default function HandoffReviewPreview(){
   const [note,setNote]=useState('');
   return <details><summary>人工核对界面样例（不领取真实任务）</summary>
-    <p className="consumer-warning">虚构界面样例：只演示核对和整理备注，不读取登录账户任务、不赋予操作员权限、不修改任何订单。</p>
+    <p className="consumer-warning">演示数据，可核对方案并整理备注。</p>
     <CommandReview rows={rows} onAdjustment={setNote}/>
     <details><summary>整体配置比例核对样例</summary>
       <AllocationReview plan={recordedF11Plan()} snapshot={recordedF11Snapshot()} selection={recordedF11Selection()}

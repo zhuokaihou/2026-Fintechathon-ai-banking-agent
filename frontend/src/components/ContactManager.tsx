@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import * as bank from '../services/bank';
 import { CONTACTS_CHANGED_EVENT } from '../services/nova';
-import AddContactForm from './AddContactForm';
+import AddContactForm, { type ContactFormValues } from './AddContactForm';
+import { useManualPrefill } from '../services/manualPrefill';
+import type { NovaChatContactTask } from '../services/nova';
 import type { TransferChoice } from './TransferContacts';
 import './contactManager.css';
 
@@ -25,7 +27,8 @@ export default function ContactManager({ userId, onChanged, onTransfer }: Props)
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState('');
   const [nickname, setNickname] = useState('');
-  const [deleting, setDeleting] = useState('');
+  const [deleting, setDeleting] = useState<string[]>([]);
+  const [addDraft, setAddDraft] = useState<{ id: string; values: ContactFormValues }>();
 
   const reload = async () => setContacts(await bank.listContacts());
   useEffect(() => {
@@ -44,6 +47,24 @@ export default function ContactManager({ userId, onChanged, onTransfer }: Props)
     return () => window.removeEventListener(CONTACTS_CHANGED_EVENT, refresh);
   }, [userId]);
 
+  useManualPrefill(['contact'], ({key, task, draft, handoff}) => {
+    const card = (task as Partial<NovaChatContactTask>).card;
+    if (!card) return;
+    const values = draft.contactFields as Record<string, string> | undefined;
+    const selected = card.fields.selected;
+    setEditing(''); setDeleting([]); setAdding(false); setAddDraft(undefined); setError(''); setNotice(''); setQuery('');
+    if (card.action === 'add') {
+      setAddDraft({ id: key, values: { name: values?.name ?? card.fields.name ?? '', nickname: values?.nickname ?? card.fields.nickname ?? '',
+        phone: values?.phone || (typeof handoff?.phone === 'string' ? handoff.phone : ''),
+        cardNumber: values?.card_number || (typeof handoff?.card_number === 'string' ? handoff.card_number : '') } });
+      setAdding(true);
+    } else if (card.action === 'rename' && selected.length === 1) {
+      setEditing(selected[0]); setNickname(values?.nickname ?? card.fields.nickname ?? '');
+    } else if (card.action === 'delete') {
+      setDeleting(selected);
+    }
+  });
+
   const run = async (action: () => Promise<void>) => {
     setBusy(true); setError(''); setNotice('');
     try { await action(); } catch (cause) { setError(errorMessage(cause)); }
@@ -57,7 +78,7 @@ export default function ContactManager({ userId, onChanged, onTransfer }: Props)
   });
   const remove = (item: bank.TransferContact) => run(async () => {
     await bank.deleteContact(item.contact_id);
-    setDeleting(''); await reload(); await onChanged();
+    setDeleting(current => current.filter(id => id !== item.contact_id)); await reload(); await onChanged();
     setNotice(`已删除联系人 ${label(item)}，历史交易流水不受影响`);
   });
   const transfer = (item: bank.TransferContact) => run(async () => {
@@ -75,10 +96,10 @@ export default function ContactManager({ userId, onChanged, onTransfer }: Props)
   return <div className="contact-manager">
     <div className="contact-manager-head">
       <div><h2>管理联系人</h2><p className="hint">共 {contacts.length} 位联系人。备注名只对你可见，可在转账时直接搜索。</p></div>
-      <button type="button" aria-expanded={adding} onClick={() => { setAdding(value => !value); setNotice(''); }}>{adding ? '收起' : '＋ 新增联系人'}</button>
+      <button type="button" aria-expanded={adding} onClick={() => { setAdding(value => !value); if (adding) setAddDraft(undefined); setNotice(''); }}>{adding ? '收起' : '＋ 新增联系人'}</button>
     </div>
     {adding && <div className="contact-manager-add">
-      <AddContactForm onAdded={async () => { await reload(); await onChanged(); setAdding(false); setNotice('联系人已添加'); }} />
+      <AddContactForm key={addDraft?.id} initial={addDraft?.values} onAdded={async () => { await reload(); await onChanged(); setAdding(false); setAddDraft(undefined); setNotice('联系人已添加'); }} />
     </div>}
     {contacts.length > 0 && <label className="contact-manager-search">搜索联系人
       <input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="姓名、备注或号码尾号" /></label>}
@@ -96,14 +117,14 @@ export default function ContactManager({ userId, onChanged, onTransfer }: Props)
           <label>备注名<input autoFocus maxLength={64} value={nickname} onChange={event => setNickname(event.target.value)} placeholder="留空则清除备注" /></label>
           <button type="submit" disabled={busy}>保存</button>
           <button type="button" className="secondary" disabled={busy} onClick={() => setEditing('')}>取消</button>
-        </form> : deleting === item.contact_id ? <div className="contact-manager-actions contact-manager-confirm" role="group" aria-label={`确认删除 ${label(item)}`}>
+        </form> : deleting.includes(item.contact_id) ? <div className="contact-manager-actions contact-manager-confirm" role="group" aria-label={`确认删除 ${label(item)}`}>
           <span>确定删除？交易流水会保留。</span>
           <button type="button" className="danger" disabled={busy} onClick={() => void remove(item)}>确认删除</button>
-          <button type="button" className="secondary" disabled={busy} onClick={() => setDeleting('')}>取消</button>
+          <button type="button" className="secondary" disabled={busy} onClick={() => setDeleting(current => current.filter(id => id !== item.contact_id))}>取消</button>
         </div> : <div className="contact-manager-actions">
           <button type="button" disabled={busy} onClick={() => void transfer(item)}>转账</button>
-          <button type="button" className="secondary" disabled={busy} onClick={() => { setEditing(item.contact_id); setDeleting(''); setNickname(item.nickname || ''); setNotice(''); }}>修改备注</button>
-          <button type="button" className="secondary" disabled={busy} onClick={() => { setDeleting(item.contact_id); setEditing(''); setNotice(''); }}>删除</button>
+          <button type="button" className="secondary" disabled={busy} onClick={() => { setEditing(item.contact_id); setDeleting([]); setNickname(item.nickname || ''); setNotice(''); }}>修改备注</button>
+          <button type="button" className="secondary" disabled={busy} onClick={() => { setDeleting([item.contact_id]); setEditing(''); setNotice(''); }}>删除</button>
         </div>}
       </li>)}</ul>}
   </div>;

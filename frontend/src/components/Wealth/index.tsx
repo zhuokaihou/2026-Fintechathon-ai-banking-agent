@@ -1,13 +1,11 @@
 import {focusWorkspaceTarget} from '../../utils/workspaceFocus';
 import { useManualPrefill, type ManualPrefill } from '../../services/manualPrefill';
 import RecoveredPlan from './RecoveredPlan';
-import ContinuedTask from './ContinuedTask';
-import { continuationTarget } from './continuationTarget';
 import ExplanationPopover from '../ExplanationPopover';
 import AssetSummaryCard from '../AssetSummary';
 import type {useAssetSummary} from '../AssetSummary/useAssetSummary';
 import Modal from '../Modal';
-import type {NovaWealthView,NovaWealthCommand} from '../../services/nova';
+import {getNovaWealthCards,type NovaWealthView,type NovaWealthCommand} from '../../services/nova';
 import {wealthFeedback} from '../../utils/wealthFeedback';
 import {useEffect,useRef,useState} from 'react';
 import * as w from '../../services/wealth';
@@ -26,6 +24,8 @@ export default function Wealth({assetSummary,revision,onActivity,userId,agentVis
  useEffect(()=>{if(agentRiskAnswers)setAnswers(agentRiskAnswers);},[agentRequestId,agentRiskAnswers]);
  const [adult,setAdult]=useState(false),[busy,setBusy]=useState(false),[notice,setNotice]=useState(''),[localRevision,setLocalRevision]=useState(0);
  const [manualHandoff, setManualHandoff] = useState<ManualPrefill>();
+ const handoffRequest = useRef(0);
+ useEffect(()=>()=>{handoffRequest.current++;},[]);
  const [manualRiskOpen, setManualRiskOpen] = useState(false);
  const [manualQuestionnaireOpen, setManualQuestionnaireOpen] = useState(false);
  const assessmentConfirmation = useRef<HTMLButtonElement>(null);
@@ -43,20 +43,31 @@ export default function Wealth({assetSummary,revision,onActivity,userId,agentVis
   if(live){setAssessment(a);setQuestionnaire(q);setContexts(available);}
  }).catch(e=>{if(live)setNotice(explain(e));});return()=>{live=false;};},[userId,revision,localRevision,agentRequestId]);
  useManualPrefill(['wealth'], (handoff) => {
-  const { task } = handoff;
-  if (task.context_id && task.context_id !== contexts?.selected) {
-    setNotice('理财账户范围已变化，请核对账户后重试。');
-    return;
-  }
-  setManualHandoff(handoff);
-  setRecoveredPlan(typeof task.execution_plan_id === 'string' ? task.execution_plan_id : undefined);
-  const command = task.command as NovaWealthCommand | undefined;
-  if (command?.kind === 'assessment') {
-    const view = task.view_context as NovaWealthView | undefined;
-    setAnswers(view?.risk_answers ?? {});
-    setManualRiskOpen(true);
-    setManualQuestionnaireOpen(true);
-  }
+  const request = ++handoffRequest.current;
+  const apply = async () => {
+    let task = handoff.task;
+    if (handoff.sessionId && typeof task.task_id === 'string') {
+      const latest = await getNovaWealthCards(handoff.sessionId).catch(()=>null);
+      const snapshot = latest?.find(card=>card.task_id===task.task_id);
+      if(snapshot) task={...snapshot};
+    }
+    if(request!==handoffRequest.current)return;
+    if (task.context_id && task.context_id !== contexts?.selected) {
+      setNotice('理财账户范围已变化，请核对账户后重试。');
+      return;
+    }
+    setManualHandoff({...handoff,task});
+    setRecoveredPlan(typeof task.execution_plan_id === 'string' ? task.execution_plan_id : undefined);
+    const command = task.command as NovaWealthCommand | undefined;
+    if (command?.kind === 'assessment') {
+      const view = task.view_context as NovaWealthView | undefined;
+      setAnswers(view?.risk_answers ?? {});
+      setAdult(view?.risk_adult ?? false);
+      setManualRiskOpen(true);
+      setManualQuestionnaireOpen(true);
+    }
+  };
+  void apply();
  }, !agentCommand && !!contexts);
 
  useEffect(() => {
@@ -139,10 +150,6 @@ export default function Wealth({assetSummary,revision,onActivity,userId,agentVis
         <li>模拟申购和赎回成交后即时入账，成交后不可撤回。</li>
       </ul>
     </ExplanationPopover>;
- const continuation = continuationTarget(manualHandoff);
- const continuedTask = continuation && manualHandoff?.sessionId && contexts && <ContinuedTask
-   key={manualHandoff.key} sessionId={manualHandoff.sessionId} taskId={String(manualHandoff.task.task_id)}
-   userId={userId} contextId={contexts.selected} onActivity={changed} onClose={()=>setManualHandoff(undefined)} />;
  return <section className="wealth-page">
   {!agentCommand && (assetSummary ? <AssetSummaryCard {...assetSummary} onRefresh={assetSummary.refresh} variant="compact" actions={riskEntry}/> : riskEntry)}
   {notice&&!(manualRiskOpen&&!agentCommand)&&<p role="alert">{wealthFeedback(notice)}</p>}
@@ -176,6 +183,6 @@ export default function Wealth({assetSummary,revision,onActivity,userId,agentVis
    <RecoveredPlan key={recoveredPlan} id={recoveredPlan} onPrepared={async id => { setRecoveredPlan(id); }} onActivity={changed} />
    <button type="button" className="secondary" onClick={() => { setRecoveredPlan(undefined); setManualHandoff(undefined); }}>返回理财工作台</button>
   </section>}
-  {!recoveredPlan&&contexts&&(!agentCommand||assessmentReady)&&<StructuredActionPanel agentVisible={agentVisible} continuedTask={continuedTask} workspaceActions={!agentCommand?riskRules:undefined} manualHandoff={manualHandoff} agentCommand={agentCommand} agentContext={agentContext} agentTaskId={agentTaskId} agentRequestId={agentRequestId} agentSelection={agentSelection} onSwitchWorkflow={onSwitchWorkflow} agentCard={agentCard} onCardChange={onCardChange} onView={onView} onPrepared={onPrepared} key={`${userId}:${contexts.selected}`} userId={userId} revision={revision+localRevision} onActivity={changed}/>}
+  {!recoveredPlan&&contexts&&(!agentCommand||assessmentReady)&&<StructuredActionPanel agentVisible={agentVisible} workspaceActions={!agentCommand?riskRules:undefined} manualHandoff={manualHandoff} agentCommand={agentCommand} agentContext={agentContext} agentTaskId={agentTaskId} agentRequestId={agentRequestId} agentSelection={agentSelection} onSwitchWorkflow={onSwitchWorkflow} agentCard={agentCard} onCardChange={onCardChange} onView={onView} onPrepared={onPrepared} key={`${userId}:${contexts.selected}`} userId={userId} revision={revision+localRevision} onActivity={changed}/>}
  </section>;
 }

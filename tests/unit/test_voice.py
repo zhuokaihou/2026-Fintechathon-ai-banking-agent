@@ -38,7 +38,8 @@ async def test_voice_requires_login_before_reading_audio(app):
 
 
 @pytest.mark.asyncio
-async def test_transcription_only_returns_text_without_forwarding_credentials(app, monkeypatch):
+@pytest.mark.parametrize('partial', [False, True])
+async def test_transcription_only_returns_text_without_forwarding_credentials(app, monkeypatch, partial):
     def upstream(request):
         assert request.url == 'http://sensevoice:50000/transcribe'
         assert request.content == b'example-audio'
@@ -46,7 +47,7 @@ async def test_transcription_only_returns_text_without_forwarding_credentials(ap
         return httpx.Response(200, json={'text': '  给李四转100元  '})
     async with proxy_client(app, monkeypatch, upstream) as client:
         response = await client.post('/api/v1/nova/voice/transcriptions', content=b'example-audio',
-            headers={'Content-Type': 'audio/webm;codecs=opus', 'Authorization': 'Bearer never-forward'})
+            params={'partial': partial}, headers={'Content-Type': 'audio/webm;codecs=opus', 'Authorization': 'Bearer never-forward'})
     assert response.json() == {'text': '给李四转100元', 'model': 'SenseVoiceSmall'}
     assert response.headers['cache-control'] == 'no-store'
     assert not voice.active_users

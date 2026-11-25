@@ -57,7 +57,7 @@ export default function TargetPurchase({selection,assets,accountId,onActivity,on
   }},[autoPrepare,selectionKey,amounts]);
   if(!selection.items.length)return null;
   return <>{error&&<p role="alert">{error}</p>}<AgentStepCard stage="amounts" canContinue={!busy&&amountState.valid} title="填写申购金额"><section aria-label="按所选产品金额申购"><h3>填写所选产品的申购金额</h3>
-    <p>每只产品由本人指定金额，全部已选产品统一核对、一次本人确认与验证码后申购。不计算资产配置比例。</p>
+    <p>为每只产品填写申购金额，再统一核对。</p>
     <p>{account?`使用绑定的借记账户 · 可用 ${w.money(account.available_fen)}`:'当前理财绑定的借记账户不可用，请刷新账户资料。'}</p>
     {selection.items.map(({candidate,share})=><div key={`${share.product_id}:${share.product_version}`}><label>{candidate.name}申购金额（元）<input inputMode="decimal" disabled={busy||!!result} value={amounts[share.product_id]??''} onChange={e=>{requestId.current=null;setAmounts(current=>({...current,[share.product_id]:e.target.value}));}}/></label></div>)}
     </section></AgentStepCard><AgentStepCard stage="purchase_review" title="申购合计与核对"><section><p>已填写申购金额合计 {w.money(amountState.totalFen)}</p>

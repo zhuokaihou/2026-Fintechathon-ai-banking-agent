@@ -67,3 +67,14 @@
 .nova-wealth-card.wealth-page .nova-wealth-progress .is-current button{color:#172033;font-weight:600}
 .nova-wealth-card.wealth-page .nova-wealth-progress button:hover,.nova-wealth-card.wealth-page .nova-wealth-progress button:disabled{background:transparent;border-color:transparent;box-shadow:none}
 .nova-wealth-progress-label{text-align:center;word-break:keep-all;overflow-wrap:anywhere}
+
+.agent-panel .nova-wealth-card .bucket-tab {
+  border-color:var(--nova-control-border);background:#faf7fc;color:var(--nova-control-ink);
+}
+.agent-panel .nova-wealth-card .bucket-tab[aria-selected="true"] {
+  border-color:var(--nova-accent);background:var(--nova-control-soft);color:var(--nova-control-ink);
+}
+.agent-panel .nova-wealth-card .bucket-tab:hover:not(:disabled) {
+  background:color-mix(in srgb,var(--nova-accent) 15%,white);
+}
+.agent-panel .nova-wealth-card .picker-share > span {color:var(--nova-control-ink)}

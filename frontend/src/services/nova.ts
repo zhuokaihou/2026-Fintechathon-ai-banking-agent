@@ -489,3 +489,4 @@ export async function flushNovaWealthView(taskId?:string){
 }
 
 export const deleteNovaConversation=(session:string)=>apiClient.delete(`/bank/nova/conversations/${session}`);
+export const deleteAllNovaConversations=()=>apiClient.delete('/bank/nova/conversations');

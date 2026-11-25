@@ -159,6 +159,7 @@
 
 .transfers-page .transfer-compose form {margin-bottom:0}
 .transfers-page .transfer-recipient-actions {display:flex;justify-content:flex-end}
+.transfers-page .transfer-recipient-section {margin-bottom:16px}
 .transfers-page .transfer-recipient-actions .transfer-text-actions button {
   width:auto;
   min-width:fit-content;

@@ -20,13 +20,15 @@ GROUPS = {'transfer': ('tasks', 'chat_task_id', '转账', 'transfer'),
           'calendar': ('calendar_tasks', 'entry_id', '日程', 'calendar'),
           'payment_request': ('payment_request_tasks', 'entry_id', '收款申请', 'transfer'),
           'shop': ('shop_tasks', 'entry_id', '店铺订单', 'thirdParty'),
-          'contact': ('contact_tasks', 'entry_id', '联系人', 'transfer')}
+          'contact': ('contact_tasks', 'entry_id', '联系人', 'transfer'),
+          'scheduled': ('scheduled_tasks', 'entry_id', '定时任务', 'calendar')}
 TERMINAL = {'SUCCEEDED', 'CANCELLED', 'FAILED', 'COMPLETED', 'SENT', 'FINISHED',
             'SETTLED', 'completed', 'cancelled', 'expired', 'REJECTED', 'EXPIRED'}
 DRAFT_FIELDS = {'recipient','amount','phone','card','clearPhone','clearCard','payer','note',
                'executionMode','scheduledAt',
                'selected','account','split','cardId','accountId','singleLimit','dailyLimit','creditLimit','channels',
-               'shop','productId','quantity','title','day','start','end','endDay','location','description','allDay'}
+               'shop','productId','quantity','title','day','start','end','endDay','location','description','allDay',
+               'lockAmount','lockAccount','calendarFields','contactFields'}
 
 
 def validate_draft(draft):
@@ -119,7 +121,8 @@ async def inventory(ctx):
                 finished = finished or (item.get('order') or {}).get('status') in {'COMPLETED', 'PAYMENT_CLOSED', 'REFUNDED'}
             if kind == 'payment_request':
                 requests = item.get('requests') or []
-                finished = not requests or all(request.get('status') != 'PENDING' for request in requests)
+                actionable = {'PENDING', 'ACCEPTED'} if item.get('action') == 'respond' else {'PENDING'}
+                finished = all(request.get('status') not in actionable for request in requests)
             key = f'{kind}:{item[field]}'
             actions=operation.get('allowed_actions',[])
             summary=('已完成' if finished else '待验证' if 'verify' in actions else
@@ -290,8 +293,9 @@ async def release(ctx, key, mode, request_id, draft=None):
     if mode=='manual' and item['type']=='wealth':
         wealth=await ctx.db.get(WealthConversationORM,item['id'],populate_existing=True)
         wealth.data={**wealth.data,'agent_released':True}
-    message = (f'当前操作已转交人工办理，后续尚未开始的{pending}项任务已取消。如需办理，请重新提出。'
-               if mode == 'manual' else f'当前Agent任务已结束，后续尚未开始的{pending}项任务已取消；已有银行结果保留。')
+    message = '当前操作已转交工作台。' if mode == 'manual' else '当前任务已结束。'
+    if pending:
+        message += f'尚未开始的 {pending} 项后续任务已取消。'
     # 人工接管后由本人在页面原表单继续：卡片上只有脱敏号码，这里交回本人已核实的完整收款信息。
     handoff = {}
     if mode == 'manual' and item['type'] == 'transfer':
@@ -300,13 +304,21 @@ async def release(ctx, key, mode, request_id, draft=None):
                      if t['chat_task_id'] == item['id']), {})
         slots = task.get('slots', {})
         handoff = {field: slots[field] for field in ('phone', 'card', 'to_account') if slots.get(field)}
+    if mode == 'manual' and item['type'] == 'contact':
+        current = await ctx.db.get(NovaSessionORM, ctx.session_id, populate_existing=True)
+        entry = next((entry for entry in ((current.state or {}).get('contact_tasks', []) if current else [])
+                      if entry['entry_id'] == item['id']), {})
+        handoff = {field: entry[field] for field in ('phone', 'card_number') if entry.get(field)}
     receipt = {**item, 'mode': mode, 'request_id': request_id, 'message': message, 'cancelled_count': pending,
                'draft': draft, 'handoff': handoff}
     session = await ctx.db.get(NovaSessionORM, ctx.session_id, populate_existing=True)
     if session and item['type'] in GROUPS:
         group, field, _, _ = GROUPS[item['type']]
         session.state = {**session.state, group: [
-            {**entry, 'agent_released': True} if entry[field] == item['id'] else entry
+            {**entry, 'agent_released': True, **(
+                {'closed': True, 'card_version': entry.get('card_version', 0) + 1}
+                if mode == 'cancel' and item['type'] == 'scheduled' and not entry.get('task_id') else {}
+            )} if entry[field] == item['id'] else entry
             for entry in session.state.get(group, [])]}
         session.version += 1
     data.setdefault('released', {})[key] = receipt
