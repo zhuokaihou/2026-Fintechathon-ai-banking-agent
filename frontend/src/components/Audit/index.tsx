@@ -81,6 +81,11 @@ export default function Audit() {
     } catch (err) { if (run === detailGeneration.current) setDetailError(errorMessage(err)); }
     finally { if (run === detailGeneration.current) setDetailBusy(false); }
   }
+  function closeDetail() {
+    detailGeneration.current++;
+    setSelected(null);
+    setDetailBusy(false);
+  }
   async function download() {
     setExporting(true); setError('');
     try {
@@ -128,9 +133,9 @@ export default function Audit() {
       {!!page?.items.length && <div className="audit-table-wrap"><table><thead><tr><th>时间</th><th>操作</th><th>业务</th><th>结果</th><th>授权要求</th><th>操作者</th><th>详情</th></tr></thead><tbody>{page.items.map(event => <Fragment key={event.event_id}><tr className={selected?.event_id === event.event_id ? 'selected' : ''}>
         <td>{beijingTime(event.occurred_at)}</td><td><strong>{actionLabel(event)}</strong><small>{phases[event.phase] || event.phase}{event.legacy ? ' · 历史资料不完整' : ''}</small></td>
         <td>{domains[event.domain] || event.domain}</td><td><span className={`audit-outcome ${event.outcome}`}>{outcomeLabel(event)}</span></td><td>{permissionLabel(event.permission_level)}</td>
-        <td>{event.actor_type === 'user' ? event.actor_id === event.subject_user_id ? '本人' : '其他参与方' : event.actor_type === 'unknown' ? '历史未记录' : '系统处理'}</td><td><button className="secondary" disabled={loading} onClick={() => void show(event)} aria-expanded={selected?.event_id === event.event_id} aria-label={`查看${actionLabel(event)}的链路`}>查看链路</button></td>
+        <td>{event.actor_type === 'user' ? event.actor_id === event.subject_user_id ? '本人' : '其他参与方' : event.actor_type === 'unknown' ? '历史未记录' : '系统处理'}</td><td><button className="secondary" disabled={loading} onClick={() => { if (selected?.event_id === event.event_id) closeDetail(); else void show(event); }} aria-expanded={selected?.event_id === event.event_id} aria-label={`查看${actionLabel(event)}的链路`}>{selected?.event_id === event.event_id ? '收起链路' : '查看链路'}</button></td>
       </tr>{selected?.event_id === event.event_id && <tr className="audit-detail-row"><td colSpan={7}><section className="audit-detail" aria-busy={detailBusy}>
-      <div className="audit-heading"><div><h2>决策与执行链路</h2></div><span className="audit-refresh-status" role="status">{detailBusy?'正在读取链路…':''}</span><button className="secondary" onClick={() => { detailGeneration.current++; setSelected(null); }}>收起</button></div>
+      <div className="audit-heading"><div><h2>决策与执行链路</h2></div><span className="audit-refresh-status" role="status">{detailBusy?'正在读取链路…':''}</span><button className="secondary" onClick={closeDetail}>收起</button></div>
       {!!selected.objects.length && <div className="audit-related"><span>查看完整生命周期：</span>{selected.objects.slice(0, 8).map((obj, index) => <button className="secondary" key={`${obj.domain}:${obj.object_type}:${obj.object_id}`} onClick={() => void show(selected, index)} title={obj.object_id}>{({ task: '关联任务', operation: '关联操作', plan: '关联计划', authorization: '关联授权', transaction: '关联流水', session: '关联对话' } as Record<string, string>)[obj.object_type] || '关联对象'}</button>)}</div>}
       {detailError && <p role="alert">{detailError}</p>}
       {(detail?.truncated || detail?.next_cursor) && <p className="notice">本次显示部分步骤。请按关联对象缩小范围，或按日期分段导出完整记录。</p>}

@@ -80,7 +80,7 @@
 .bill-annotations input { width: 100%; box-sizing: border-box; margin: 6px 0; }
 .bill-tag-list { display: flex; gap: 4px; flex-wrap: wrap; }
 .bill-tag-list span { font-size: 12px; border-radius: 5px; padding: 2px 6px; background: #e4efff; color: #1752a0; }
-.bill-linked, .bill-merge-confirm { margin: 10px 0; padding: 12px; border: 1px solid #bfcee1; border-radius: 8px; }
+.bill-linked { margin: 10px 0; padding: 12px; border: 1px solid #bfcee1; border-radius: 8px; }
 .bill-plan-form { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr)); gap:12px; margin:16px 0; align-items:end; }
 .bill-plan-form label,.bill-review form label { display:grid; gap:6px; font-size:13px; min-width:0; }
 .bill-plan-form label:has(input[type="checkbox"]) { display:flex; align-items:center; }
@@ -211,7 +211,6 @@
 .bills .bill-subscription-insight,
 .bills .bill-budget-list article,
 .bills .bill-linked,
-.bills .bill-merge-confirm { border-color: #e7e9f0; border-radius: 8px; background: #fff; }
 .bills .bill-driver summary { line-height: 1.6; }
 .bills .bill-driver summary strong { color: #171b30; font-variant-numeric: tabular-nums; }
 .bills .bill-subscription-insight.needs-review { border-left-color: #c77b18; background: #fffaf2; }

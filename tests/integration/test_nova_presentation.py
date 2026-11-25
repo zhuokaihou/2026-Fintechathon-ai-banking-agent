@@ -190,6 +190,26 @@ def test_scheduled_transfer_form_fields_are_valid_draft_data():
 
 
 @pytest.mark.asyncio
+async def test_prepared_incoming_payment_can_still_be_handed_off(db, monkeypatch):
+    from backend.app.services.ai import nova_session_view
+
+    ctx = await seed(db)
+    session = await db.get(NovaSessionORM, ctx.session_id)
+    entry = {'entry_id': 'payment-draft', 'action': 'respond',
+             'origin_request_id': 'incoming-payment', 'requests': [{'status': 'ACCEPTED'}]}
+    session.state = {'tasks': [], 'payment_request_tasks': [entry]}
+    await db.commit()
+
+    async def view(_db, _user_id, _session_id):
+        return {'payment_request_tasks': [entry]}
+
+    monkeypatch.setattr(nova_session_view, 'get_session', view)
+    receipt = await presentation.release(ctx, 'payment_request:payment-draft', 'manual', 'handoff-payment')
+    assert receipt['destination'] == 'transfer'
+    assert receipt['finished'] is False
+
+
+@pytest.mark.asyncio
 async def test_manual_transfer_handoff_returns_owner_recipient_for_page_form(db, monkeypatch):
     from backend.app.services.ai import nova_session_view as session_view
 

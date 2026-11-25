@@ -1,151 +1,332 @@
-import {useEffect,useRef,useState} from 'react';
-import {getVoiceStatus,transcribeVoice,type VoiceStatus} from '../services/voice';
-import {recordingMime,VOICE_MAX_BYTES,VOICE_MAX_SECONDS} from '../utils/voiceInput';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { getVoiceStatus, transcribeVoice, type VoiceStatus } from '../services/voice';
+import { recordingMime, VOICE_MAX_BYTES, VOICE_MAX_SECONDS } from '../utils/voiceInput';
+import NovaVoiceMeter from './NovaVoiceMeter';
 import './novaVoice.css';
 
-export type NovaVoicePhase='idle'|'permission'|'recording'|'processing';
-type Phase=NovaVoicePhase;
-/** temporary 的提示数秒后自动消失；需要本人处理的错误提示保留到下次录音。 */
-type Notice={text:string;temporary?:boolean};
-const NOTICE_DURATION_MS=4000;
+type Phase = 'idle' | 'permission' | 'recording' | 'processing';
+type Notice = { text: string; temporary?: boolean };
+type VoiceTextResult = 'draft' | 'sent' | 'queued' | 'too-long';
+type HeldControl = number | 'space';
 
-const MIC_CONSTRAINTS:MediaStreamConstraints={audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}};
+export default function NovaVoiceInput({ disabled, pushToTalk, onText, onBusy, onStart, children }: {
+  disabled: boolean;
+  pushToTalk: boolean;
+  onText: (text: string, autoSend: boolean) => VoiceTextResult;
+  onBusy: (busy: boolean) => void;
+  onStart: () => void;
+  children: (microphone: ReactNode, feedback: ReactNode, liveText: string) => ReactNode;
+}) {
+  const [phase, setPhase] = useState<Phase>('idle');
+  const phaseRef = useRef<Phase>('idle');
+  const [status, setStatus] = useState<VoiceStatus | null>(null);
+  const [checking, setChecking] = useState(true);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [seconds, setSeconds] = useState(0);
+  const [liveText, setLiveText] = useState('');
+  const live = useRef(true);
+  const generation = useRef(0);
+  const stream = useRef<MediaStream | null>(null);
+  const recorder = useRef<MediaRecorder | null>(null);
+  const request = useRef<AbortController | null>(null);
+  const interim = useRef<AbortController | null>(null);
+  const timer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const held = useRef<HeldControl | null>(null);
+  const pendingTranscript = useRef<string | null>(null);
+  const mic = useRef<HTMLButtonElement>(null);
+  const callbacks = useRef({ onText, onBusy, onStart });
+  callbacks.current = { onText, onBusy, onStart };
+  const supported = typeof window !== 'undefined' && window.isSecureContext &&
+    !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined';
 
-/**
- * Push to talk: transcribe on release and hand the text to NOVA for one normal turn.
- * warm=true（语音模式）时麦克风在两次录音之间保持打开，按下即可开始录音，
- * 避免每次重新打开设备造成开头语音丢失；退出语音模式或卸载时关闭麦克风。
- */
-export default function NovaVoiceInput({disabled,warm=false,cancelSignal,onText,onBusy,onPhaseChange,onStart}:{disabled:boolean;warm?:boolean;cancelSignal?:number;onText:(text:string)=>boolean;onBusy:(busy:boolean)=>void;onPhaseChange?:(phase:Phase)=>void;onStart?:()=>void}){
-  const [phase,setPhase]=useState<Phase>('idle');
-  const [status,setStatus]=useState<VoiceStatus|null>(null);
-  const [checking,setChecking]=useState(true),[notice,setNotice]=useState<Notice|null>(null),[seconds,setSeconds]=useState(0);
-  const live=useRef(true),generation=useRef(0),stream=useRef<MediaStream|null>(null),recorder=useRef<MediaRecorder|null>(null);
-  const opening=useRef<Promise<MediaStream>|null>(null);
-  const request=useRef<AbortController|null>(null),timer=useRef<ReturnType<typeof setInterval>|null>(null);
-  const held=useRef(false);
-  const warmRef=useRef(warm);warmRef.current=warm;
-  const callbacks=useRef({onText,onBusy,onPhaseChange,onStart});callbacks.current={onText,onBusy,onPhaseChange,onStart};
-  const supported=typeof window!=='undefined'&&window.isSecureContext&&!!navigator.mediaDevices?.getUserMedia&&typeof MediaRecorder!=='undefined';
-  /** 关闭麦克风；正在打开的请求返回后也会被立即关闭。 */
-  const closeMic=()=>{
-    opening.current=null;
-    stream.current?.getTracks().forEach(track=>track.stop());stream.current=null;
-  };
-  /** 结束一次录音：停计时；不在语音模式时才关闭麦克风。 */
-  const release=()=>{
-    if(timer.current){clearInterval(timer.current);timer.current=null;}
-    if(!warmRef.current)closeMic();
-  };
-  /** 复用仍可用的麦克风流；没有时打开一次，并发调用共用同一个打开请求。 */
-  const openMic=():Promise<MediaStream>=>{
-    const current=stream.current;
-    if(current&&current.getAudioTracks().some(track=>track.readyState==='live'))return Promise.resolve(current);
-    if(current)closeMic();
-    if(!opening.current){
-      const pending:Promise<MediaStream>=navigator.mediaDevices.getUserMedia(MIC_CONSTRAINTS).then(microphone=>{
-        if(opening.current!==pending||!live.current){
-          microphone.getTracks().forEach(track=>track.stop());
-          throw new DOMException('麦克风已关闭','AbortError');
-        }
-        opening.current=null;stream.current=microphone;
-        // 设备被拔出或被系统收回时丢弃旧流，下次按下重新打开。
-        microphone.getAudioTracks().forEach(track=>track.addEventListener('ended',()=>{if(stream.current===microphone)stream.current=null;}));
-        return microphone;
-      },error=>{if(opening.current===pending)opening.current=null;throw error;});
-      opening.current=pending;
+  function release() {
+    if (timer.current) clearInterval(timer.current);
+    timer.current = null;
+    stream.current?.getTracks().forEach(track => track.stop());
+    stream.current = null;
+  }
+
+  function changePhase(next: Phase) {
+    phaseRef.current = next;
+    setPhase(next);
+    callbacks.current.onBusy(next !== 'idle');
+  }
+
+  function cancel(message = '已取消语音输入。') {
+    generation.current++;
+    held.current = null;
+    pendingTranscript.current = null;
+    request.current?.abort();
+    request.current = null;
+    interim.current?.abort();
+    interim.current = null;
+    if (recorder.current?.state === 'recording') recorder.current.stop();
+    recorder.current = null;
+    release();
+    if (live.current) {
+      setLiveText('');
+      changePhase('idle');
+      setNotice(message ? { text: message, temporary: true } : null);
     }
-    return opening.current;
-  };
-  const changePhase=(next:Phase)=>{setPhase(next);callbacks.current.onBusy(next!=='idle');callbacks.current.onPhaseChange?.(next);};
-  const cancel=()=>{
-    held.current=false;
-    generation.current++;request.current?.abort();request.current=null;
-    if(recorder.current?.state==='recording')recorder.current.stop();
-    recorder.current=null;release();
-    if(live.current){changePhase('idle');setNotice({text:'已取消语音输入。',temporary:true});}
-  };
-  const check=async()=>{
-    if(!supported){setChecking(false);return;}
-    const controller=new AbortController();request.current=controller;setChecking(true);
-    try{const value=await getVoiceStatus(controller.signal);if(live.current&&!controller.signal.aborted)setStatus(value);}
-    catch{if(live.current&&!controller.signal.aborted)setStatus({ready:false,message:'语音服务暂不可用，请重试；仍可输入文字。',max_seconds:45,max_bytes:VOICE_MAX_BYTES});}
-    finally{if(live.current&&!controller.signal.aborted)setChecking(false);}
-  };
-  useEffect(()=>{
-    live.current=true;void check();
-    return()=>{live.current=false;generation.current++;request.current?.abort();if(recorder.current?.state==='recording')recorder.current.stop();release();closeMic();callbacks.current.onBusy(false);};
-  },[]);
-  useEffect(()=>{if(disabled&&phase!=='idle')cancel();},[disabled]);
-  useEffect(()=>{if(phase!=='idle')cancel();},[cancelSignal]);
-  // 进入语音模式即预先打开麦克风；退出时（不在录音中）关闭。打开失败留到按下时再提示。
-  useEffect(()=>{
-    if(!warm){if(recorder.current?.state!=='recording')closeMic();return;}
-    if(supported&&status?.ready)openMic().catch(()=>{});
-  },[warm,status?.ready]);
-  useEffect(()=>{
-    if(!notice?.temporary)return;
-    const timeout=window.setTimeout(()=>setNotice(current=>current===notice?null:current),NOTICE_DURATION_MS);
-    return()=>window.clearTimeout(timeout);
-  },[notice]);
+  }
 
-  const start=async()=>{
-    if(disabled||phase!=='idle'||!status?.ready||!held.current)return;
-    callbacks.current.onStart?.();
-    const id=++generation.current;setNotice(null);setSeconds(0);changePhase('permission');
-    try{
-      const microphone=await openMic();
-      if(!live.current||generation.current!==id||!held.current){
-        if(!warmRef.current)closeMic();
-        if(live.current&&generation.current===id){changePhase('idle');setNotice({text:'麦克风已就绪，请再次按住说话。',temporary:true});}
+  async function check() {
+    if (!supported) {
+      setChecking(false);
+      return;
+    }
+    const controller = new AbortController();
+    request.current = controller;
+    setChecking(true);
+    try {
+      const value = await getVoiceStatus(controller.signal);
+      if (live.current && !controller.signal.aborted) setStatus(value);
+    } catch {
+      if (live.current && !controller.signal.aborted) setStatus({
+        ready: false, message: '语音服务暂不可用，请重试。', max_seconds: VOICE_MAX_SECONDS, max_bytes: VOICE_MAX_BYTES,
+      });
+    } finally {
+      if (request.current === controller) request.current = null;
+      if (live.current && !controller.signal.aborted) setChecking(false);
+    }
+  }
+
+  useEffect(() => {
+    live.current = true;
+    void check();
+    return () => { live.current = false; cancel(''); callbacks.current.onBusy(false); };
+  }, []);
+
+  useEffect(() => {
+    if (phaseRef.current !== 'idle') cancel('');
+  }, [disabled, pushToTalk]);
+
+  useEffect(() => {
+    if (!notice?.temporary) return;
+    const timeout = window.setTimeout(() => setNotice(current => current === notice ? null : current), 4000);
+    return () => window.clearTimeout(timeout);
+  }, [notice]);
+
+  function deliver(text: string, autoSend: boolean) {
+    const result = callbacks.current.onText(text, autoSend);
+    setLiveText('');
+    changePhase('idle');
+    switch (result) {
+      case 'sent':
+      case 'queued':
+        setNotice(null);
+        break;
+      case 'draft':
+        setNotice({ text: '已填入转写文字，请检查后发送。', temporary: true });
+        break;
+      case 'too-long':
+        setNotice({ text: '录音转写后的文字超过 2000 字，请缩短录音。' });
+    }
+  }
+
+  async function start(autoSend: boolean, control?: HeldControl) {
+    if (disabled || phaseRef.current !== 'idle' || !status?.ready) return;
+    held.current = control ?? null;
+    callbacks.current.onStart();
+    const id = ++generation.current;
+    setNotice(null);
+    setLiveText('');
+    setSeconds(0);
+    changePhase('permission');
+    try {
+      const microphone = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+      });
+      if (!live.current || generation.current !== id) {
+        microphone.getTracks().forEach(track => track.stop());
         return;
       }
-      const mime=recordingMime(t=>MediaRecorder.isTypeSupported(t));
-      const device=new MediaRecorder(microphone,mime?{mimeType:mime}:undefined);recorder.current=device;
-      const chunks:Blob[]=[];let size=0,tooLarge=false;const started=Date.now();
-      device.ondataavailable=event=>{
-        if(event.data.size){size+=event.data.size;if(size>VOICE_MAX_BYTES){tooLarge=true;if(device.state==='recording')device.stop();}else chunks.push(event.data);}
-      };
-      device.onerror=()=>{if(live.current&&generation.current===id){cancel();closeMic();setNotice({text:'录音失败，请检查麦克风后重试。'});}};
-      device.onstop=async()=>{
-        release();recorder.current=null;
-        if(!live.current||generation.current!==id)return;
-        if(tooLarge||!size){changePhase('idle');setNotice({text:tooLarge?'录音超过4MB，请缩短录音。':'录音为空，请重新录音。'});return;}
-        changePhase('processing');setNotice({text:'正在识别，说话内容将自动发送给 NOVA…'});
-        const controller=new AbortController();request.current=controller;
-        try{
-          const text=await transcribeVoice(new Blob(chunks,{type:device.mimeType||mime||'audio/webm'}),controller.signal);
-          if(!live.current||generation.current!==id||controller.signal.aborted)return;
-          // 发送成功后清空提示，回复与任务卡变化直接在对话中呈现。
-          setNotice(callbacks.current.onText(text)?null:{text:'识别结果过长或当前无法发送，请重试。'});
-        }catch(error){
-          if(live.current&&generation.current===id&&!controller.signal.aborted){
-            const detail=(error as {response?:{data?:{detail?:{message?:string}}}})?.response?.data?.detail;
-            setNotice({text:detail?.message||'转写失败，请检查网络后重试。'});
+      stream.current = microphone;
+      const mime = recordingMime(type => MediaRecorder.isTypeSupported(type));
+      const device = new MediaRecorder(microphone, mime ? { mimeType: mime } : undefined);
+      recorder.current = device;
+      const chunks: Blob[] = [];
+      const started = Date.now();
+      let size = 0;
+      let tooLarge = false;
+      let sampledAt = 0;
+      let sampledSize = 0;
+      let pendingSample: Promise<void> | null = null;
+      const audioBlob = () => new Blob(chunks, { type: device.mimeType || mime || 'audio/webm' });
+      const sampleTranscript = (elapsed: number) => {
+        if (!autoSend || size === sampledSize || tooLarge || pendingSample || elapsed < 1300 ||
+          elapsed - sampledAt < (elapsed > 12000 ? 3500 : 1500)) return;
+        const controller = new AbortController();
+        interim.current = controller;
+        sampledAt = elapsed;
+        sampledSize = size;
+        pendingSample = transcribeVoice(audioBlob(), controller.signal, true).then(text => {
+          if (live.current && generation.current === id && !controller.signal.aborted && phaseRef.current === 'recording') {
+            setLiveText(text);
           }
-        }finally{if(live.current&&generation.current===id)changePhase('idle');}
+        }).catch(() => {
+          // A partial clip can be silent or incomplete. Final transcription still runs.
+        }).finally(() => {
+          if (interim.current === controller) interim.current = null;
+          pendingSample = null;
+        });
       };
-      device.start(250);changePhase('recording');
-      timer.current=setInterval(()=>{
-        const elapsed=Math.floor((Date.now()-started)/1000);setSeconds(elapsed);
-        if(Date.now()-started>=(VOICE_MAX_SECONDS-0.5)*1000&&device.state==='recording')device.stop();
-      },250);
-    }catch(error){
-      if(!live.current||generation.current!==id)return;
-      release();changePhase('idle');
-      setNotice({text:(error as {name?:string}).name==='NotAllowedError'?'麦克风权限未允许，请在浏览器设置中允许后重试。':'无法打开麦克风，请检查设备是否可用或被其他应用占用。'});
+      device.ondataavailable = event => {
+        if (!event.data.size) return;
+        size += event.data.size;
+        if (size <= VOICE_MAX_BYTES) chunks.push(event.data);
+        else {
+          tooLarge = true;
+          if (device.state === 'recording') device.stop();
+        }
+      };
+      device.onerror = () => {
+        if (live.current && generation.current === id) cancel('录音失败，请检查麦克风后重试。');
+      };
+      device.onstop = async () => {
+        if (!live.current || generation.current !== id) return;
+        recorder.current = null;
+        release();
+        if (tooLarge || !size) {
+          cancel(tooLarge ? '录音超过 4 MB，请缩短录音。' : '录音为空，请重新录音。');
+          return;
+        }
+        changePhase('processing');
+        const controller = new AbortController();
+        request.current = controller;
+        try {
+          // SenseVoice processes one sample at a time. Release submits the full clip after the current preview settles.
+          await pendingSample;
+          if (!live.current || generation.current !== id || controller.signal.aborted) return;
+          const text = await transcribeVoice(audioBlob(), controller.signal);
+          if (!live.current || generation.current !== id || controller.signal.aborted) return;
+          if (autoSend && held.current !== null) {
+            pendingTranscript.current = text;
+            setLiveText(text);
+          }
+          else deliver(text, autoSend);
+        } catch (error) {
+          if (live.current && generation.current === id && !controller.signal.aborted) {
+            const detail = (error as { response?: { data?: { detail?: { message?: string } } } }).response?.data?.detail;
+            cancel(detail?.message || '转写失败，请检查网络后重试。');
+          }
+        } finally {
+          if (request.current === controller) request.current = null;
+        }
+      };
+      device.start(250);
+      changePhase('recording');
+      timer.current = setInterval(() => {
+        const elapsed = Date.now() - started;
+        setSeconds(Math.floor(elapsed / 1000));
+        if (elapsed >= (VOICE_MAX_SECONDS - 0.5) * 1000 && device.state === 'recording') device.stop();
+        else if (device.state === 'recording') sampleTranscript(elapsed);
+      }, 200);
+    } catch (error) {
+      if (!live.current || generation.current !== id) return;
+      cancel((error as { name?: string }).name === 'NotAllowedError'
+        ? '请在浏览器设置中允许麦克风权限后重试。'
+        : '无法打开麦克风，请检查设备后重试。');
     }
-  };
-  const stop=()=>{held.current=false;if(recorder.current?.state==='recording')recorder.current.stop();};
-  const label=phase==='permission'?'正在打开麦克风，请稍候':phase==='recording'?'请说话，松开发送':phase==='processing'?'正在识别':'按住说话，松开发送';
-  const message=!supported?'当前浏览器不支持录音，请使用新版Chrome/Edge并通过localhost或HTTPS访问。':
-    phase==='permission'?'正在打开麦克风，按钮变红后再开始说话…':
-    phase==='recording'?`请说话：正在录音 ${seconds}/${VOICE_MAX_SECONDS}秒，松开发送。`:notice?.text||(!status?.ready?status?.message:'');
-  return <div className="nova-voice-accessory">
-    {!checking&&status&&!status.ready&&supported?<button type="button" className="nova-voice-button" disabled={disabled} onClick={()=>void check()} aria-label="重试语音服务" title={status.message}>重试语音</button>:
-      <button type="button" className={`nova-voice-button ${phase==='recording'?'is-recording':phase==='permission'?'is-preparing':''}`} disabled={disabled||checking||!supported||(!status?.ready&&phase==='idle')} aria-label={checking?'正在检查语音服务':label} aria-pressed={phase==='recording'} onPointerDown={event=>{if(event.button!==0)return;event.preventDefault();held.current=true;event.currentTarget.setPointerCapture(event.pointerId);void start();}} onPointerUp={event=>{if(event.currentTarget.hasPointerCapture(event.pointerId))event.currentTarget.releasePointerCapture(event.pointerId);stop();}} onPointerCancel={cancel} onKeyDown={event=>{if((event.key===' '||event.key==='Enter')&&!event.repeat){event.preventDefault();held.current=true;void start();}}} onKeyUp={event=>{if(event.key===' '||event.key==='Enter'){event.preventDefault();stop();}}} onBlur={()=>{if(held.current)cancel();}} title={checking?'正在检查语音服务':label}>
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg>
-      </button>}
-    {message&&<span className="nova-voice-notice" role="status">{message}</span>}
-  </div>;
+  }
+
+  function stop() {
+    if (recorder.current?.state === 'recording') recorder.current.stop();
+  }
+
+  function endHold(control: HeldControl) {
+    if (held.current !== control) return;
+    held.current = null;
+    if (phaseRef.current === 'permission') cancel('麦克风尚未就绪，请按住再试。');
+    else if (pendingTranscript.current !== null) {
+      const text = pendingTranscript.current;
+      pendingTranscript.current = null;
+      deliver(text, true);
+    } else stop();
+  }
+
+  useEffect(() => {
+    if (!pushToTalk || disabled) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.code !== 'Space' || event.altKey || event.ctrlKey || event.metaKey || event.isComposing ||
+          event.defaultPrevented || !(event.target instanceof HTMLElement) ||
+          document.querySelector('.app-modal-backdrop')) return;
+      const composer = mic.current?.closest('.agent-compose');
+      if (!composer?.contains(event.target) || (event.target.closest('button') && event.target !== mic.current)) return;
+      event.preventDefault();
+      if (!event.repeat) void start(true, 'space');
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.code !== 'Space' || held.current !== 'space') return;
+      event.preventDefault();
+      endHold('space');
+    };
+    const lostFocus = () => {
+      if (held.current !== null) cancel('');
+    };
+    const hidden = () => { if (document.hidden) lostFocus(); };
+    const movedFocus = (event: FocusEvent) => {
+      if (held.current === 'space' && event.target instanceof Node &&
+          !mic.current?.closest('.agent-compose')?.contains(event.target)) cancel('');
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', lostFocus);
+    window.addEventListener('focusin', movedFocus);
+    document.addEventListener('visibilitychange', hidden);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', lostFocus);
+      window.removeEventListener('focusin', movedFocus);
+      document.removeEventListener('visibilitychange', hidden);
+    };
+  }, [pushToTalk, disabled, status]);
+
+  const label = checking ? '正在检查语音服务'
+    : !status?.ready && supported ? '重试语音服务'
+    : pushToTalk ? '按住说话'
+    : phase === 'recording' ? '结束录音'
+    : phase === 'processing' ? '取消识别'
+    : phase === 'permission' ? '取消打开麦克风' : '开始语音输入';
+  const retry = !checking && status && !status.ready && supported;
+  const message = !supported ? '当前浏览器无法录音，请使用支持麦克风的安全连接。'
+    : phase === 'permission' ? '正在打开麦克风…'
+    : phase === 'processing' ? '正在转写…'
+    : notice?.text || (!status?.ready ? status?.message : '');
+
+  const microphone = (
+    <div className="nova-voice-accessory">
+      <button ref={mic} type="button" className={`nova-voice-button${phase === 'recording' ? ' is-recording' : ''}`}
+        disabled={disabled || checking || !supported} aria-label={label} aria-pressed={phase === 'recording'}
+        onPointerDown={event => {
+          if (!pushToTalk || retry || event.button !== 0 || phaseRef.current !== 'idle') return;
+          event.currentTarget.setPointerCapture(event.pointerId);
+          void start(true, event.pointerId);
+        }}
+        onPointerUp={event => endHold(event.pointerId)}
+        onPointerCancel={event => { if (held.current === event.pointerId) cancel(''); }}
+        onLostPointerCapture={event => { if (held.current === event.pointerId) cancel(''); }}
+        onContextMenu={event => { if (pushToTalk) event.preventDefault(); }}
+        onClick={() => {
+          if (retry) void check();
+          else if (!pushToTalk) {
+            if (phase === 'recording') stop();
+            else if (phase !== 'idle') cancel();
+            else void start(false);
+          }
+        }}>
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+          {retry ? <path d="M20 8a8 8 0 1 0 .6 7M20 3v5h-5" /> :
+            <><rect x="9" y="2" width="6" height="13" rx="3" /><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8" /></>}
+        </svg>
+      </button>
+    </div>
+  );
+  const feedback = phase === 'recording' ? (
+      <div className="nova-voice-notice nova-voice-level" role="status">
+        <span>正在录音</span><NovaVoiceMeter stream={stream.current} /><span className="nova-voice-time" aria-hidden="true">{seconds} 秒</span>
+      </div>
+  ) : message ? <div className="nova-voice-notice" role="status">{message}</div> : null;
+  return children(microphone, feedback, liveText);
 }

@@ -3,14 +3,15 @@
  --bill-ink: #843707;
  --bill-tint: #fff7ef;
  --bill-border: #efd9c6;
- padding: 0; background: transparent; border: 0; min-width: 0;
+ padding: 0; background: transparent; border: 0; border-radius: 0; box-shadow: none; min-width: 0;
 }
 .bill-workspace [hidden] { display: none !important; }
 .bill-workspace-head { display:flex; justify-content:space-between; align-items:flex-start; gap:16px; margin:0 0 20px; }
 .bill-workspace-head h2 { margin:0 0 8px; font-size:22px; }
 .bill-workspace-head p { margin:0; font-size:13px; color:#667085; line-height:1.6; }
 .bill-task-bar { display:flex; align-items:center; flex-wrap:wrap; gap:8px 16px; margin-bottom:16px; }
-.bill-task-bar .bill-tabs { flex:1 1 auto; }
+.bill-task-bar .bill-tabs { flex:1 1 34rem; min-width:0; }
+.bill-task-bar .bill-tabs > button[role="tab"] { padding-inline:clamp(8px, 1.4cqi, 16px); }
 .bill-selection { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 14px; margin-bottom:12px; background:var(--bill-tint); color:var(--bill-ink); border-radius:8px; font-size:12px; }
 .bill-report-scope { margin-bottom:18px; }
 .bill-scope-filter { background:#fff; padding:14px 16px; border:1px solid #e4e7ef; border-radius:12px; }

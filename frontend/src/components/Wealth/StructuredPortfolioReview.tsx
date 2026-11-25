@@ -26,13 +26,13 @@ export default function StructuredPortfolioReview({plan:initialPlan,onPrepare,on
       if(response.prepared.portfolio_id!==next.portfolio_id||response.prepared.portfolio_version!==next.version)throw new Error('申购明细与新规划不一致，请重新核实。');
       if(response.prepared.execution_plan_id)await onPrepared?.(response.prepared.execution_plan_id);
       setPlan(next);setSnapshot(snap);setPrepared(response.prepared);setContinuationPending(false);
-      setNotice('赎回实际到账已核实，申购按最新资金与持仓重新计算。请阅读新明细，独立确认并完成第二次MFA。');
+      setNotice('赎回已到账。请核对更新后的申购明细，确认并验证。');
       if(!response.prepared.execution_plan?.items.length)onFlowActive(false);
-    }catch(e){setError(`${wealthRequestFailure(e)} 已到账资金保留为现金；不会自动追加赎回或提交申购。`);}
+    }catch(e){setError(`${wealthRequestFailure(e)} 已到账资金保留在账户中。`);}
     finally{continuing.current=false;setBusy(false);onActivity();}
   };
   useStepInstruction('allocation',()=>{if(!busy&&!missing&&snapshot?.valuation_complete&&!prepared)void prepare();});
-  const completed=()=>{if(prepared?.stage==='SELL'){void continuePurchase();return;}setNotice('本次规划交易已完成，资金与持仓以银行结果为准。');steps?.complete('trade');onFlowActive(false);onActivity();};
+  const completed=()=>{if(prepared?.stage==='SELL'){void continuePurchase();return;}setNotice('本次规划交易已完成。');steps?.complete('trade');onFlowActive(false);onActivity();};
   return <section aria-label="模型理财规划">
     {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
     {!snapshot?<><p role="status">正在读取规划资产资料…</p>{error&&<button onClick={()=>setReload(n=>n+1)}>重试读取</button>}</>:<>
@@ -41,7 +41,7 @@ export default function StructuredPortfolioReview({plan:initialPlan,onPrepare,on
       {!prepared&&<button disabled={busy||missing||!snapshot.valuation_complete} onClick={()=>void prepare()}>{busy?'正在核对交易明细…':'核对差额与准备预览'}</button>}
       </AgentStepCard>{prepared&&<><AgentStepCard stage="details" canContinue title="交易明细"><section aria-label="规划交易明细"><h3>交易明细</h3>{prepared.actions.map(a=><p key={`${a.account_id}:${a.product_id}`}>{a.name||a.product_id}：{w.money(a.current_fen)} → {w.money(a.target_fen)} · {a.direction==='purchase'?'申购':'赎回'}</p>)}
         {!prepared.actions.length&&<p>当前资产已符合目标，无需交易。</p>}
-        {prepared.stage==='SELL'&&<p>第一步：确认必要赎回并完成MFA；核实实际到账后，第二步申购需要独立确认与第二次MFA。</p>}
+        {prepared.stage==='SELL'&&<p>请先确认并验证赎回。资金到账后，再确认并验证申购。</p>}
       </section></AgentStepCard>{prepared.execution_plan&&<PlanExecution key={`${prepared.execution_plan_id}:${prepared.execution_plan_version}`} plan={prepared.execution_plan} onActivity={()=>{}} onCompleted={completed}/>}
         {continuationPending&&<button disabled={busy} onClick={()=>void continuePurchase()}>{busy?'正在核实到账并计算申购…':'重试核实到账与准备申购'}</button>}
       </>}

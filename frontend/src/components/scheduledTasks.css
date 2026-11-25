@@ -1,30 +1,66 @@
-.scheduled-tasks-page{display:grid;gap:20px;min-width:0;padding-bottom:40px}
-.scheduled-tasks-create,.scheduled-tasks-list{padding:24px}
-.scheduled-tasks-create form{display:grid;gap:14px;max-width:650px}
-.scheduled-tasks-create label{display:grid;gap:8px;font-weight:600}
-.scheduled-tasks-create textarea{min-height:110px;resize:vertical}
-.scheduled-tasks-create input,.scheduled-tasks-create textarea{width:100%;font:inherit;padding:10px 12px;border:1px solid #cad5e1;border-radius:10px}
-.scheduled-tasks-create form button{justify-self:start}
-.scheduled-tasks-list-head{display:flex;align-items:center;justify-content:space-between;gap:16px}
-.scheduled-tasks-group{margin-top:20px}
-.scheduled-tasks-group h3{margin:0 0 12px}
-.scheduled-tasks-list ul{list-style:none;padding:0;margin:0;display:grid;gap:12px}
-.scheduled-tasks-list li{padding:16px;border:1px solid #d9e2ee;border-radius:14px;background:#fff}
-.scheduled-tasks-list li>div{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.scheduled-tasks-list li span{font-size:.85rem;color:#52637a;background:#edf3fa;border-radius:999px;padding:3px 9px}
-.scheduled-tasks-list li p{margin:10px 0;white-space:pre-wrap;overflow-wrap:anywhere}
-.scheduled-tasks-list li small{display:block;color:#52637a;margin-bottom:10px}
-.scheduled-tasks-lock{display:grid;gap:10px;margin:0;padding:12px 14px;border:1px solid #d9e2ee;border-radius:12px}
-.scheduled-tasks-lock legend{font-weight:600;padding:0 4px}
-.scheduled-tasks-lock select{width:100%;font:inherit;padding:10px 12px;border:1px solid #cad5e1;border-radius:10px}
-.scheduled-tasks-lock small{color:#52637a;font-weight:400}
-.scheduled-tasks-list li small.scheduled-tasks-lock-state{color:#3b4a8f}
-.scheduled-tasks-actions{display:flex;gap:8px;flex-wrap:wrap}
+.third-party .scheduled-tasks {
+  --scheduled-line: #e7e9f0;
+  --scheduled-accent: #287544;
+  --scheduled-tint: #eaf4ed;
+  overflow-wrap: anywhere;
+}
 
-
-.scheduled-tasks-create summary,.scheduled-tasks-group summary {cursor:pointer;font-weight:700}
-.scheduled-tasks-create[open] summary,.scheduled-tasks-group[open] summary {margin-bottom:14px}
-.scheduled-tasks-list-head {flex-wrap:wrap}
-.scheduled-tasks-list-head h2 {margin:0}
-.scheduled-tasks-list li {border-width:0 0 1px;border-radius:0;padding-inline:0}
+.scheduled-tasks-list-head,
+.scheduled-tasks-actions,
+.scheduled-tasks li > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.scheduled-tasks-list-head { justify-content: space-between; gap: 12px; }
+.scheduled-tasks-list-head h2 { margin: 0; }
 .scheduled-tasks-actions .scheduled-tasks-refresh { min-inline-size: 6.5em; white-space: nowrap; }
+.third-party .scheduled-tasks button:not(.secondary) { background: var(--scheduled-accent); }
+.third-party .scheduled-tasks-list-head .secondary {
+  background: var(--scheduled-tint);
+  border-color: #dcebe0;
+  color: var(--scheduled-accent);
+}
+
+.scheduled-tasks-create,
+.scheduled-tasks-group {
+  border-top: 1px solid var(--scheduled-line);
+  padding-top: 14px;
+  margin-top: 14px;
+}
+.scheduled-tasks h3,
+.scheduled-tasks summary { margin: 0; font-size: 14px; font-weight: 650; }
+.scheduled-tasks summary { cursor: pointer; }
+.scheduled-tasks :is(details[open] > summary, h3) { margin-bottom: 10px; }
+.scheduled-tasks :is(summary, h2, li):focus-visible { outline: 2px solid var(--scheduled-accent); outline-offset: 3px; }
+
+.scheduled-tasks ul { list-style: none; padding: 0; margin: 0; }
+.scheduled-tasks li { padding: 12px 0; border-bottom: 1px solid var(--scheduled-line); }
+.scheduled-tasks li:first-child { padding-top: 0; }
+.scheduled-tasks li:last-child { padding-bottom: 0; border-bottom: 0; }
+.scheduled-tasks li span {
+  padding: 3px 8px;
+  border-radius: var(--action-radius);
+  background: var(--scheduled-tint);
+  color: var(--scheduled-accent);
+  font-size: 12px;
+}
+.scheduled-tasks li p { margin: 8px 0 4px; white-space: pre-wrap; }
+.scheduled-tasks li small { display: block; }
+.scheduled-tasks li .scheduled-tasks-actions:not(:empty) { margin-top: 10px; }
+.third-party .scheduled-tasks-lock-state { color: var(--scheduled-accent); }
+
+.scheduled-tasks-create form { gap: 12px; }
+.scheduled-tasks-create textarea { min-height: 84px; resize: vertical; }
+.scheduled-tasks-create form button { justify-self: start; }
+.scheduled-tasks-lock {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--scheduled-line);
+  border-radius: 10px;
+}
+.scheduled-tasks-lock legend { padding: 0 4px; font-size: 13px; font-weight: 600; }

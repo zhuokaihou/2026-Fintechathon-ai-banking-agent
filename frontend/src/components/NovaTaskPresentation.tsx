@@ -16,7 +16,7 @@ class TaskErrorBoundary extends Component<{children:ReactNode},{error:boolean}>{
  render(){return this.state.error?<p role="alert">这张任务卡暂时无法显示，请刷新页面后重试；卡片上的内容已保存，不会丢失。</p>:this.props.children;}
 }
 export type TaskMeta={key:string;session:string;label:string;destination:string;ready?:boolean;blocked?:boolean;service?:'flower'|'cake';finished?:boolean;summary?:string;released?:{mode:string;message:string;draft?:Record<string,unknown>;handoff?:Record<string,unknown>}|null};
-type RecordItem={meta:TaskMeta;node:ReactNode;host:HTMLDivElement;anchor:HTMLElement;collapsed?:boolean;completed?:boolean;handedOff?:boolean;handoff?:Record<string,unknown>;ended?:boolean;uncertain?:boolean;uncertainMode?:'manual'|'cancel';receipt?:string;draft:Record<string,unknown>};
+type RecordItem={meta:TaskMeta;node:ReactNode;host:HTMLDivElement;anchor:HTMLElement;collapsed?:boolean;completed?:boolean;handedOff?:boolean;handoff?:Record<string,unknown>;ended?:boolean;uncertain?:boolean;uncertainMode?:'manual'|'cancel';draft:Record<string,unknown>};
 const TaskCompletionContext=createContext<(()=>void)|null>(null);
 export const useTaskCompletion=()=>useContext(TaskCompletionContext);
 const DraftContext=createContext<Record<string,unknown>|null>(null);
@@ -57,7 +57,7 @@ function LiveTask({item,onToggle,onComplete,onCancel,onFocus,onRecover,onResume,
  }
  // 人工接管后任务卡只留摘要；内容已带入对应页面的原表单，由本人在页面继续。
  const handedOff=item.handedOff||item.meta.released?.mode==='manual';
- if(item.ended||item.meta.released)return <section className="nova-task-summary" role="status"><strong>{item.meta.label}{handedOff?' · 已人工接管':''}</strong><p>{item.receipt??item.meta.released?.message??'任务已结束；已有银行记录保留。'}</p>{handedOff&&!item.meta.finished&&<button type="button" className="secondary" onClick={onResume}>前往表单继续办理</button>}</section>;
+ if(item.ended||item.meta.released)return <section className="nova-task-summary" role="status"><strong>{item.meta.label} · {handedOff?'已人工接管':'已结束'}</strong>{handedOff&&!item.meta.finished&&<button type="button" className="secondary" onClick={onResume}>前往表单继续办理</button>}</section>;
  return <section className="nova-task-surface" data-nova-task={item.meta.key} onFocusCapture={onFocus} onPointerDown={onFocus}
   onChangeCapture={()=>{draftSyncSequence.current++;setDraftSync(null);}}
   onKeyUpCapture={event=>{
@@ -88,11 +88,6 @@ export function NovaPresentationProvider({children}:{children:ReactNode}){
   const observer=new MutationObserver(update);observer.observe(workspace,{attributes:true,attributeFilter:['class']});media.addEventListener('change',update);update();
   return()=>{observer.disconnect();media.removeEventListener('change',update);};
  },[workbench,capture]);
- useLayoutEffect(()=>{
-  const body=workbench?.closest<HTMLElement>('.agent-body');if(!body)return;
-  const update=()=>workbench?.style.setProperty('--nova-body-height',`${body.clientHeight}px`);
-  const observer=new ResizeObserver(update);observer.observe(body);update();return()=>observer.disconnect();
- },[workbench]);
  const [records,setRecords]=useState<Map<string,RecordItem>>(new Map()),[dialog,setDialog]=useState<Dialog|null>(null),[notice,setNotice]=useState(''),[focusVersion,setFocusVersion]=useState(0);
  const recordsRef=useRef(records);recordsRef.current=records;
  const registrations=useRef(new Map<string,symbol>());
@@ -118,7 +113,7 @@ export function NovaPresentationProvider({children}:{children:ReactNode}){
    window.dispatchEvent(new CustomEvent('nova-manual-navigate',{detail:{destination:item.meta.destination,service:item.meta.service,prefill}}));
  };
  const finishRelease=(item:RecordItem,mode:'manual'|'cancel',message:string,handoff:Record<string,unknown>={})=>{
-   setRecords(old=>{const next=new Map(old);next.set(item.meta.key,{...item,uncertain:false,ended:true,handedOff:mode==='manual',handoff,receipt:message});return next;});
+   setRecords(old=>{const next=new Map(old);next.set(item.meta.key,{...item,uncertain:false,ended:true,handedOff:mode==='manual',handoff});return next;});
    releaseRequests.current.delete(item.meta.key);
    if(mode==='manual')openManual(item,item.draft,handoff);
    window.dispatchEvent(new Event('nova-clear-verification'));
@@ -127,6 +122,9 @@ export function NovaPresentationProvider({children}:{children:ReactNode}){
  const release=async(item:RecordItem,mode:'manual'|'cancel')=>{
   if(lock.current)return;lock.current=true;
   try{
+   await settleCardSaves();
+   const latestRecord = recordsRef.current.get(item.meta.key);
+   if (latestRecord?.meta.session === item.meta.session) item = latestRecord;
    if(item.meta.key.startsWith('wealth:'))await flushNovaWealthView(item.meta.key.slice(7));
    const requestId=releaseRequests.current.get(item.meta.key)??crypto.randomUUID();releaseRequests.current.set(item.meta.key,requestId);
    const {data}=await apiClient.post<{message:string;handoff?:Record<string,unknown>}>(`/nova/presentation/${item.meta.session}/release`,{key:item.meta.key,mode,request_id:requestId,draft:item.draft});

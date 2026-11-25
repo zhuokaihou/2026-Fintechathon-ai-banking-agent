@@ -1,6 +1,10 @@
-import {useEffect,useState,type FormEvent} from 'react';
+import {useEffect,useRef,useState,type FormEvent} from 'react';
 import * as bank from '../services/bank';
-import {localDateTimeInput,localTimeLabel,localZoneLabel,scheduledInputInstant} from '../utils/scheduledTaskTime';
+import {localDateTimeInput,localTimeLabel,localZoneLabel,scheduledDraftLocalInput,scheduledInputInstant} from '../utils/scheduledTaskTime';
+import {focusWorkspaceTarget} from '../utils/workspaceFocus';
+import {useManualPrefill} from '../services/manualPrefill';
+import type {NovaChatScheduledTask} from '../services/nova';
+import {fenToYuanText} from '../utils/money';
 import './scheduledTasks.css';
 
 const labels:Record<string,string>={SCHEDULED:'等待时间',READY:'可以开始',STARTED:'已启动 Agent',RUNNING:'进行中',FINISHED:'已完成',
@@ -22,7 +26,10 @@ function errorMessage(error:unknown){
   return typeof detail==='string'?detail:detail?.message??'操作失败，请刷新后重试。';
 }
 
-export default function ScheduledTasks({accounts,onGoTransfer,onDispatch,onFundsChanged}:{accounts:bank.Account[];onGoTransfer:()=>void;onDispatch:(task:bank.ScheduledTask)=>void;onFundsChanged?:()=>void}){
+export default function ScheduledTasks({accounts,onGoTransfer,onDispatch,onFundsChanged,focusRequest,onFocused}:{
+  accounts:bank.Account[];onGoTransfer:()=>void;onDispatch:(task:bank.ScheduledTask)=>void;onFundsChanged?:()=>void;
+  focusRequest?:{taskId:string};onFocused:()=>void;
+}){
   const lockable=accounts.filter(a=>['savings','checking'].includes(a.account_type));
   const [lockAmount,setLockAmount]=useState(''),[lockAccount,setLockAccount]=useState('');
   const lockAccountId=lockAccount||lockable[0]?.account_id||'';
@@ -30,6 +37,10 @@ export default function ScheduledTasks({accounts,onGoTransfer,onDispatch,onFunds
   const [scheduledAt,setScheduledAt]=useState(()=>localDateTimeInput(new Date(Date.now()+2*60_000))),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false);
   const [error,setError]=useState(''),[notice,setNotice]=useState('');
   const [refreshing,setRefreshing]=useState(false);
+  const completedGroup=useRef<HTMLDetailsElement>(null);
+  const createGroup=useRef<HTMLDetailsElement>(null);
+  const [handoffTaskId,setHandoffTaskId]=useState<string>();
+  const [verifiedFocus,setVerifiedFocus]=useState<typeof focusRequest>();
   const unfinished=items.filter(task=>!task.completed);
   const completed=items.filter(task=>task.completed);
   const refresh=()=>bank.scheduledTasks().then(setItems).catch(e=>setError(errorMessage(e))).finally(()=>setLoading(false));
@@ -38,6 +49,42 @@ export default function ScheduledTasks({accounts,onGoTransfer,onDispatch,onFunds
     try{await refresh();}finally{setRefreshing(false);}
   };
   useEffect(()=>{void refresh();const timer=window.setInterval(()=>void refresh(),10000);return()=>window.clearInterval(timer);},[]);
+  useManualPrefill(['scheduled'],({draft,task})=>{
+    const scheduled=task as Partial<NovaChatScheduledTask>;
+    if(scheduled.task){
+      setHandoffTaskId(scheduled.task.task_id);
+      void refresh();
+      return;
+    }
+    const fields=scheduled.card?.fields;
+    const text=(value:unknown,fallback='')=>typeof value==='string'?value:fallback;
+    const day=text(draft.day,fields?.run_date??'');
+    const time=text(draft.start,fields?.run_time??'');
+    setDescription(text(draft.description,fields?.description??''));
+    setScheduledAt(scheduledDraftLocalInput(day,time,fields?.timezone??'Asia/Shanghai'));
+    setLockAmount(text(draft.lockAmount,fenToYuanText(fields?.lock_amount_fen)));
+    setLockAccount(text(draft.lockAccount,fields?.lock_account_id??''));
+    setError('');setNotice('');
+    if(createGroup.current)createGroup.current.open=true;
+    focusWorkspaceTarget(createGroup.current?.querySelector('summary'));
+  });
+  useEffect(()=>{
+    if(!handoffTaskId || loading || !items.some(task=>task.task_id===handoffTaskId))return;
+    if(items.some(task=>task.task_id===handoffTaskId&&task.completed)&&completedGroup.current)completedGroup.current.open=true;
+    if(focusWorkspaceTarget(`scheduled-task-${handoffTaskId}`))setHandoffTaskId(undefined);
+  },[handoffTaskId,items,loading]);
+  useEffect(()=>{
+    if(!focusRequest)return;
+    let live=true;
+    void refresh().then(()=>{if(live)setVerifiedFocus(focusRequest);});
+    return()=>{live=false;};
+  },[focusRequest]);
+  useEffect(()=>{
+    if(!focusRequest||verifiedFocus!==focusRequest||loading)return;
+    const task=items.find(item=>item.task_id===focusRequest.taskId);
+    if(task?.completed&&completedGroup.current)completedGroup.current.open=true;
+    if(focusWorkspaceTarget(task ? `scheduled-task-${task.task_id}` : 'scheduled-tasks-heading'))onFocused();
+  },[focusRequest,verifiedFocus,loading,items,onFocused]);
   const create=async(event:FormEvent)=>{
     event.preventDefault();if(busy)return;setBusy(true);setError('');setNotice('');
     try{const instant=scheduledInputInstant(scheduledAt);
@@ -62,7 +109,7 @@ export default function ScheduledTasks({accounts,onGoTransfer,onDispatch,onFunds
     catch(e){setError(errorMessage(e));}finally{setBusy(false);}
   };
   const taskRows = (tasks: bank.ScheduledTask[], title: string) =>
-    tasks.length===0?<p className="hint">暂无{title}的任务。</p>:<ul>{tasks.map(task=><li key={`${task.task_type}:${task.task_id}`}>
+    tasks.length===0?<p className="hint">暂无{title}的任务。</p>:<ul>{tasks.map(task=><li key={`${task.task_type}:${task.task_id}`} id={`scheduled-task-${task.task_id}`} tabIndex={-1}>
         <div><strong>{task.task_type==='transfer'?'定时转账':'自定义任务'}</strong><span>{task.task_type==='transfer'&&task.status==='READY'?'准备转账':labels[task.status]??task.status}</span></div>
         <p>{task.description}</p><small>发生时间：{localTimeLabel(task.scheduled_at)}（{localZoneLabel()}）</small>
         {task.lock&&<small className="scheduled-tasks-lock-state">{lockText(task.lock,accounts)}</small>}
@@ -72,19 +119,14 @@ export default function ScheduledTasks({accounts,onGoTransfer,onDispatch,onFunds
           {task.can_cancel&&<button type="button" className="secondary" disabled={busy} onClick={()=>void end(task,false)}>{task.lock?'取消任务并退回资金':'取消任务'}</button>}
         </div>
       </li>)}</ul>;
-  return <div className="scheduled-tasks-page">
-    <section className="card scheduled-tasks-list"><div className="scheduled-tasks-list-head"><h2>定时任务列表</h2>
-            <div className="scheduled-tasks-actions">
+  return <section className="card scheduled-tasks" aria-labelledby="scheduled-tasks-heading">
+    <div className="scheduled-tasks-list-head"><h2 id="scheduled-tasks-heading" tabIndex={-1}>定时任务</h2>
+      <div className="scheduled-tasks-actions">
         <button type="button" className="secondary" onClick={onGoTransfer}>定时转账</button>
         <button type="button" className="secondary scheduled-tasks-refresh" aria-live="polite" onClick={()=>void refreshFromHeader()} disabled={loading||refreshing}>{refreshing?'正在刷新…':'刷新'}</button>
       </div></div>
-      {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
-      {loading?<p>正在读取定时任务…</p>:items.length===0?<p>还没有定时任务。</p>:<>
-      <section className="scheduled-tasks-group"><h3>未完成（{unfinished.length}）</h3>{taskRows(unfinished, '未完成')}</section>
-      <details className="scheduled-tasks-group"><summary>已完成（{completed.length}）</summary>{taskRows(completed, '已完成')}</details>
-      </>}
-    </section>
-    <details className="card scheduled-tasks-create"><summary>新增自定义任务</summary>
+    {error&&<p className="error" role="alert">{error}</p>}{notice&&<p className="hint" role="status">{notice}</p>}
+    <details ref={createGroup} className="scheduled-tasks-create"><summary>新增自定义任务</summary>
       <form onSubmit={e=>void create(e)}><label>任务描述<textarea value={description} onChange={e=>setDescription(e.target.value)}
         maxLength={2000} required placeholder="例如：查询本月支出并帮我制定预算" /></label>
         <label>执行时间（设备本地时区 {localZoneLabel()}）<input type="datetime-local" required value={scheduledAt}
@@ -97,6 +139,10 @@ export default function ScheduledTasks({accounts,onGoTransfer,onDispatch,onFunds
             {lockable.map(a=><option key={a.account_id} value={a.account_id}>{a.card_number}{typeof a.available_fen==='number'?` · 可用 ${yuan(a.available_fen)}`:''}</option>)}</select></label>
           <small>保存后即锁定，可用余额须足够。只有本任务可使用这笔资金；完成或取消时，剩余部分退回活期。</small></fieldset>
         <button disabled={busy||!description.trim()||!scheduledAt}>保存任务</button></form>
-</details>
-  </div>;
+    </details>
+    {loading?<p className="hint" role="status">正在读取定时任务…</p>:items.length===0?<p className="hint">还没有定时任务。</p>:<>
+      <section className="scheduled-tasks-group"><h3>未完成（{unfinished.length}）</h3>{taskRows(unfinished, '未完成')}</section>
+      <details ref={completedGroup} className="scheduled-tasks-group"><summary>已完成（{completed.length}）</summary>{taskRows(completed, '已完成')}</details>
+    </>}
+  </section>;
 }

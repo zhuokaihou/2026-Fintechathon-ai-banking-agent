@@ -1,13 +1,14 @@
 import { useState, type FormEvent } from 'react';
 import * as bank from '../services/bank';
 
-interface Props { onAdded: () => Promise<void>; initialName?: string; }
+export type ContactFormValues = { name?: string; phone?: string; cardNumber?: string; nickname?: string };
+interface Props { onAdded: () => Promise<void>; initialName?: string; initial?: ContactFormValues; }
 
-export default function AddContactForm({ onAdded, initialName = '' }: Props) {
-  const [name, setName] = useState(initialName);
-  const [phone, setPhone] = useState('');
-  const [cardNumber, setCardNumber] = useState('');
-  const [nickname, setNickname] = useState('');
+export default function AddContactForm({ onAdded, initialName = '', initial }: Props) {
+  const [name, setName] = useState(initial?.name ?? initialName);
+  const [phone, setPhone] = useState(initial?.phone ?? '');
+  const [cardNumber, setCardNumber] = useState(initial?.cardNumber ?? '');
+  const [nickname, setNickname] = useState(initial?.nickname ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 

@@ -6,6 +6,7 @@ import { cancelNovaTaskCard, changeNovaTaskCard, getNovaTaskSession, type NovaCh
 import { useTaskCompletion } from './NovaTaskPresentation';
 import { beijingTime } from '../utils/time';
 import { formatFen } from '../utils/money';
+import SubscriptionCancellationConfirmation from './SubscriptionCancellationConfirmation';
 
 const CYCLES: Record<string, string> = { MONTHLY: '每月', YEARLY: '每年', WEEKLY: '每周' };
 const errorText=requestFeedback;
@@ -80,17 +81,13 @@ export default function NovaSubscriptionCancelCard({ task, sessionId, disabled, 
     </form>}
 
     {subscription && <>
-      <ul className="history">
+      {preview ? <SubscriptionCancellationConfirmation subscription={preview.subscription} expiresAt={preview.expires_at} /> : <ul className="history">
         <li><span>商户</span><span>{subscription.merchant_name}</span></li>
         <li><span>周期金额</span><span>{optionAmount(subscription)}</span></li>
         <li><span>扣费账户</span><span>{subscription.debit_account_label}</span></li>
         {cancelled ? <li><span>取消时间（北京时间）</span><span>{subscription.cancelled_at ? beijingTime(subscription.cancelled_at) : '-'}</span></li>
           : <li><span>计划下次扣费（北京时间）</span><span>{beijingTime(subscription.next_charge_at)}</span></li>}
-      </ul>
-      {preview && <div className="nova-transfer-review">
-        <p>{preview.message}</p>
-        <small className="hint">以上信息由银行返回；确认有效期至（北京时间）{beijingTime(preview.expires_at)}。NOVA 不能代为确认。</small>
-      </div>}
+      </ul>}
       {!cancelled && <div className="nova-transfer-actions">
         {!preview && <button type="button" className="secondary" disabled={off} onClick={() => void dismiss()}>取消任务</button>}
         {preview && <><button type="button" className="secondary" disabled={off} onClick={() => setPreview(null)}>返回</button>

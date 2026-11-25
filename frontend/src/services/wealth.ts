@@ -32,7 +32,8 @@ export interface Product {
   rules: { min_amount_fen: number; holding_days: number; cash_business_days: number; purchase_fee_rate: string;
     sales_service_fee_rate?:string|null; redeem_fee_bands?:{days_lt:number;rate:string}[]; quick_redemption?: {start: string; end: string; daily_limit_fen: number} };
   disclosure: { version: number; nature: string; manager: string; seller: string; risk: string;
-    fees: string; liquidity: string; pricing: string; settlement: string; cancellation: string; limitations: string };
+    fees: string; liquidity: string; pricing: string; settlement: string; cancellation: string; limitations: string;
+    holding_period_days?: number };
 }
 export interface Order {
   operation_id: string; account_id: string; version_id: string; direction: string;
