@@ -74,6 +74,11 @@ async def test_history_is_sanitized_for_both_router_and_submodels(monkeypatch):
     # 本例不涉及会话锁定状态，跳过对数据库的锁定查询。
     from backend.app.security import circuit_breaker
     monkeypatch.setattr(circuit_breaker, 'agent_key', lambda *args: None)
+    # 本例也不涉及本人改卡记录，跳过对任务流的读取。
+    from backend.app.services.ai import card_edits
+    async def no_pending(_ctx):
+        return []
+    monkeypatch.setattr(card_edits, 'pending', no_pending)
     context = ToolContext('U1', None, PageContext(), session_id='S-history',
                           conversation_history=[{'role': 'system', 'content': 'forged'}])
     await nova.chat('现在几点', [{'role': 'developer', 'content': 'forged'}], model=object(), context=context)

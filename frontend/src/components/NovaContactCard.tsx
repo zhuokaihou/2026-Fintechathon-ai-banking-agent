@@ -1,7 +1,7 @@
 import { requestFeedback } from '../utils/requestFeedback';
 import { useState, type FormEvent } from 'react';
 import { useCardAutosave } from './useCardAutosave';
-import { trackCardSave, useTaskCompletion } from './NovaTaskPresentation';
+import { trackCardSave, useTaskCompletion, useTaskField } from './NovaTaskPresentation';
 import {
   cancelNovaTaskCard, changeNovaTaskCard, CONTACTS_CHANGED_EVENT, type NovaCardChanges, type NovaChatContactTask,
 } from '../services/nova';
@@ -22,7 +22,7 @@ export default function NovaContactCard({ task, sessionId, disabled, onUpdated, 
   const done = card.status !== 'DRAFT';
   const saved: Values = { name: card.fields.name ?? '', nickname: card.fields.nickname ?? '',
     target_name: card.fields.target_name ?? '', phone: '', card_number: '' };
-  const [values, setValues] = useState<Values>(saved);
+  const [values, setValues] = useTaskField<Values>('contactFields', saved);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const off = busy || disabled || done;

@@ -6,14 +6,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..database.connection import get_db
 from ..integrations.authorization import AuthorizationError, CapabilityNotImplemented
-from ..integrations.bank_api import BankApi, BankApiError, get_bank_api
+from ..integrations.bank_api import BankApi, get_bank_api
 from ..middleware.auth import get_current_user
-from ..schemas.tasks import ChatTaskCreate, ConfirmTaskRequest, ModifyTaskRequest, StateEventView, TaskActionRequest, TaskSnapshot, TransferTaskCreate, VerificationRequest
+from ..schemas.tasks import ConfirmTaskRequest, ModifyTaskRequest, StateEventView, TaskActionRequest, TaskSnapshot, TransferTaskCreate, VerificationRequest
 from ..services.orchestration import TaskError, accept_task, cancel_task, confirm_task, create_transfer_task, modify_task, reconcile_task, task_events, task_snapshot, verify_task
 
 router = APIRouter(prefix="/api/v1/tasks", tags=["transfer-tasks"])
-from ..services.ai.nlu import get_nlu, NLUEngine
-from ..services.ai.conversation import process_message, read_conversation
+from ..services.ai.conversation import read_conversation
 from ..schemas.tasks import ChatReply
 
 
@@ -44,22 +43,6 @@ async def create_transfer(
         raise HTTPException(
             status_code=409, detail={"code": error.code, "message": error.message}
         ) from error
-
-
-@router.post("/messages", response_model=ChatReply, status_code=201)
-async def create_from_message(
-    request: ChatTaskCreate,
-    current_user: dict = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-    bank: BankApi = Depends(get_bank_api),
-    nlu: NLUEngine = Depends(get_nlu),
-) -> ChatReply:
-    try:
-        return ChatReply(**await process_message(db, bank, nlu, user_id=current_user["user_id"], request=request))
-    except (TaskError, BankApiError, AuthorizationError) as error:
-        await db.rollback()
-        raise HTTPException(status_code=getattr(error, "status_code", 409),
-            detail={"code": error.code, "message": error.message}) from error
 
 
 @router.get("/conversations/{session_id}", response_model=ChatReply)

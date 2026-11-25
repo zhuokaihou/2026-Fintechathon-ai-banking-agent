@@ -2,6 +2,7 @@ import {requestFeedback} from '../utils/requestFeedback';
 import { useState, type FormEvent } from 'react';
 import { useCardAutosave } from './useCardAutosave';
 import { changeNovaTaskCard, type NovaCardChanges, confirmNovaCalendarTask, dismissNovaCalendarTask, type NovaCalendarCardView, type NovaChatCalendarTask } from '../services/nova';
+import { useTaskField } from './NovaTaskPresentation';
 
 const labels: Record<string, string> = {
   title: '事件名称', start_date: '开始日期', start_time: '开始时间',
@@ -22,7 +23,7 @@ export default function NovaCalendarMutationCard({ task, sessionId, disabled, on
 }) {
   const card = task.card;
   const saved = cardValues(card);
-  const [values, setValues] = useState<Record<string, string>>(saved);
+  const [values, setValues] = useTaskField<Record<string, string>>('calendarFields', saved);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const action = card?.fields.action ?? task.action ?? 'add';
@@ -83,12 +84,12 @@ export default function NovaCalendarMutationCard({ task, sessionId, disabled, on
       <small>{done ? `已${actions[action]} ${card?.result?.length ?? task.result?.length ?? targets.length} 项` :
         card?.missing_fields.length ? `还需填写：${card.missing_fields.join('、')}` : '待你核对并确认执行'}</small>
     </div></div>
-    {action !== 'add' && <>
-      <p className="hint">本次将{actions[action]}以下 {targets.length} 项{targets.some(item => item.recurring) ? '；重复日程会处理整个系列' : ''}：</p>
-      <ul className="history">{targets.map(item => <li key={item.event_id}>
-        <span>{item.title}</span><span>{new Date(item.starts_at_local).toLocaleString('zh-CN')} {item.recurring ? '（整个系列）' : ''}</span>
-      </li>)}</ul>
-    </>}
+    {action !== 'add' && targets.length > 0 && <section className="confirmation-summary confirmation-panel" aria-label={`拟${actions[action]}的日程`}>
+      <ConfirmationFields fields={targets.map(item => ({
+        key: item.event_id, label: item.title, wide: true,
+        value: <>{new Date(item.starts_at_local).toLocaleString('zh-CN')}{item.recurring ? '（整个系列）' : ''}</>,
+      }))} />
+    </section>}
     {!done && <form className="nova-collection-form" onSubmit={event => void confirm(event)}>
       {action !== 'delete' && shown.map(key =>
         <label key={key}>{labels[key]}
@@ -108,3 +109,4 @@ export default function NovaCalendarMutationCard({ task, sessionId, disabled, on
     {(error || editor.error) && <p className="error" role="alert">{error || editor.error}</p>}
   </article>;
 }
+import { ConfirmationFields } from './ConfirmationSummary';

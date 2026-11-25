@@ -136,48 +136,65 @@ async def append_reply(db: AsyncSession, user_id: str, session_id: str, request_
 async def remove(db: AsyncSession,user_id: str,session_id: str):
     """Purge conversation/cache only. Bank transactions and audit remain owned facts."""
     from ...integrations.wealth_authorization import lock_profile
+    await lock_profile(db, user_id)
+    row = await db.get(NovaConversationORM, session_id, populate_existing=True)
+    if row is None or row.user_id != user_id:
+        raise ConversationError()
+    await _remove_sessions(db, user_id, {session_id})
+    await db.commit()
+
+
+@audited("assistant")
+async def remove_all(db: AsyncSession, user_id: str) -> None:
+    from ...integrations.wealth_authorization import lock_profile
+    await lock_profile(db, user_id)
+    session_ids = set(await db.scalars(select(NovaConversationORM.conversation_id).where(
+        NovaConversationORM.user_id == user_id)))
+    if session_ids:
+        await _remove_sessions(db, user_id, session_ids)
+    await db.commit()
+
+
+async def _remove_sessions(db: AsyncSession, user_id: str, session_ids: set[str]) -> None:
     from ...models.wealth import WealthConversationORM
     from ...models.wealth_research import WealthChatRequestORM
     from ...models.nova_task import NovaSessionORM,NovaTaskMessageORM,NovaMessageReceiptORM
-    await lock_profile(db,user_id)
-    row=await db.get(NovaConversationORM,session_id,populate_existing=True)
-    if not row or row.user_id!=user_id:raise ConversationError()
     cards=(await db.scalars(select(WealthConversationORM).where(WealthConversationORM.user_id==user_id))).all()
-    related=[c for c in cards if c.data.get('nova_session_id')==session_id]
+    related=[c for c in cards if c.data.get('nova_session_id') in session_ids]
     cache_ids={s for c in related for s in c.data.get('action_session_ids',[])}
     cache_ids.update(c.session_id for c in related)
     for c in cards:
         if c.session_id in cache_ids:await db.delete(c)
     receipts=(await db.scalars(select(WealthChatRequestORM).where(WealthChatRequestORM.user_id==user_id))).all()
+    receipt_sessions = session_ids | cache_ids
     for r in receipts:
-        if r.response.get('session_id')==session_id or r.response.get('session_id') in cache_ids:await db.delete(r)
-    await db.execute(delete(NovaTaskMessageORM).where(NovaTaskMessageORM.user_id==user_id,NovaTaskMessageORM.session_id==session_id))
-    task_session=await db.get(NovaSessionORM,session_id)
-    if task_session and task_session.user_id==user_id:await db.delete(task_session)
+        if r.response.get('session_id') in receipt_sessions:await db.delete(r)
+    await db.execute(delete(NovaTaskMessageORM).where(NovaTaskMessageORM.user_id==user_id,NovaTaskMessageORM.session_id.in_(session_ids)))
+    await db.execute(delete(NovaSessionORM).where(NovaSessionORM.user_id==user_id,NovaSessionORM.session_id.in_(session_ids)))
     transfer_receipts=(await db.scalars(select(NovaMessageReceiptORM).where(NovaMessageReceiptORM.user_id==user_id))).all()
     for r in transfer_receipts:
-        if r.response.get('session_id')==session_id:await db.delete(r)
-    await db.execute(delete(NovaConversationMessageORM).where(NovaConversationMessageORM.conversation_id==session_id))
+        if r.response.get('session_id') in session_ids:await db.delete(r)
+    await db.execute(delete(NovaConversationMessageORM).where(NovaConversationMessageORM.conversation_id.in_(session_ids)))
     from ...models.nova_reference_context import NovaReferenceContextORM
     from ...models.nova_execution import NovaExecutionORM
     from ...models.nova_task_flow import NovaTaskFlowORM
-    await db.execute(delete(NovaTaskFlowORM).where(NovaTaskFlowORM.conversation_id==session_id,
+    await db.execute(delete(NovaTaskFlowORM).where(NovaTaskFlowORM.conversation_id.in_(session_ids),
         NovaTaskFlowORM.user_id==user_id))
-    await db.execute(delete(NovaExecutionORM).where(NovaExecutionORM.conversation_id==session_id,
+    await db.execute(delete(NovaExecutionORM).where(NovaExecutionORM.conversation_id.in_(session_ids),
         NovaExecutionORM.user_id==user_id))
-    await db.execute(delete(NovaReferenceContextORM).where(NovaReferenceContextORM.conversation_id==session_id,
+    await db.execute(delete(NovaReferenceContextORM).where(NovaReferenceContextORM.conversation_id.in_(session_ids),
         NovaReferenceContextORM.user_id==user_id))
     from ...models.nova_bill_action import NovaBillActionORM
-    await db.execute(delete(NovaBillActionORM).where(NovaBillActionORM.session_id==session_id,
+    await db.execute(delete(NovaBillActionORM).where(NovaBillActionORM.session_id.in_(session_ids),
         NovaBillActionORM.user_id==user_id))
     from ...models.nova_bill_result import NovaBillResultORM
-    await db.execute(delete(NovaBillResultORM).where(NovaBillResultORM.session_id==session_id,
+    await db.execute(delete(NovaBillResultORM).where(NovaBillResultORM.session_id.in_(session_ids),
         NovaBillResultORM.user_id==user_id))
     from ...models.nova_task_graph import NovaTaskGraphORM
-    await db.execute(delete(NovaTaskGraphORM).where(NovaTaskGraphORM.session_id==session_id,
+    await db.execute(delete(NovaTaskGraphORM).where(NovaTaskGraphORM.session_id.in_(session_ids),
         NovaTaskGraphORM.user_id==user_id))
     from ...models.nova_agent_runtime import NovaAgentRuntimeORM
-    await db.execute(delete(NovaAgentRuntimeORM).where(NovaAgentRuntimeORM.conversation_id==session_id,
+    await db.execute(delete(NovaAgentRuntimeORM).where(NovaAgentRuntimeORM.conversation_id.in_(session_ids),
         NovaAgentRuntimeORM.user_id==user_id))
-    await db.delete(row)
-    await db.commit()
+    await db.execute(delete(NovaConversationORM).where(NovaConversationORM.user_id==user_id,
+        NovaConversationORM.conversation_id.in_(session_ids)))

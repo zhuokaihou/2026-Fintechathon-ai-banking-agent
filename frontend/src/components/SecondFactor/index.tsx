@@ -53,9 +53,11 @@ export function SecondFactor({ purpose, referenceId, factor, onChange, disabled 
 
   return <div className="second-factor">
     {tradeLocked && <p className="hint" role="status">交易已安全锁定，请等待恢复后重新确认和验证。</p>}
-    <div className="confirm">
-      <button type="button" className={method === 'totp' ? '' : 'secondary'} disabled={disabled} onClick={() => choose('totp')}>验证器</button>
-      <button type="button" className={method === 'sms' ? '' : 'secondary'} disabled={disabled} onClick={() => choose('sms')}>短信验证码</button>
+    <div className="confirm second-factor-methods" role="group" aria-label="验证方式" data-purpose={purpose}>
+      <button type="button" className={method === 'totp' ? '' : 'secondary'} aria-pressed={method === 'totp'}
+        disabled={disabled} onClick={() => choose('totp')}>验证器</button>
+      <button type="button" className={method === 'sms' ? '' : 'secondary'} aria-pressed={method === 'sms'}
+        disabled={disabled} onClick={() => choose('sms')}>短信验证码</button>
     </div>
     {method === 'totp' && <p className="hint">请打开 Google Authenticator（或其他验证器 App），输入当前显示的 6 位验证码。</p>}
     {method === 'sms' && <>

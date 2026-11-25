@@ -1,15 +1,181 @@
-.agent-compose .nova-voice-accessory{position:relative;display:flex;align-items:center;flex:0 0 auto}
-.agent-compose .nova-voice-accessory .nova-voice-button{display:flex;align-items:center;justify-content:center;width:auto;min-width:38px;height:38px;padding:8px;border-radius:var(--action-radius);background:#eef2ff;color:#3559d8;font-size:12px;box-shadow:none;touch-action:none;user-select:none}
-.agent-compose .nova-voice-accessory .nova-voice-button:not(:disabled):hover{background:#e1e9ff;color:#2648ba}
+.agent-compose .nova-voice-accessory{display:flex;align-items:center;flex:0 0 auto}
+.agent-compose .nova-voice-accessory .nova-voice-button{display:flex;align-items:center;justify-content:center;width:38px;height:38px;padding:8px;border-radius:var(--action-radius);background:var(--nova-control-soft);color:var(--nova-control-ink);box-shadow:none;touch-action:none}
+.agent-compose .nova-voice-accessory .nova-voice-button:not(:disabled):hover{background:color-mix(in srgb,var(--nova-accent) 15%,white);color:var(--nova-control-ink)}
 .agent-compose .nova-voice-accessory .nova-voice-button.is-recording{background:#fff0ef;color:#b52e31;outline:2px solid #f2b9b7}
 .agent-compose .nova-voice-accessory .nova-voice-button.is-recording:not(:disabled):hover{background:#ffe1df;color:#9b2428}
-/* 麦克风打开中：还不能说话，用琥珀色脉冲与红色录音态明确区分。 */
-.agent-compose .nova-voice-accessory .nova-voice-button.is-preparing{background:#fff7e6;color:#9a6200;outline:2px dashed #f0c46c;animation:nova-voice-preparing 0.9s ease-in-out infinite alternate}
-@keyframes nova-voice-preparing{from{opacity:1}to{opacity:.55}}
-@media (prefers-reduced-motion:reduce){.agent-compose .nova-voice-accessory .nova-voice-button.is-preparing{animation:none}}
-/* 按住说话时提示浮在麦克风上方，不挤占输入栏；临时提示数秒后自动消失。 */
-.nova-voice-notice{position:absolute;bottom:calc(100% + 12px);left:0;width:min(340px,65vw);padding:9px 12px;background:#f5f7ff;color:#344265;border:1px solid #dce3f4;border-radius:10px;font-size:12px;line-height:1.5;overflow-wrap:anywhere;z-index:5;pointer-events:none}
-.nova-voice-mode-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12px;color:#526174}
-.nova-voice-mode-bar button{border:1px solid #d4def1;border-radius:8px;background:#f5f8ff;color:#3153ae;padding:5px 10px;font-size:12px;cursor:pointer}
-.nova-voice-mode-bar button[aria-pressed="true"]{background:#e5edff;border-color:#a9bff4;color:#2444a0}
-.nova-voice-mode-bar button:focus-visible{outline:2px solid #3153ae;outline-offset:2px}
+.nova-voice-notice {
+  min-width: 0;
+  padding: 6px 8px;
+  background: transparent;
+  color: var(--nova-control-ink, #563185);
+  border-block-end: 1px solid var(--nova-control-border, #ddcdec);
+  font-size: .8125rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.nova-voice-level {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 8px;
+}
+
+.nova-voice-time {
+  justify-self: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.nova-voice-meter {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 18px;
+}
+
+.nova-voice-meter > span {
+  width: 4px;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--nova-accent, #6d3aa6);
+  transform: scaleY(var(--voice-level, .4));
+}
+
+.nova-voice-meter:not([data-live="true"]) > span {
+  animation: nova-meter-pulse .75s alternate infinite ease-in-out;
+}
+
+@keyframes nova-meter-pulse {
+  from { transform: scaleY(.24); }
+  to { transform: scaleY(.78); }
+}
+
+.home-workspace .nova-composer-area .agent-compose.nova-push-to-talk {
+  position: relative;
+  isolation: isolate;
+}
+
+@property --nova-voice-rim-angle {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
+
+.home-workspace .agent-compose.nova-push-to-talk::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border: 2px solid transparent;
+  border-radius: inherit;
+  background: linear-gradient(112deg, #8e57ea, #bb9af6 34%, #75c7e3 70%, #ecb7d0) border-box;
+  background: conic-gradient(from var(--nova-voice-rim-angle, 0deg),
+    #a88be3, #9671e7 12%, #81bfdc 26%, #c4f2ff 35%, #78bbeb 42%,
+    #9e8de8 56%, #b989e8 68%, #e6d3fb 79%, #a17be9 88%, #a88be3) border-box;
+  mask: linear-gradient(#000 0 0) padding-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+  animation: nova-voice-rim-orbit 6s linear infinite;
+}
+
+@keyframes nova-voice-rim-orbit {
+  to { --nova-voice-rim-angle: 360deg; }
+}
+
+.home-workspace .agent-compose.nova-push-to-talk {
+  animation: nova-voice-edge-breathe 2.8s ease-in-out infinite;
+}
+
+@keyframes nova-voice-edge-breathe {
+  0%, 100% { box-shadow: -4px 1px 13px #8d5fcd55, 4px 0 9px #67b5d640, 0 5px 17px #38225e25; }
+  50% { box-shadow: -4px 0 18px #8d5fcd7a, 5px 0 16px #67b5d66a, 0 6px 17px #38225e25; }
+}
+
+.home-workspace .nova-composer-area .agent-compose.nova-push-to-talk input {
+  cursor: default;
+  caret-color: transparent;
+}
+
+.home-workspace .agent-compose.nova-push-to-talk input::placeholder { color:transparent; }
+.nova-voice-prompt {
+  position:absolute;
+  inset:0 13px;
+  display:flex;
+  align-items:center;
+  color:#514766;
+  font-size:15px;
+  line-height:1.3;
+  pointer-events:none;
+}
+
+.home-workspace .nova-composer-area .agent-compose.nova-push-to-talk input:focus-visible {
+  outline: 1px solid #875cba;
+  outline-offset: 0;
+  border-color: transparent;
+}
+
+@container (max-width: 370px) {
+  .home-workspace .nova-composer-area .agent-compose {
+    padding-inline: 8px;
+  }
+  .home-workspace .nova-composer-area .nova-composer-controls { gap: 6px; }
+  .home-workspace .nova-composer-area .agent-compose input {
+    font-size: 13px;
+    padding-inline: 8px;
+  }
+  .nova-voice-prompt { inset-inline:9px; font-size:13px; }
+}
+
+.home-workspace .agent-compose :is(.nova-mode-switch, .nova-voice-button) {
+  border: 1px solid transparent;
+  transform: none;
+}
+
+.home-workspace .agent-compose .nova-mode-switch {
+  background: #6242a8;
+  color: #fff;
+}
+
+.home-workspace .agent-compose .nova-mode-switch:not(:disabled):hover {
+  background: #482080;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home-workspace .agent-compose.nova-push-to-talk,
+  .home-workspace .agent-compose.nova-push-to-talk::after,
+  .nova-voice-meter:not([data-live="true"]) > span { animation: none; }
+  .home-workspace .agent-compose.nova-push-to-talk { box-shadow: 0 0 8px #8d5fcd65; }
+  .nova-voice-meter > span { transform: scaleY(.4); }
+}
+
+@media (forced-colors: active) {
+  .nova-voice-notice { background: Canvas; color: CanvasText; border-color: CanvasText; }
+  .nova-voice-meter > span { background: CanvasText; }
+  .nova-voice-prompt { color:CanvasText; }
+  .home-workspace .agent-compose.nova-push-to-talk { animation: none; outline: 2px solid Highlight; box-shadow: none; }
+  .home-workspace .agent-compose.nova-push-to-talk::after { content: none; }
+  .home-workspace .nova-composer-area .agent-compose.nova-push-to-talk input:focus-visible { outline-color: Highlight; }
+}
+
+.home-workspace .nova-speech-controls button {
+  padding:5px 10px;
+  border:1px solid #dcd2ed;
+  border-radius:var(--action-radius);
+  background:#f6f2fb;
+  color:#573481;
+  font-size:12px;
+  box-shadow:none;
+  transform:none;
+}
+.home-workspace .nova-speech-controls button:not(:disabled):hover {
+  background:#ece3f6;
+  transform:none;
+}
+.home-workspace .nova-speech-controls button[aria-pressed="true"] {
+  border-color:#7145a1;
+  background:#e9dcf6;
+  color:#48286a;
+}
+.home-workspace .nova-speech-controls button:focus-visible {
+  outline:2px solid var(--control-accent);
+  outline-offset:2px;
+}

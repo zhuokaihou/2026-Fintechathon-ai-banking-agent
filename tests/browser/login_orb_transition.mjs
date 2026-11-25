@@ -31,7 +31,10 @@ try{
     // Keep the older chat first to verify that sign-out prepared the next selection.
     return json(creates ? [past,blank] : [past]);
    }
-   if(checkLogout && path.endsWith('/bank/nova/conversations/'+sessionId)) return json({...past,messages:[{role:'user',content:'这是一条既有消息'}]});
+   if(checkLogout && path.endsWith('/bank/nova/conversations/'+sessionId)) {
+    await new Promise(resolve=>setTimeout(resolve,280));
+    return json({...past,messages:[{role:'user',content:'这是一条既有消息'}]});
+   }
    if(checkLogout && path.endsWith('/bank/nova/conversations/'+blank.session_id)) return json({...blank,messages:[]});
    if(path.includes('/nova/task-sessions/')) return json({session_id:path.split('/').at(-1),session_version:1,transfer_tasks:[],collection_cards:[]});
    if(path.includes('/nova/execution-queues/')) return json(null);
@@ -68,7 +71,9 @@ try{
     const originError=surface&&Math.hypot(
       surface.left+parseFloat(style.getPropertyValue('--nova-auth-x'))-ball.left-ball.width/2,
       surface.top+parseFloat(style.getPropertyValue('--nova-auth-y'))-ball.top-ball.height/2);
-    window.orbFrames.push({t,phase,transform:orb.style.transform,visibility:style?.visibility,
+    window.orbFrames.push({t,phase,transform:orb.style.transform,visibility:style?.visibility,opacity:style?.opacity,
+      orbOpacity:Number(getComputedStyle(orb).opacity),restoring:!!home?.querySelector('[data-orb-pending]'),
+      ball:[ball.x,ball.y,ball.width],
       progress,mask,originError,inert:document.getElementById('root').inert,pointer:style?.pointerEvents,
       pending:form?.getAttribute('aria-busy')==='true'&&!phase,
       formVisible:form&&getComputedStyle(form).visibility==='visible'});
@@ -78,11 +83,13 @@ try{
   });
   await page.getByRole('button',{name:'登录 NOVA',exact:false}).click();
   await page.waitForFunction(()=>document.querySelector('.home-workspace')&& !document.documentElement.dataset.novaAuth);
+  await page.waitForFunction(()=>window.orbFrames.filter(frame=>!frame.phase&&frame.t>window.orbFrames.findLast(item=>item.phase)?.t).length>=5 || matchMedia('(prefers-reduced-motion: reduce)').matches);
   const result=await page.evaluate(()=>{
    window.orbDone=true;
    const frames=phase=>window.orbFrames.filter(f=>f.phase===phase);
    return {sameCanvas:window.loginCanvas===document.querySelector('.nova-global-orb canvas'),
     pending:window.orbFrames.filter(f=>f.pending),exit:frames('leaving'),move:frames('moving'),reveal:frames('revealing'),
+    landed:window.orbFrames.slice(window.orbFrames.findLastIndex(f=>f.phase==='moving')+1),
     interactive:!document.getElementById('root').inert};
   });
   assert.equal(result.sameCanvas,true);
@@ -100,8 +107,18 @@ try{
    }
    assert.ok(result.exit[0].progress>result.exit.at(-1).progress);
    assert.ok(result.reveal[0].progress<result.reveal.at(-1).progress);
-   assert.ok(duration(result.move)>=450&&duration(result.move)<=650,JSON.stringify(result));
-   assert.ok(result.move.every(f=>f.visibility==='hidden'&&f.inert));
+   const actualTravel=result.move.filter(frame=>!frame.restoring);
+   assert.ok(duration(actualTravel)>=450&&duration(actualTravel)<=650,JSON.stringify(result));
+   if(checkLogout){
+    const waiting=result.move.filter(frame=>frame.restoring);
+    assert.ok(waiting.length>5);
+    assert.equal(new Set(waiting.map(frame=>frame.transform)).size,1);
+   }
+   const landing=result.landed[0].ball;
+   assert.ok(result.landed.every(frame=>frame.orbOpacity>.9&&frame.ball.every((value,index)=>Math.abs(value-landing[index])<2)),
+     'The orb must stay visible at the same landing point during and after the reveal');
+   assert.ok(result.move.every(f=>f.visibility==='hidden'&&f.opacity==='0'&&f.inert),
+     'The moving orb is the only visible layer even when descendants override visibility');
    assert.ok(new Set(result.move.map(f=>f.transform)).size>5);
   }
   await page.screenshot({path:`${output}/home-${width}.png`});

@@ -4,14 +4,59 @@
   gap:8px 12px; color:#475467; font-size:13px;
 }
 .home-workspace .transfer-field-head > .transfer-segmented {
+  --segment-selected: var(--control-accent);
+  --segment-selected-hover: color-mix(in srgb,var(--control-accent) 85%,#172033);
+  --segment-selected-ink: #fff;
   display:inline-flex; gap:2px; padding:3px; border:1px solid #dcdfe6;
   border-radius:999px; background:#fff;
 }
 .home-workspace .transfer-field-head > .transfer-segmented button {
   width:auto; min-height:32px; padding:6px 16px; border:0; border-radius:999px;
-  background:transparent; color:#475467; font-size:13px;
+  background:transparent; color:#475467; font-size:13px; transform:none;
 }
-.home-workspace .transfer-field-head > .transfer-segmented button[aria-pressed="true"] { background:#171b30; color:#fff; }
+.home-workspace .transfer-field-head > .transfer-segmented button[aria-pressed="true"] {
+  background:var(--segment-selected); color:var(--segment-selected-ink);
+  box-shadow:var(--control-highlight);
+}
+.home-workspace .transfer-field-head > .transfer-segmented button[aria-pressed="true"]:not(:disabled):hover { background:var(--segment-selected-hover); }
 .home-workspace .transfer-field-head > .transfer-segmented button:not([aria-pressed="true"], :disabled):hover { background:#f0f2f8; }
-.home-workspace .transfer-field-head > .transfer-segmented button:focus-visible { outline:2px solid #6750b5; outline-offset:2px; }
+.home-workspace .transfer-field-head > .transfer-segmented button:focus-visible { outline:2px solid var(--control-accent); outline-offset:2px; }
 .home-workspace .transfer-timing .transfer-schedule { display:grid; gap:6px; }
+
+.home-workspace .agent-panel .transfer-segmented {
+  --segment-selected: var(--nova-control-soft);
+  --segment-selected-hover: color-mix(in srgb, var(--nova-accent) 15%, white);
+  --segment-selected-ink: var(--nova-control-ink);
+  background: #faf7fc;
+  border-color: var(--nova-control-border);
+}
+
+.nova-transfer-draft { container: nova-transfer / inline-size; }
+.nova-transfer-contact { min-width: 0; }
+.nova-transfer-contact-meta {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 2px 6px; margin-top: 4px;
+}
+.nova-transfer-contact-meta small { color: #5e536d; line-height: 1.4; }
+.home-workspace .nova-transfer-contact-meta > .nova-transfer-clear {
+  border: 0; padding: 2px 6px; min-height: 26px; background: transparent;
+  color: var(--nova-control-ink); font-size: 12px;
+}
+.home-workspace .nova-transfer-clear:not(:disabled):hover { background: var(--nova-control-soft); }
+.nova-transfer-form > :is(.transfer-timing, button[type="submit"]) { grid-column: 1 / -1; }
+.nova-transfer-form > .transfer-timing { margin-top: 2px; }
+.nova-transfer-form > button[type="submit"] { justify-self: end; }
+@container nova-transfer (max-width: 345px) {
+  .nova-transfer-form { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (forced-colors: active) {
+  .home-workspace .transfer-field-head > .transfer-segmented button[aria-pressed="true"] {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+  .home-workspace .transfer-field-head > .transfer-segmented button[aria-pressed="true"]:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}

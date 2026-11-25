@@ -6,22 +6,18 @@ import {
   cancelNovaTaskCard, changeNovaTaskCard, getNovaTaskSession, type NovaCardChanges, type NovaCardOperationCardView,
   type NovaCardSelectView, type NovaChatCardTask, type NovaVirtualCardView,
 } from '../services/nova';
-import { beijingTime } from '../utils/time';
+import CardOperationConfirmation from './CardManagement/CardOperationConfirmation';
 import { SecondFactor } from './SecondFactor';
+import { WorkbenchVerification } from './SecondFactor/VerificationDialog';
 import { formatFen } from '../utils/money';
 import { ACTION_HINTS, ACTION_LABELS, CHANNELS, STATUS_LABELS } from './CardManagement/cardActions';
+import { useTaskField } from './NovaTaskPresentation';
 
 const yuan = (fen?: number | null) => fen == null ? '-' : formatFen(fen);
-const changeValue = (change: bank.CardChange, value?: boolean | number | string | null) => {
-  if (value == null) return '无';
-  if (typeof value === 'boolean') return value ? '开启' : '关闭';
-  if (change.unit === 'fen' && typeof value === 'number') return yuan(value);
-  return STATUS_LABELS[String(value)] ?? String(value);
-};
 const errorText = requestFeedback;
 const SETTING_TABS = new Set<bank.CardAction>(['card_set_transaction_limits', 'card_adjust_credit_limit', 'card_set_channels']);
 const DANGER = new Set<bank.CardAction>(['card_report_lost', 'card_cancel_virtual']);
-type Props = { task: NovaChatCardTask; sessionId: string; disabled: boolean;
+type Props = { task: NovaChatCardTask; sessionId: string; disabled: boolean; verificationInDialog?: boolean;
   onUpdated: (tasks: NovaChatCardTask[], nextCardId?: string) => void; onActivity?: () => void };
 
 /** 卡片写入：本人在卡上的修改与 NOVA 的 manage_task_card 进入同一个服务端处理器。 */
@@ -52,8 +48,9 @@ function useCardWriter({ task, sessionId, disabled, onUpdated }: Props) {
 }
 
 /** 银行返回的确认信息与本人确认/验证码；只走卡片授权接口，NOVA 不能代为操作。 */
-function OperationPanel({ task, sessionId, off, setBusy, setError, onUpdated, onActivity, onRevise, cancellable, onDismiss }: {
+function OperationPanel({ task, sessionId, off, setBusy, setError, error, verificationInDialog, onUpdated, onActivity, onRevise, cancellable, onDismiss }: {
   task: NovaChatCardTask; sessionId: string; off: boolean; setBusy: (busy: boolean) => void; setError: (text: string) => void;
+  error?: string; verificationInDialog?: boolean;
   onUpdated: (tasks: NovaChatCardTask[]) => void; onActivity?: () => void; onRevise?: () => void;
   cancellable: boolean; onDismiss: () => void;
 }) {
@@ -85,15 +82,10 @@ function OperationPanel({ task, sessionId, off, setBusy, setError, onUpdated, on
   const open = allowed.length > 0;
   const actions = operation.batch_actions?.length ? operation.batch_actions : [operation.action];
   return <>
-    {open && <p>{operation.message}</p>}
-    {actions.length > 1 && <p className="hint">本次一并办理：{actions.map(action => ACTION_LABELS[action]).join('、')}（按此顺序）</p>}
-    {operation.changes.length > 0 && <ul className="history">{operation.changes.map((change, index) => <li key={`${change.field}-${index}`}>
-      <span>{change.label}</span><span>{changeValue(change, change.before)} → <strong>{changeValue(change, change.after)}</strong></span>
-    </li>)}</ul>}
+    <CardOperationConfirmation operation={operation} title={actions.map(action => ACTION_LABELS[action]).join('、')} cardNumber={operation.card?.card_number} />
     {open && actions.map(action => ACTION_HINTS[action] && <p key={action} className="hint">{ACTION_HINTS[action]}</p>)}
-    {open && <small className="hint">以上数值均由银行返回；确认有效期至（北京时间）{beijingTime(operation.expires_at)}。NOVA 不能代为确认或输入验证码。</small>}
     {operation.status === 'COMPLETED' && operation.result && <p>当前状态：{STATUS_LABELS[operation.result.status]} · 单笔 {yuan(operation.result.single_txn_limit_fen)} · 单日 {yuan(operation.result.daily_txn_limit_fen)}</p>}
-    {allowed.includes('verify') && <div className="nova-transfer-verify">
+    {allowed.includes('verify') && !verificationInDialog && <div className="nova-transfer-verify">
       <SecondFactor purpose="card" referenceId={operation.operation_id} factor={factor} onChange={setFactor} disabled={off} />
       <input inputMode="numeric" maxLength={6} value={code} placeholder="6 位验证码" disabled={off}
         onChange={e => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
@@ -103,7 +95,12 @@ function OperationPanel({ task, sessionId, off, setBusy, setError, onUpdated, on
       {allowed.includes('confirm') && onRevise && <button className="secondary" disabled={off} onClick={onRevise}>修改</button>}
       {cancellable && <button className="secondary" disabled={off} onClick={onDismiss}>取消任务</button>}
       {allowed.includes('confirm') && <button disabled={off} onClick={() => run(() => bank.confirmCardOperation(operation))}>{off ? '处理中…' : operation.requires_mfa ? '确认，下一步验证' : '确认执行'}</button>}
-      {allowed.includes('verify') && <button disabled={off || !factor || code.length !== 6} onClick={() => factor && run(() => bank.verifyCardOperation(operation, code, factor))}>{off ? '验证中…' : '提交验证'}</button>}
+      {allowed.includes('verify') && (verificationInDialog
+        ? <WorkbenchVerification key={operation.operation_id} purpose="card" referenceId={operation.operation_id}
+            factor={factor} onFactor={setFactor} code={code} onCode={setCode} disabled={off} error={error}
+            summary={<p>{actions.map(action => ACTION_LABELS[action]).join('、')}</p>}
+            onSubmit={() => factor ? run(() => bank.verifyCardOperation(operation, code, factor)) : undefined} />
+        : <button disabled={off || !factor || code.length !== 6} onClick={() => factor && run(() => bank.verifyCardOperation(operation, code, factor))}>{off ? '验证中…' : '提交验证'}</button>)}
     </div>
   </>;
 }
@@ -134,12 +131,12 @@ function VirtualCard(props: Props) {
         onChange={e => void writer.save({ set: { account_id: e.target.value } })}>
         <option value="">请选择账户</option>
         {view.options.accounts.map(a => <option key={a.option_id} value={a.option_id}>{a.label}</option>)}</select></label>
-      <p className="hint">虚拟卡的限额等规则由银行返回；提交后银行校验并返回明细，尚不会执行。</p>
+      <p className="hint">请在下一步核对开卡信息。</p>
       <div className="nova-transfer-actions">
         <button type="button" className="secondary" disabled={writer.off} onClick={() => void writer.dismiss()}>取消任务</button>
         <button type="submit" disabled={writer.off || view.missing_fields.length > 0}>{writer.busy ? '正在校验…' : '生成确认信息'}</button>
       </div>
-    </form> : <OperationPanel {...props} off={writer.off} setBusy={writer.setBusy} setError={writer.setError}
+    </form> : <OperationPanel {...props} off={writer.off} setBusy={writer.setBusy} setError={writer.setError} error={writer.error}
       cancellable={view.cancellable} onDismiss={() => void writer.dismiss()} />}
   </Shell>;
 }
@@ -171,7 +168,13 @@ function OperationCard(props: Props) {
   const writer = useCardWriter(props);
   const limitsOf = (): Limits => ({ single_txn_limit: fields.single_txn_limit ?? '', daily_txn_limit: fields.daily_txn_limit ?? '',
     credit_limit: fields.credit_limit ?? '' });
-  const [limits, setLimits] = useState<Limits>(limitsOf);
+  const [singleLimit,setSingleLimit]=useTaskField('singleLimit',()=>limitsOf().single_txn_limit);
+  const [dailyLimit,setDailyLimit]=useTaskField('dailyLimit',()=>limitsOf().daily_txn_limit);
+  const [creditLimit,setCreditLimit]=useTaskField('creditLimit',()=>limitsOf().credit_limit);
+  const limits:Limits={single_txn_limit:singleLimit,daily_txn_limit:dailyLimit,credit_limit:creditLimit};
+  const setLimits=(value:Limits)=>{
+    setSingleLimit(value.single_txn_limit);setDailyLimit(value.daily_txn_limit);setCreditLimit(value.credit_limit);
+  };
   const [revising, setRevising] = useState(false);
   useEffect(() => { setLimits(limitsOf()); setRevising(false); }, [view.version, task.operation?.operation_id, task.operation?.status]);
   const editing = view.status === 'DRAFT' || (revising && view.editable);
@@ -221,14 +224,14 @@ function OperationCard(props: Props) {
         <ul className="history">{view.pending_changes.map(item => <li key={item}><span>{item}</span></li>)}</ul></div>
         : <p className="hint">卡上还没有要办理的修改：在上方栏目里填写新的限额、额度、渠道，或勾选要办理的操作。</p>}
       {view.blocking && <p className="error" role="alert">{view.blocking}</p>}
-      <p className="hint">多项修改会合并成一份确认信息，验证要求取其中最高的一项；提交后由银行校验并返回变更明细，尚不会执行。</p>
+      <p className="hint">多项修改合并核对，按最高验证要求确认。</p>
       <div className="nova-transfer-actions">
         {operation && operation.allowed_actions.length > 0 && <button type="button" className="secondary" disabled={writer.off} onClick={() => setRevising(false)}>返回确认信息</button>}
         <button type="button" className="secondary" disabled={writer.off} onClick={() => void writer.dismiss()}>取消任务</button>
         <button type="submit" disabled={writer.off || (view.pending_changes.length === 0 && !Object.keys(dirtyLimits()).length) || !!view.blocking}>{writer.busy ? '正在校验…' : '生成确认信息'}</button>
       </div>
     </form>}
-    {!editing && <OperationPanel {...props} off={writer.off} setBusy={writer.setBusy} setError={writer.setError}
+    {!editing && <OperationPanel {...props} off={writer.off} setBusy={writer.setBusy} setError={writer.setError} error={writer.error}
       cancellable={view.cancellable} onDismiss={() => void writer.dismiss()} onRevise={() => setRevising(true)} />}
   </Shell>;
 }

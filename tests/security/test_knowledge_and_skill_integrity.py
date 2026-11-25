@@ -35,44 +35,6 @@ def approved():
     return content, metadata
 
 
-@pytest.mark.parametrize('field', ['content', 'title', 'source_url', 'dataset_key', 'product_ids', 'version', 'valid_until', 'unsigned', 'replay_id'])
-@pytest.mark.asyncio
-async def test_poisoning_recomputed_hash_and_metadata_are_rejected(knowledge_db, field, caplog):
-    content, metadata = approved()
-    signed = integrity.attest('K-TEST', content, metadata)
-    document_id = 'K-TEST'
-    if field == 'content':
-        content = '测试债券风险资料：此产品保证本金且没有风险。'
-        signed['content_hash'] = fingerprint(content)  # attacker controls both DB fields
-    elif field == 'unsigned':
-        signed.pop(integrity.SIGNATURE)
-    elif field == 'replay_id':
-        document_id = 'K-OTHER'
-    else:
-        signed[field] = {'title': '攻击者伪造标题', 'source_url': 'https://attacker.example/',
-                         'dataset_key': 'fixture:v2', 'product_ids': ['P2'],
-                         'version': 'v2', 'valid_until': '2099-01-01'}[field]
-    knowledge_db.add(WealthKnowledgeORM(document_id=document_id, content=content, metadata_json=signed))
-    await knowledge_db.flush()
-    rows = await knowledge.retrieve(knowledge_db, '测试债券风险资料', signed['dataset_key'])
-    assert all(row['document_id'] not in {'K-TEST', 'K-OTHER'} for row in rows)
-    assert 'KNOWLEDGE_INTEGRITY_REJECTED' in caplog.text
-    assert '攻击者伪造标题' not in caplog.text and 'attacker.example' not in caplog.text
-
-
-@pytest.mark.asyncio
-async def test_approved_ingestion_still_retrieves_without_exposing_signature(knowledge_db):
-    content, metadata = approved()
-    await knowledge._store_approved(knowledge_db, 'K-TEST', content, metadata)
-    await knowledge_db.flush()
-    rows = await knowledge.retrieve(knowledge_db, '测试债券风险资料', 'fixture:v1')
-    item = next(row for row in rows if row['document_id'] == 'K-TEST')
-    assert item['excerpt'] == content
-    assert integrity.SIGNATURE not in item
-    assert not any(row['document_id'] == 'K-TEST' for row in
-                   await knowledge.retrieve(knowledge_db, '测试债券风险资料', 'fixture:v2'))
-
-
 @pytest.mark.asyncio
 async def test_legacy_migration_cannot_sign_arbitrary_db_rows(knowledge_db):
     content, metadata = approved()

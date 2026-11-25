@@ -109,10 +109,10 @@ async def test_saved_task_card_draft_is_visible_in_next_model_status(context, mo
 
 
 def test_wealth_tools_expose_structured_main_model_arguments():
-    from backend.app.services.ai.wealth_read_tools import READ_TOOL_NAMES
+    from backend.app.services.ai.wealth_read_tools import READ_TOOLS
     from backend.app.services.ai.task_cards import CARD_TYPES
     # 理财写卡统一走 manage_task_card；理财自身只保留规划讨论与只读查询。
-    assert set(wealth_tools())=={'discuss_wealth_planning',*READ_TOOL_NAMES}
+    assert set(wealth_tools())=={'discuss_wealth_planning',*READ_TOOLS}
     definition=nova.TOOL_REGISTRY['manage_task_card']['schema']['function']
     assert '理财子模型' not in definition['description'] and 'wealth_purchase' in definition['description']
     assert {'category','name_query','items','advance'} <= set(CARD_TYPES['wealth_purchase'].changes.model_fields)

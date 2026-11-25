@@ -1,6 +1,6 @@
 // Layout regression only: all APIs intercepted; no bank writes or model calls.
 import {pathToFileURL} from 'node:url';
-import {mkdir} from 'node:fs/promises';
+import {mkdir,writeFile} from 'node:fs/promises';
 import assert from 'node:assert/strict';
 const {chromium}=await import(pathToFileURL(process.env.PORTFOLIO_PLAYWRIGHT_MODULE).href);
 const browser=await chromium.launch({
@@ -8,6 +8,11 @@ const browser=await chromium.launch({
   args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream'],
 });
 await mkdir('.deps/workspace-redesign',{recursive:true});
+const evidence=process.env.NOVA_SITE_MATERIAL_EVIDENCE;
+if(evidence)await mkdir(evidence,{recursive:true});
+const capture=(page,state)=>evidence
+  ? page.screenshot({path:`${evidence}/${state}.png`,animations:'disabled'})
+  : Promise.resolve();
 const account={account_id:'A1',account_type:'savings',card_number:'622200001111',balance:5000,available_fen:500000,held_fen:0,daily_transfer_used:0,daily_transfer_limit:50000};
 const assetSummary={
   schema_version:'wealth-asset-summary-v1',asset_scope_id:'fixture',account_ids:['A1'],snapshot_id:'initial',
@@ -100,6 +105,7 @@ try{
  for(const width of [2560,1600,1280]){
   const page=await browser.newPage({viewport:{width,height:1000}});const errors=[],writes=[];
   let voiceReady=true;
+  let wealthVerificationColor;
   let riskAssessment=null;
   let billGate,assetGate,auditGate,returnsGate,calendarGate,cancellationPreviewGate,billFailure=false,spend=0,assets=assetSummary;
   const calendarItems=[{
@@ -108,6 +114,11 @@ try{
   }];
   page.on('pageerror',e=>errors.push(String(e)));
   await page.addInitScript(()=>{localStorage.setItem('token','layout-only');localStorage.setItem('bank-user',JSON.stringify({user_id:'LAYOUT',name:'演示',phone:'00000000000'}));if(!localStorage.getItem('active-task-LAYOUT')&&!localStorage.getItem('transfer-session-LAYOUT'))localStorage.setItem('active-task-LAYOUT','layout-task');});
+  await page.addInitScript(()=>{
+    const open=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    window.microphoneOpens=0;
+    navigator.mediaDevices.getUserMedia=constraints=>{window.microphoneOpens++;return open(constraints);};
+  });
   await page.route('**/api/**',async route=>{
    const r=route.request(),p=new URL(r.url()).pathname;
    const json=data=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data)});
@@ -115,7 +126,7 @@ try{
    if(p.endsWith('/security/status'))return json({locks:[],trade_locked:false,message:''});
    if(p.endsWith('/system/time'))return json({server_time_utc:new Date().toISOString(),business_timezone:'Asia/Shanghai'});
    if(p.endsWith('/voice/status'))return json({ready:voiceReady,message:voiceReady?'':'测试语音服务暂不可用'});
-   if(p.endsWith('/voice/transcriptions'))return json({text:'看看我的账户余额'});
+   if(p.endsWith('/voice/transcriptions'))return json({text:new URL(route.request().url()).searchParams.get('partial')==='true'?'看看我的账户':'看看我的账户余额'});
    if(p.endsWith('/bills/analysis')){
     const query=Object.fromEntries(new URL(r.url()).searchParams);
     await billGate;
@@ -123,6 +134,17 @@ try{
     return json({...billReport,query,totals:{...billTotals,consumption_fen:spend,net_consumption_fen:spend}});
    }
    if(p.endsWith('/asset-summary')){await assetGate;return json(assets);}
+   if(p.endsWith('/bills/cashflow')){
+     const scenario=r.postDataJSON();
+     const timeline=Array.from({length:8},(_,i)=>({date:`2026-11-${19+i}`,baseline_balance_fen:500000-i*58200,
+       scenario_balance_fen:500000-i*44100,planned_balance_fen:500000-i*12000,
+       historical_low_balance_fen:500000-i*79000,historical_high_balance_fen:500000-i*32800}));
+     return json({scenario,days:scenario.days,account_id:scenario.account_id,as_of:'2026-11-19T00:00:00Z',end_exclusive:'2026-11-27T00:00:00Z',
+       opening_available_fen:500000,held_fen:0,planned_outflow_fen:84000,estimated_income_fen:0,
+       estimated_recurring_spending_fen:0,estimated_variable_spending_fen:323400,
+       baseline_end_fen:92600,scenario_end_fen:191300,scenario_saving_fen:98700,
+       calibration:{factor:1,reason:'隔离预测样例'},first_negative_date:null,events:[],spending_baselines:[],notices:[],timeline});
+   }
    if(p.includes('/bills/'))return route.fulfill({status:503,contentType:'application/json',body:'{}'});
    if(p.endsWith('/payment-requests'))return json([payment]);
    if(p.endsWith('/cake-shop/orders'))return json([pendingCakeOrder]);
@@ -181,9 +203,18 @@ try{
      assert.deepEqual(input,{
        schema_version:'wealth-redemption-request-v1',context_id:'ctx',position_key:position.position_key,
        input_mode:expected[0],...expected[2],
-       ...(r.headers()['x-nova-wealth-task']?{redemption_mode:'quick'}:{}),
      });
-     return json({plan:{plan_id:'layout-redemption',version:1,status:'AWAITING_CONFIRMATION',items:[]},preview:null});
+     const command={direction:'redeem',units:'5.0001',disclosure_version:1};
+     const previewItem={authorization_id:'disclosure-fixture',command,product_name:fund.name,
+       product_risk_level:2,execution_policy:'competition-instant-v1',
+       estimate:{fee_fen:10,cash_fen:530},pricing_date:'2026-11-19',confirm_date:'2026-11-19',
+       cash_date:'2026-11-19',expires_at:'2026-11-20T00:00:00Z',
+       notice:'比赛模拟即时成交：按最近已公布有效净值计价，确认及MFA后立即扣款/到账',
+       disclosure:{manager:'示例基金管理有限公司',holding_period_days:0,
+         nature:'明确模拟规则覆盖的净值型产品',fees:'公开费用原值另存，未知不补零',
+         settlement:'按模拟规则确认和到账，不是发行人承诺',limitations:'比赛模拟资金、费用和交易'}};
+     return json({plan:{plan_id:'layout-redemption',version:1,status:'AWAITING_CONFIRMATION',items:[]},
+       preview:{plan_id:'layout-redemption',version:1,verification_reference_id:'disclosure-fixture',items:[previewItem]}});
    }
    if(p.endsWith('/wealth/questionnaire'))return json(questionnaire);
    if(p.endsWith('/wealth/assessments/current'))return json(riskAssessment);
@@ -263,7 +294,7 @@ try{
         const sample=()=>{
           const {left,right}=panel.getBoundingClientRect();
           bounds.push({left,right,headerHeight:header.getBoundingClientRect().height,
-            mask:getComputedStyle(header).backgroundColor,
+            mask:getComputedStyle(header).backgroundColor, blur:getComputedStyle(header).backdropFilter,
             titleOpacity:Number(getComputedStyle(header.firstElementChild).opacity),
             workspaceTitleOpacity:Number(getComputedStyle(app.querySelector('.bank-topbar > div:first-child')).opacity),
             workbenchTop:workbench.getBoundingClientRect().top,
@@ -281,14 +312,20 @@ try{
       assert.equal(await toggle.getAttribute('aria-expanded'),String(expanded));
       const after=await rect(novaPanel);
       const afterHeader=await rect(header);
+      if (!expanded) {
+        assert.ok(afterHeader.height<=68,'The docked header fits in one row');
+        assert.equal(await header.getByText('你的银行智能体',{exact:true}).isVisible(),false);
+      }
       const min=Math.min(before.x,after.x), max=Math.max(before.x,after.x);
       assert.ok(max-min>100,'NOVA changes width');
       assert.ok(frames.filter(frame=>frame.left>min+1&&frame.left<max-1).length>=2,
         `NOVA background must traverse intermediate positions when ${expanded?'opening':'closing'}`);
       assert.ok(frames.every(frame=>Math.abs(frame.right-width)<1),'NOVA stays against the right edge during motion');
-      assert.ok(frames.some(frame=>frame.headerHeight>Math.min(beforeHeader.height,afterHeader.height)+1
-        &&frame.headerHeight<Math.max(beforeHeader.height,afterHeader.height)-1),'The header mask follows intermediate layout positions');
+      assert.equal(afterHeader.height,beforeHeader.height,'The header mask has the same resting height in both modes');
+      assert.ok(frames.every(frame=>Math.abs(frame.headerHeight-beforeHeader.height)<1),
+        'The header mask keeps its height throughout the transition');
       assert.ok(frames.every(frame=>frame.mask!=='rgba(0, 0, 0, 0)'),'The mask remains visible throughout');
+      assert.ok(frames.every(frame=>frame.blur.includes('blur(')),'The header samples content continuously while moving');
       assert.ok(frames.some(frame=>frame.titleOpacity<0.8),'The heading is hidden during the move');
       if (!expanded) {
         assert.ok(frames.some(frame=>Math.abs(frame.left-before.x)<1 && frame.workspaceTitleOpacity<0.8),
@@ -306,6 +343,31 @@ try{
     await page.locator('.bank-sidebar [data-destination="home"]').click();
     await ledger.waitFor();
     assert.deepEqual(await workspaceGeometry(),dockedGeometry);
+    const reverseFrames=await page.evaluate(()=>new Promise(resolve=>{
+      const panel=document.querySelector('#nova-panel');
+      const shell=panel.closest('.home-workspace');
+      const workbench=shell.querySelector('.workspace-content');
+      const docked=panel.getBoundingClientRect().width;
+      const started=performance.now();
+      const frames=[];
+      let reversed=false;
+      function sample(now){
+        const width=panel.getBoundingClientRect().width;
+        frames.push({ms:Math.round(now-started),width,workbench:getComputedStyle(workbench).visibility});
+        if(!reversed&&width>docked+60){
+          reversed=true;
+          shell.querySelector('[data-destination="home"]').click();
+        }
+        if((reversed&&width<=docked+1&&!shell.classList.contains('nova-mode-changing'))||now-started>2500)resolve(frames);
+        else requestAnimationFrame(sample);
+      }
+      shell.querySelector('#nova-toggle').click();
+      requestAnimationFrame(sample);
+    }));
+    assert.ok(Math.max(...reverseFrames.map(frame=>frame.width))-reverseFrames[0].width>60);
+    assert.ok(Math.abs(reverseFrames.at(-1).width-reverseFrames[0].width)<=1);
+    assert.ok(reverseFrames.every(frame=>frame.workbench==='visible'));
+    await writeFile('.deps/workspace-redesign/nova-reverse-frames.json',JSON.stringify(reverseFrames,null,2));
     await page.emulateMedia({reducedMotion:'reduce'});
     await toggle.click();
     assert.equal(await toggle.getAttribute('aria-expanded'),'true');
@@ -330,6 +392,8 @@ try{
   assert.ok(homeLayout.right.left > homeLayout.left.left);
   assert.ok(Math.abs(homeLayout.right.top - homeLayout.left.top) < 1);
   assert.ok(homeLayout.ledger.top > Math.max(homeLayout.left.bottom,homeLayout.right.bottom));
+  await page.screenshot({path:`.deps/workspace-redesign/home-${width}.png`});
+  await capture(page,`navigation-${width}`);
   assert.ok(Math.abs(homeLayout.ledger.width - (homeLayout.right.right - homeLayout.left.left)) < 1);
   const reportingHelp=page.getByRole('button',{name:'统计口径与说明',exact:true});
   const reportingPanel=page.getByRole('dialog',{name:'统计口径与说明',exact:true});
@@ -394,6 +458,11 @@ try{
   assert.equal(await page.getByRole('heading',{name:'转账与收款',exact:true}).count(),1);
   assert.equal(await page.getByText('模拟银行演示',{exact:true}).count(),0);
   const stack=page.locator('.transfer-compose-stack');await stack.locator('.transfer-task').waitFor();
+  const transferSummary=stack.getByRole('region',{name:'转账信息',exact:true});
+  assert.equal(await transferSummary.locator('.confirmation-amount strong').innerText(),'¥15.00');
+  assert.ok(await transferSummary.getByText('演示收款人',{exact:true}).isVisible());
+  assert.doesNotMatch(await transferSummary.innerText(),/风险级别|按银行规则|高风险转账/);
+  await capture(page,`workbench-transfer-confirmation-${width}`);
   await page.waitForFunction(()=>!document.querySelector('.nova-mode-changing'));
   assert.deepEqual(await workspaceGeometry(),dockedGeometry);
   const { form, confirmation, accountBounds } = await page.evaluate(() => {
@@ -420,6 +489,31 @@ try{
   assert.ok(await stack.locator('.transfer-task').isVisible());
   assert.equal(await stack.locator('.transfer-compose .transfer-task').count(),1);
   assert.equal(await page.locator('.transfer-ledger').count(),0);
+  const recipients=stack.getByRole('button',{name:'选择收款人',exact:true});
+  const manage=stack.getByRole('button',{name:'管理',exact:true});
+  const contactPanels=stack.locator('.transfer-contacts');
+  assert.equal(await contactPanels.count(),0);
+  await recipients.click();
+  assert.equal(await recipients.getAttribute('aria-expanded'),'true');
+  assert.equal(await contactPanels.count(),1);
+  assert.ok(await contactPanels.getByRole('heading',{name:'已保存的联系人'}).isVisible());
+  await recipients.click();
+  assert.equal(await contactPanels.count(),0);
+  await manage.click();
+  assert.equal(await manage.getAttribute('aria-expanded'),'true');
+  assert.equal(await contactPanels.count(),1);
+  assert.ok(await contactPanels.getByRole('heading',{name:'管理联系人'}).isVisible());
+  await manage.click();
+  assert.equal(await contactPanels.count(),0);
+  await manage.click();
+  await recipients.click();
+  assert.equal(await manage.getAttribute('aria-expanded'),'false');
+  assert.equal(await contactPanels.count(),1);
+  await contactPanels.getByText('＋ 添加联系人',{exact:true}).click();
+  assert.equal(await page.locator('form form').count(),0);
+  await tabs.getByRole('tab',{name:'发起收款'}).click();
+  await tabs.getByRole('tab',{name:'转账',exact:true}).click();
+  assert.equal(await contactPanels.count(),0);
   const transferForm=page.locator('.transfer-form');
   const recipientType=transferForm.getByRole('group',{name:'收款账户类型'});
   const executionTime=transferForm.getByRole('group',{name:'执行时间'});
@@ -487,9 +581,28 @@ try{
   await page.screenshot({path:`.deps/workspace-redesign/transfer-${width}.png`,fullPage:true});
   await page.locator('.bank-sidebar [data-destination="cards"]').click();
   const row=page.locator('.card-list > li').first();await row.getByRole('button',{name:'锁卡',exact:true}).click();
-  await row.getByRole('button',{name:'生成确认信息',exact:true}).click();await row.getByText('演示确认',{exact:true}).waitFor();
-  assert.equal(await page.locator('.card-management .subscription-confirm').count(),1);
-  assert.ok((await rect(page.locator('.card-list > li').nth(1))).y>(await rect(row.locator('.subscription-confirm'))).y);
+  await row.getByRole('button',{name:'生成确认信息',exact:true}).click();
+  const cardConfirmation=row.getByRole('region',{name:'银行卡操作核对'});
+  await cardConfirmation.waitFor();
+  assert.equal(await page.locator('.card-management').getByRole('region',{name:'银行卡操作核对'}).count(),1);
+  assert.ok((await rect(page.locator('.card-list > li').nth(1))).y>(await rect(cardConfirmation)).y);
+  if(width===1600){
+    await page.route('**/cards/operations/OP/confirm',route=>route.fulfill({json:{
+      operation_id:'OP',action:'card_lock',card_id:'C0',status:'AWAITING_MFA',permission_level:'red',
+      requires_mfa:true,message:'请完成身份验证',changes:[],expires_at:'2099-01-01T00:00:00Z',allowed_actions:['verify','cancel'],
+    }}));
+    await row.getByRole('button',{name:'确认执行',exact:true}).click();
+    const verification=page.getByRole('dialog',{name:'身份验证',exact:true});
+    const code=verification.getByLabel('6 位验证码');
+    await code.waitFor();
+    assert.equal(await row.locator('input[autocomplete="one-time-code"]').count(),0);
+    await code.fill('123456');
+    await page.keyboard.press('Escape');
+    await verification.waitFor({state:'hidden'});
+    await row.getByRole('button',{name:'继续身份验证',exact:true}).click();
+    assert.equal(await code.inputValue(),'');
+    await verification.getByRole('button',{name:'返回',exact:true}).click();
+  }
   await page.screenshot({path:`.deps/workspace-redesign/cards-${width}.png`,fullPage:true});
   await page.locator('.bank-sidebar [data-destination="subscriptions"]').click();
   const sub=page.locator('.subscription-grid > li').first();
@@ -511,7 +624,7 @@ try{
   await sub.getByRole('button',{name:'返回',exact:true}).click();
   await assertSubscriptionLayout();
   await sub.getByRole('button',{name:'模拟扣费',exact:true}).click();await sub.getByRole('button',{name:'确认模拟扣费',exact:true}).waitFor();
-  assert.equal(await page.locator('.subscription-workspace .subscription-confirm').count(),1);
+  assert.equal(await page.locator('.subscription-workspace').getByRole('region',{name:'模拟扣费核对'}).count(),1);
   await assertSubscriptionLayout();
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   if (width === 1600) {
@@ -540,11 +653,19 @@ try{
     assert.equal(await billTabs.getByRole('tab').count(),6);
     assert.deepEqual(await tabStyle(billOverview),transferTabStyle);
     await hoverTab(billOverview);
-    assert.equal(await billOverview.evaluate(tab=>getComputedStyle(tab).backgroundColor),'rgb(237, 242, 247)');
+    assert.notEqual(await billOverview.evaluate(tab=>getComputedStyle(tab).backgroundColor),'rgba(0, 0, 0, 0)');
     const billHelp=page.getByRole('button',{name:'统计口径与数据说明'});
     const billPanel=page.getByRole('dialog',{name:'统计口径与数据说明'});
-    assert.equal(await billHelp.evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(0, 0, 0, 0)');
+    const quietHelp=async button=>assert.deepEqual(await button.evaluate(el=>{
+      const style=getComputedStyle(el);
+      return [style.backgroundColor,style.borderTopWidth];
+    }),['rgba(0, 0, 0, 0)','0px']);
+    await quietHelp(billHelp);
+    assert.equal(await page.locator('.bill-workspace').evaluate(el=>getComputedStyle(el).boxShadow),'none');
+    assert.equal(await page.locator('.bill-task-bar').evaluate(el=>getComputedStyle(el).borderBottomRightRadius),'12px');
+    await capture(page,'bill-workspace');
     await billHelp.click();
+    await quietHelp(billHelp);
     await billPanel.getByText(/补录交易后，原账期的统计可能更新/).waitFor();
     assert.equal(await billPanel.locator('.explanation-content').evaluate(el=>el.scrollHeight<=el.clientHeight),true);
     await billPanel.screenshot({path:'.deps/workspace-redesign/bill-method.png'});
@@ -567,6 +688,7 @@ try{
     await billOverview.waitFor();
     await billOverview.press('ArrowRight');
     assert.equal(await billTabs.getByRole('tab',{name:'交易明细'}).getAttribute('aria-selected'),'true');
+    assert.equal(await page.getByRole('button',{name:'让 NOVA 分析当前内容'}).count(),0);
     await billTabs.getByRole('tab',{name:'异常与订阅核对'}).click();
     await page.getByText('待核对样例',{exact:true}).waitFor();
     const reviewed=page.getByRole('button',{name:'已核对（1）'});
@@ -583,22 +705,26 @@ try{
     await page.getByRole('button',{name:'待核对（1）'}).click();
     await page.getByText('待核对样例',{exact:true}).waitFor();
     await page.locator('#bill-feature-anomalies').screenshot({path:'.deps/workspace-redesign/bill-review.png'});
-    if(process.env.WORKSPACE_DEV_PREFILL){
-      await page.evaluate(async action=>{
-        const {offerManualPrefill}=await import('/src/services/manualPrefill.ts');
-        window.dispatchEvent(new CustomEvent('nova-manual-navigate',{detail:{destination:'insights'}}));
-        offerManualPrefill({key:'bill:'+action.action_id,draft:{},task:action});
-      },billAction);
-      await page.waitForFunction(()=>document.activeElement?.id==='bill-manual-review');
-      assert.equal(await billTabs.getByRole('tab',{name:'预算管理'}).getAttribute('aria-selected'),'true');
-      assert.equal(writes.filter(path=>path.endsWith('/bill-actions/BILL-HANDOFF/decision')).length,0);
-      const review=page.locator('#bill-manual-review');
-      await review.getByRole('button',{name:'确认保存'}).click();
-      await review.getByText('已确认保存',{exact:true}).waitFor();
-      assert.equal(writes.filter(path=>path.endsWith('/bill-actions/BILL-HANDOFF/decision')).length,1);
-    }
+    await page.evaluate(action=>{
+      window.dispatchEvent(new CustomEvent('nova-manual-navigate',{detail:{destination:'insights',
+        prefill:{key:'bill:'+action.action_id,draft:{},task:action}}}));
+    },billAction);
+    await page.waitForFunction(()=>document.activeElement?.id==='bill-manual-review');
+    assert.equal(await billTabs.getByRole('tab',{name:'预算管理'}).getAttribute('aria-selected'),'true');
+    assert.equal(writes.filter(path=>path.endsWith('/bill-actions/BILL-HANDOFF/decision')).length,0);
+    const billingReview=page.locator('#bill-manual-review');
+    await billingReview.getByRole('button',{name:'确认保存'}).click();
+    await billingReview.getByText('已确认保存',{exact:true}).waitFor();
+    assert.equal(writes.filter(path=>path.endsWith('/bill-actions/BILL-HANDOFF/decision')).length,1);
+    await billTabs.getByRole('tab',{name:'周期与预测'}).click();
+    await page.locator('#bill-feature-cashflow > summary').click();
+    const forecast=page.locator('.cashflow-chart');
+    await forecast.locator('canvas').waitFor();
+    await forecast.screenshot({path:'.deps/workspace-redesign/bill-forecast.png'});
     await nav('services').click();
-    await page.getByRole('tab',{name:'日历',exact:true}).click();
+    const calendarTab=page.getByRole('tab',{name:'日历',exact:true});
+    assert.equal(await calendarTab.getAttribute('aria-selected'),'true');
+    assert.equal(await nav('scheduled').count(),0);
     await page.getByRole('button',{name:'导入 .ics'}).waitFor();
     const agenda=page.locator('.calendar-agenda');
     const fixtureDay=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',dateStyle:'short'})
@@ -619,19 +745,58 @@ try{
     await agenda.getByRole('heading',{name:'新增日程样例'}).waitFor();
     await page.getByRole('tab',{name:'蛋糕店',exact:true}).click();
     await page.getByRole('heading',{name:'我的蛋糕订单'}).waitFor();
+    assert.equal(await page.getByRole('region',{name:'定时任务',exact:true}).count(),0);
     assert.deepEqual(await workspaceGeometry(),dockedGeometry);
     assert.equal(await page.getByRole('button',{name:'返回银行',exact:true}).count(),0);
     await page.getByRole('button',{name:'前往付款',exact:true}).click();
     await page.waitForFunction(()=>document.activeElement?.id==='payment-request-R1');
     assert.equal(await tabs.getByRole('tab',{name:'收款申请'}).getAttribute('aria-selected'),'true');
-    await nav('scheduled').click();
-    await page.getByText('已完成（1）',{exact:true}).click();
-    await page.getByText('已完成任务样例',{exact:true}).waitFor();
-    await page.getByText('新增自定义任务',{exact:true}).click();
-    await page.getByLabel('任务描述').waitFor();
-    await page.getByRole('button',{name:'定时转账',exact:true}).click();
+    await nav('services').click();
+    const scheduledPanel=page.getByRole('region',{name:'定时任务',exact:true});
+    await scheduledPanel.getByText('已完成（1）',{exact:true}).click();
+    await scheduledPanel.getByText('已完成任务样例',{exact:true}).waitFor();
+    const [monthBounds, taskBounds] = await Promise.all([rect(page.getByRole('region',{name:'月历'})),rect(scheduledPanel)]);
+    assert.ok(taskBounds.x>=monthBounds.x+monthBounds.width);
+    assert.deepEqual(await workspaceGeometry(),dockedGeometry);
+    await capture(page,`${width}-calendar-scheduled-tasks`);
+    await scheduledPanel.getByText('新增自定义任务',{exact:true}).click();
+    await scheduledPanel.getByLabel('任务描述').waitFor();
+    await scheduledPanel.getByRole('button',{name:'定时转账',exact:true}).click();
     await page.getByLabel('执行时间（北京时间）').waitFor();
     await page.waitForFunction(()=>document.activeElement?.id==='transfer-focus-scheduled');
+    const workbenchHandoff=(destination,prefill,service)=>page.evaluate(detail=>{
+      window.dispatchEvent(new CustomEvent('nova-manual-navigate',{detail}));
+    },{destination,prefill,service});
+    const writesBeforeNativeForms=writes.length;
+    await workbenchHandoff('calendar',{key:'scheduled:fixture',draft:{description:'接管定时草稿',
+      day:'2030-01-02',start:'11:05',lockAmount:'18.50',lockAccount:'A1'},task:{}});
+    await scheduledPanel.getByLabel('任务描述').waitFor();
+    assert.equal(await scheduledPanel.getByLabel('任务描述').inputValue(),'接管定时草稿');
+    assert.equal(await scheduledPanel.getByLabel('锁定金额（元）').inputValue(),'18.50');
+    assert.equal(await scheduledPanel.getByLabel('从账户').inputValue(),'A1');
+    assert.equal(await scheduledPanel.locator('input[type=datetime-local]').evaluate(input=>new Date(input.value).toISOString()),
+      '2030-01-02T03:05:00.000Z');
+    await workbenchHandoff('calendar',{key:'calendar:fixture',sessionId:'fixture-calendar',
+      draft:{calendarFields:{title:'接管修改后的安排',location:'线下办公室'}},task:{entry_id:'fixture',kind:'mutation',action:'modify',timezone:'Asia/Shanghai',
+        targets:[{event_id:'fixture-event',title:'原有日程',starts_at_local:'2030-01-02T11:05:00'}],
+        card:{version:1,fields:{action:'modify',title:'接管前的安排'}}}});
+    const editedCalendar=page.getByRole('dialog',{name:'修改日程'});
+    await editedCalendar.waitFor();
+    assert.equal(await editedCalendar.getByLabel('事件名称').inputValue(),'接管修改后的安排');
+    assert.equal(await editedCalendar.getByLabel('地点（可选）').inputValue(),'线下办公室');
+    assert.equal(await editedCalendar.locator('.nova-calendar-card').count(),0);
+    await editedCalendar.getByRole('button',{name:'取消',exact:true}).click();
+    await workbenchHandoff('cards',{key:'card:fixture',task:{card_id:'C0',card:{card_type:'card_operation',
+      fields:{tab:'card_set_transaction_limits',single_txn_limit:'123.60',daily_txn_limit:'450.00',
+        online_enabled:false,atm_enabled:true,overseas_enabled:false,contactless_enabled:true},
+      options:{tabs:[{option_id:'card_set_transaction_limits',pending:true},{option_id:'card_set_channels',pending:true}]}}},
+      draft:{singleLimit:'125.60'}});
+    const nativeCard=page.locator('.card-list > li').first().locator('.workbench-inline-panel');
+    await nativeCard.getByText('批量修改卡片设置',{exact:false}).first().waitFor();
+    assert.equal(await nativeCard.getByLabel(/^单笔限额/).inputValue(),'125.60');
+    assert.equal(await nativeCard.getByLabel(/^单日限额/).inputValue(),'450.00');
+    assert.equal(await nativeCard.locator('.nova-card-operation').count(),0);
+    assert.equal(writes.length,writesBeforeNativeForms);
     await nav('audit').click();
     const auditTable=page.locator('.audit-table-wrap');
     await auditTable.waitFor();
@@ -644,8 +809,12 @@ try{
     await page.locator('.audit-refresh-status').getByText('正在更新…').waitFor();
     assert.equal((await rect(auditTable)).height,auditHeight);
     releaseAudit();
-    await page.locator('.audit-table-wrap').getByRole('button',{name:/查看.*链路/}).click();
+    const traceButton=auditTable.getByRole('button',{name:/查看.*链路/});
+    await traceButton.click();
     await page.locator('.audit-detail-row').getByRole('heading',{name:'决策与执行链路'}).waitFor();
+    assert.equal(await page.locator('.audit-detail-row').count(),1);
+    await traceButton.click();
+    assert.equal(await page.locator('.audit-detail-row').count(),0);
     await nav('wealth').click();
     const compact=page.locator('.asset-summary-compact');
     await compact.getByRole('button',{name:'本人风险评估'}).waitFor();
@@ -654,6 +823,8 @@ try{
     assert.ok(metrics[1].top>metrics[0].top && metrics[2].top>metrics[1].top);
     assert.deepEqual(await workspaceGeometry(),dockedGeometry);
     const riskRules=page.getByRole('button',{name:'产品风险与交易规则'});
+    await quietHelp(riskRules);
+    await capture(page,'wealth-workspace');
     assert.equal(await page.locator('.wealth-tabs-row').getByRole('button',{name:'产品风险与交易规则'}).count(),1);
     await page.screenshot({path:'.deps/workspace-redesign/wealth-compact-1600.png'});
     await riskRules.click();
@@ -668,6 +839,7 @@ try{
     const checkbox=await rect(consent), label=await rect(consentText);
     assert.ok(checkbox.x< label.x && Math.abs(checkbox.y-label.y)<8);
     await riskDialog.screenshot({path:'.deps/workspace-redesign/risk-assessment.png'});
+    assert.equal(await riskDialog.getByRole('combobox').first().evaluate(select=>getComputedStyle(select).appearance),'auto');
     const submitRisk=riskDialog.getByRole('button',{name:'提交本人答案'});
     assert.equal(await submitRisk.isEnabled(),false);
     await riskDialog.getByRole('combobox').first().selectOption('0');
@@ -729,6 +901,29 @@ try{
       await input.fill(value);
       await redemptionDialog.getByRole('button',{name:'统一核对1只赎回'}).click();
       await redemptionDialog.getByRole('heading',{name:'核对全部赎回'}).waitFor();
+      const trade=redemptionDialog.getByRole('region',{name:'整份银行预览'});
+      assert.ok(await trade.getByText('赎回份额',{exact:true}).isVisible());
+      assert.ok(await trade.getByText('估算费用',{exact:true}).isVisible());
+      assert.equal(await trade.getByRole('button',{name:'一次确认整份方案'}).isEnabled(),false);
+      if(mode==='market_value') await capture(page,`workbench-redemption-confirmation-${width}`);
+      await redemptionDialog.getByText('产品披露',{exact:true}).click();
+      await redemptionDialog.getByText('示例基金管理有限公司',{exact:true}).waitFor();
+      await redemptionDialog.getByText('成交后不可撤回。',{exact:true}).waitFor();
+      assert.doesNotMatch(await redemptionDialog.innerText(),/公开费用原值|明确模拟规则覆盖|比赛模拟即时成交|每笔绑定/);
+      if(mode==='market_value'){
+        await page.route('**/wealth/plans/layout-redemption/confirm',route=>route.fulfill({json:{status:'AWAITING_MFA'}}));
+        await trade.locator('.confirmation-consent input').check();
+        await trade.getByRole('button',{name:'一次确认整份方案'}).click();
+        const verifyDialog=page.getByRole('dialog',{name:'身份验证',exact:true});
+        await verifyDialog.getByLabel('6 位验证码').waitFor();
+        assert.equal(await redemptionDialog.locator('input[autocomplete="one-time-code"]').count(),0);
+        assert.ok(await verifyDialog.getByRole('button',{name:'验证并提交整份方案'}).isDisabled());
+        const method=verifyDialog.getByRole('button',{name:'验证器',exact:true});
+        assert.equal(await method.getAttribute('aria-pressed'),'true');
+        wealthVerificationColor=await method.evaluate(button=>getComputedStyle(button).backgroundColor);
+        await capture(page,`workbench-redemption-verification-${width}`);
+        await verifyDialog.getByRole('button',{name:'返回',exact:true}).click();
+      }
       await redemptionDialog.getByRole('button',{name:'关闭赎回窗口'}).click();
     }
     assert.equal(writes.filter(p=>p.endsWith('/wealth/redemptions/prepare')).length,redemptionInputs.length);
@@ -833,10 +1028,9 @@ try{
       });
       await page.getByRole('button',{name:'匹配产品',exact:true}).waitFor();
       assert.equal(await page.getByRole('tab',{name:'目标产品推荐'}).getAttribute('aria-selected'),'true');
-      await page.evaluate(async () => {
-        const {offerManualPrefill} = await import('/src/services/manualPrefill.ts');
-        window.dispatchEvent(new CustomEvent('nova-manual-navigate',{detail:{destination:'wealth'}}));
-        offerManualPrefill({key:'wealth:fixture',draft:{},task:{context_id:'ctx',execution_plan_id:'fixture-original',command:{kind:'purchase'}}});
+      await page.evaluate(() => {
+        window.dispatchEvent(new CustomEvent('nova-manual-navigate',{detail:{destination:'wealth',prefill:{
+          key:'wealth:fixture',draft:{},task:{context_id:'ctx',execution_plan_id:'fixture-original',command:{kind:'purchase'}}}}}));
       });
       await page.getByText('原方案已完成',{exact:true}).waitFor();
     }
@@ -846,11 +1040,24 @@ try{
     await examples.waitFor();
     assert.doesNotMatch(await examples.innerText(),/账户资金与交易均为模拟|申购和赎回各自独立确认/);
     const microphone=page.getByRole('button',{name:'开始语音输入',exact:true});
+    const voiceMode=page.getByRole('button',{name:'开启语音模式',exact:true});
+    assert.equal(await voiceMode.getAttribute('aria-pressed'),'false');
+    const voiceButtonAppearance=button=>button.evaluate(element=>{
+      const {x,y,width,height}=element.getBoundingClientRect();
+      const {borderTopWidth,boxShadow}=getComputedStyle(element);
+      return {x,y,width,height,borderTopWidth,boxShadow};
+    });
+    const restingMode=await voiceButtonAppearance(voiceMode);
+    await page.mouse.move(restingMode.x+restingMode.width/2,restingMode.y+restingMode.height-.5);
+    await voiceMode.evaluate(element=>Promise.allSettled(element.getAnimations().map(animation=>animation.finished)));
+    assert.equal(await voiceMode.evaluate(element=>element.matches(':hover')),true);
+    assert.deepEqual(await voiceButtonAppearance(voiceMode),restingMode);
     assert.ok(await hoverContrast(microphone)>=4.5,'idle microphone hover contrast');
     await microphone.click();
     const recording=page.getByRole('button',{name:'结束录音',exact:true});
     assert.ok(await hoverContrast(recording)>=4.5,'recording microphone hover contrast');
-    await page.getByText(/正在录音 [1-9]/).waitFor();
+    await page.locator('.nova-voice-level').getByText(/^[1-9]\d* 秒$/).waitFor();
+    assert.equal(await page.locator('.nova-voice-meter > span').count(),9);
     await recording.click();
     const voiceNotice=page.locator('.nova-voice-notice').filter({hasText:'已填入转写文字'});
     await voiceNotice.waitFor();
@@ -858,10 +1065,13 @@ try{
     const noticeBounds=await rect(voiceNotice), inputBounds=await rect(composer);
     const paneBounds=await rect(page.locator('#nova-panel')), exampleBounds=await rect(examples);
     assert.ok(noticeBounds.x>=paneBounds.x && noticeBounds.x+noticeBounds.width<=paneBounds.x+paneBounds.width);
-    assert.ok(noticeBounds.y>=inputBounds.y+inputBounds.height && noticeBounds.y>=exampleBounds.y+exampleBounds.height);
+    assert.ok(noticeBounds.y+noticeBounds.height<=inputBounds.y && noticeBounds.y>=exampleBounds.y+exampleBounds.height);
     await voiceNotice.waitFor({state:'hidden',timeout:6500});
     assert.equal(await composer.inputValue(),'看看我的账户余额');
     assert.equal(writes.filter(p=>p.endsWith('/voice/transcriptions')).length,1);
+    assert.equal(writes.filter(p=>p.endsWith('/nova/chat/stream')).length,0);
+    assert.equal(await voiceMode.count(),0);
+    assert.ok(await page.getByRole('button',{name:'发送',exact:true}).isEnabled());
     voiceReady=false;
     await page.reload();
     const retryVoice=page.getByRole('button',{name:'重试语音服务',exact:true});
@@ -898,6 +1108,7 @@ try{
       form:{recipient:'测试收款人',amount_yuan:'15.00',payer_account_id:'A1',note:'测试',
         execution_mode:'instant',clear_phone:false,clear_card:false},
     };
+    let autosavedTransfer, savedTransferPhone;
     const emptySession={...novaSession,session_id:'empty-chat',title:'空白对话'};
     await page.route('**/bank/nova/conversations',route=>route.fulfill({
       json:route.request().method()==='POST'?emptySession:[novaSession],
@@ -911,7 +1122,9 @@ try{
     }}));
     await page.route('**/nova/wealth-sessions/redemption-chat',route=>route.fulfill({json:[activeWealthCard]}));
     await page.route('**/nova/task-sessions/redemption-chat',route=>route.fulfill({json:{
-      session_id:novaSession.session_id,session_version:1,transfer_tasks:[novaTransfer],collection_cards:[],
+      session_id:novaSession.session_id,session_version:1,transfer_tasks:[{
+        ...novaTransfer,card:{...novaTransfer.card,fields:{...novaTransfer.card.fields,recipient_phone_masked:'••••0002'}},
+      }],collection_cards:[],
     }}));
     await page.route('**/nova/execution-queues/redemption-chat',route=>route.fulfill({json:null}));
     await page.route('**/nova/presentation/redemption-chat',route=>route.fulfill({json:[
@@ -932,6 +1145,17 @@ try{
       }
       return route.fulfill({json:{wealth_cards:[activeWealthCard]}});
     });
+    await page.route('**/nova/task-sessions/redemption-chat/cards/transfer/timing-chat-task/changes',route=>{
+      const {changes,card_version}=route.request().postDataJSON();
+      const current=autosavedTransfer??novaTransfer;
+      assert.equal(card_version,current.card.version);
+      const fields={...current.card.fields,...changes.set};
+      if(changes.set?.recipient_phone){savedTransferPhone=changes.set.recipient_phone;fields.recipient_phone_masked='••••0002';}
+      delete fields.recipient_phone;
+      autosavedTransfer={...current,card:{...current.card,version:card_version+1,fields}};
+      return route.fulfill({json:{session_id:novaSession.session_id,session_version:card_version+1,
+        transfer_tasks:[autosavedTransfer],collection_cards:[],card:autosavedTransfer.card}});
+    });
     const linkedPlans=[];
     await page.route('**/nova/wealth-sessions/redemption-chat/cards/redemption-chat-task',route=>{
       linkedPlans.push(route.request().postDataJSON().execution_plan_id);
@@ -945,6 +1169,7 @@ try{
     await inlineMethods.first().waitFor();
     assert.deepEqual(await inlineMethods.evaluateAll(radios=>radios.map(radio=>radio.value)),redemptionInputs.map(([mode])=>mode));
     assert.equal(await inlineQuantity.inputValue(),'5.0001');
+    await inlineRedemption.screenshot({path:'.deps/workspace-redesign/redemption.png'});
     const radioTextGap=await inlineMethods.first().evaluate(radio=>{
       const box=radio.getBoundingClientRect();
       const text=radio.parentElement.querySelector('span').getBoundingClientRect();
@@ -958,10 +1183,49 @@ try{
     await inlineRedemption.getByRole('button',{name:'统一核对1只赎回'}).click();
     assert.equal((await preparedRequest).headers()['x-nova-wealth-task'],novaRedemption.task_id);
     await inlineRedemption.getByRole('heading',{name:'核对全部赎回'}).waitFor();
+    await capture(page,`nova-redemption-confirmation-${width}`);
+    await inlineRedemption.getByText('产品披露',{exact:true}).click();
+    await inlineRedemption.getByText('成交后即时入账。',{exact:true}).waitFor();
+    assert.doesNotMatch(await inlineRedemption.innerText(),/公开费用原值|明确模拟规则覆盖|比赛模拟即时成交|每笔绑定/);
     assert.deepEqual(linkedPlans,['layout-redemption']);
+    await inlineRedemption.locator('.confirmation-consent input').check();
+    await inlineRedemption.getByRole('button',{name:'一次确认整份方案'}).click();
+    const inlineCode=inlineRedemption.getByRole('textbox',{name:'整份方案验证码'});
+    await inlineCode.waitFor();
+    assert.equal(await page.getByRole('dialog',{name:'身份验证',exact:true}).count(),0);
+    const authenticator=inlineRedemption.getByRole('button',{name:'验证器',exact:true});
+    const sms=inlineRedemption.getByRole('button',{name:'短信验证码',exact:true});
+    assert.equal(await authenticator.getAttribute('aria-pressed'),'true');
+    assert.equal(await authenticator.evaluate(button=>getComputedStyle(button).backgroundColor),wealthVerificationColor);
+    await sms.press('Enter');
+    assert.equal(await sms.getAttribute('aria-pressed'),'true');
+    await authenticator.press('Enter');
+    assert.equal(await authenticator.getAttribute('aria-pressed'),'true');
+    await inlineCode.focus();
+    await capture(page,`nova-redemption-verification-${width}`);
 
     const timing=page.locator('.nova-transfer-card').getByRole('group',{name:'执行时间'});
     const date=page.locator('.nova-transfer-card').getByLabel('执行时间（北京时间）');
+    const transferDraft=page.locator('.nova-transfer-form');
+    const draftControlLayout=await transferDraft.evaluate(form=>{
+      const bounds=element=>element.getBoundingClientRect();
+      const contacts=form.querySelectorAll('.nova-transfer-contact');
+      const phone=contacts[0].querySelector('input');
+      const cardInput=contacts[1].querySelector('input');
+      const clear=contacts[0].querySelector('button');
+      const timing=form.querySelector('.transfer-timing');
+      const submit=form.querySelector('button[type="submit"]');
+      return {contactAlignment:Math.abs(bounds(phone).top-bounds(cardInput).top),
+        clearBelow:bounds(clear).top>=bounds(phone).bottom,
+        timingMatchesForm:Math.abs(bounds(timing).width-bounds(form).width)<=1,
+        submitRight:Math.abs(bounds(submit).right-bounds(form).right)<=1,
+        submitColor:getComputedStyle(submit).backgroundColor};
+    });
+    assert.ok(draftControlLayout.contactAlignment<=1 && draftControlLayout.clearBelow &&
+      draftControlLayout.timingMatchesForm && draftControlLayout.submitRight,JSON.stringify(draftControlLayout));
+    assert.equal(draftControlLayout.submitColor,'rgb(109, 58, 166)');
+    assert.equal((await segmentAppearance(timing)).buttons[0].background,'rgb(241, 234, 248)');
+    await capture(page,'1600-nova-transfer-controls');
     await timing.getByRole('button',{name:'定时',exact:true}).click();
     await date.fill('2099-12-30T09:15');
     await timing.getByRole('button',{name:'立即',exact:true}).click();
@@ -972,8 +1236,11 @@ try{
     const multiCard={entry_id:'batch-draft',origin_request_id:'card-turn',kind:'card',
       title:'银行卡综合操作',action:'card_batch_update',card_id:cards[0].card_id,bank_card:cards[0],
       card:{card_id:'batch-draft',card_type:'card_operation',version:3,status:'DRAFT',editable:true,cancellable:true,agent_released:false,
-        fields:{card_id:cards[0].card_id,card_label:'演示借记卡',tab:null,status_action:null},
-        options:{tabs:[],status_actions:[]},missing_fields:[],pending_changes:['调整单笔限额','关闭境外渠道'],blocking:null,operation:null}};
+        fields:{card_id:cards[0].card_id,card_label:'演示借记卡',tab:'card_set_transaction_limits',status_action:null,
+          single_txn_limit:'720.50',daily_txn_limit:'1400.00',overseas_enabled:false},
+        options:{tabs:[{option_id:'card_set_transaction_limits',label:'交易限额',available:true,selected:true,pending:true},
+          {option_id:'card_set_channels',label:'交易渠道',available:true,selected:false,pending:true}],status_actions:[]},
+        missing_fields:[],pending_changes:['调整单笔限额','关闭境外渠道'],blocking:null,operation:null}};
     await page.route('**/bank/nova/conversations/redemption-chat',route=>route.fulfill({json:{...novaSession,
       messages:[{role:'assistant',content:'请核对卡片设置。',request_id:'card-turn'}],
     }}));
@@ -985,19 +1252,26 @@ try{
     await page.route('**/nova/presentation/redemption-chat',route=>route.fulfill({json:[cardMeta]}));
     const released=[];
     await page.route('**/nova/presentation/redemption-chat/release',route=>{
-      released.push(route.request().postDataJSON());
-      return route.fulfill({json:{message:'已人工接管'}});
+      const input=route.request().postDataJSON();
+      released.push(input);
+      return route.fulfill({json:{message:'已人工接管',handoff:input.key.startsWith('transfer:')?{phone:savedTransferPhone}:{}}});
     });
     await page.reload();
     await page.locator('[data-nova-task="card:batch-draft"]').getByText('关闭境外渠道').waitFor();
+    const selectedSettings=page.locator('.nova-card-actions button[aria-pressed="true"]');
+    assert.equal(await selectedSettings.evaluate(button=>getComputedStyle(button).backgroundColor),'rgb(241, 234, 248)');
+    await page.locator('[data-nova-task="card:batch-draft"]').screenshot({path:'.deps/workspace-redesign/card-batch.png'});
     const beforeRelease=writes.length;
     assert.equal(await toggle.getAttribute('aria-expanded'),'true');
     await page.getByRole('button',{name:'人工接管',exact:true}).click();
     await page.locator('.nova-mode-changing').waitFor();
     const targetRow=page.locator('.card-list > li').filter({hasText:cards[0].card_number});
-    const pendingEdits=targetRow.getByLabel('待办修改');
-    await pendingEdits.getByText('调整单笔限额').waitFor();
-    await pendingEdits.getByText('关闭境外渠道').waitFor();
+    const nativeCardForm=targetRow.locator('.workbench-inline-panel');
+    await nativeCardForm.getByLabel(/单笔限额/).waitFor();
+    assert.equal(await nativeCardForm.getByLabel(/单笔限额/).inputValue(),'720.50');
+    assert.equal(await nativeCardForm.getByLabel(/单日限额/).inputValue(),'1400.00');
+    assert.equal(await nativeCardForm.getByRole('checkbox',{name:'境外交易'}).isChecked(),false);
+    assert.equal(await nativeCardForm.locator('.nova-card-actions').count(),0);
     await page.locator('.nova-mode-changing').waitFor({state:'detached'});
     assert.equal(await toggle.getAttribute('aria-expanded'),'false');
     assert.deepEqual(released.map(({key,mode})=>[key,mode]),[['card:batch-draft','manual']]);
@@ -1025,13 +1299,34 @@ try{
     await inlineQuantity.waitFor();
     const beforeHandoff=writes.length;
     await page.getByRole('button',{name:'人工接管',exact:true}).click();
-    const continued=page.getByRole('region',{name:'继续原理财任务'});
+    const continued=page.getByRole('dialog',{name:'持仓赎回输入'});
     const continuedQuantity=continued.getByRole('textbox',{name:position.position_key+'赎回输入'});
     await continuedQuantity.waitFor();
     assert.equal(await continuedQuantity.inputValue(),'5.0001');
+    assert.equal(await continued.getByRole('radio',{name:'按份额',exact:true}).isChecked(),true);
     assert.equal(await page.getByRole('tab',{name:'持仓与收益'}).getAttribute('aria-selected'),'true');
     assert.deepEqual(released.at(-1)?.key,'wealth:'+novaRedemption.task_id);
     assert.equal(writes.slice(beforeHandoff).filter(path=>path.includes('/wealth/redemptions/')).length,0);
+    await continued.getByRole('button',{name:'关闭赎回窗口'}).click();
+    const selectedFund={product_id:fund.product_id,product_version:fund.version,name:fund.name};
+    activeWealthCard={...novaRedemption,command:{...novaRedemption.command,kind:'recommend',products:[selectedFund]},
+      form:{candidate_groups:[{status:'ok',bucket:null,filter:{mode:'name',name_query:fund.name},next_cursor:null,
+        items:[{family_id:fund.product_id,name:fund.name,bucket:'stable',reason:'匹配样例',reason_codes:[],evidence:{},share_classes:[candidateShare]}]}]},
+      view_context:{search_mode:'name',name_query:fund.name,visible_products:[selectedFund],selected_products:[selectedFund],
+        amounts_yuan:{[fund.product_id]:'135.50'}}};
+    await page.reload();
+    await page.locator('.nova-wealth-card').getByLabel('推荐产品名称或代码').waitFor({state:'attached'});
+    const beforeRecommendationHandoff=writes.length;
+    await page.getByRole('button',{name:'人工接管',exact:true}).click();
+    const targetForm=page.locator('#wealth-panel-purchase');
+    const handedOffProductName=targetForm.getByLabel('推荐产品名称或代码');
+    await handedOffProductName.waitFor();
+    assert.equal(await page.getByRole('tab',{name:'目标产品推荐'}).getAttribute('aria-selected'),'true');
+    assert.equal(await handedOffProductName.inputValue(),fund.name);
+    assert.equal(await targetForm.getByLabel(fund.name+'申购金额（元）',{exact:true}).inputValue(),'135.50');
+    assert.equal(await targetForm.locator('.nova-wealth-card').count(),0);
+    await capture(page,'handoff-native-target-recommendation');
+    assert.equal(writes.slice(beforeRecommendationHandoff).filter(path=>path.includes('/wealth/target-purchases/')).length,0);
     await page.unroute('**/nova/task-sessions/redemption-chat',wealthOnlyRoute);
     activeWealthCard={...novaRedemption,command:{...novaRedemption.command,kind:'returns',period:'year',products:[]}};
     await page.reload();
@@ -1065,7 +1360,7 @@ try{
         assert.equal(frame.outerBorder,'1px');
         assert.ok(frame.inset>=16,'The task surface provides a consistent inset');
       }
-      assert.equal(await novaPanel.locator('.nova-help-toggle,.nova-home-suggestions,.nova-quick-prompts').count(),0);
+      assert.equal(await novaPanel.locator('.nova-help-toggle,.nova-shortcuts').count(),0);
       const layout=await novaPanel.evaluate((panel,lastLine)=>{
         const viewport=panel.querySelector('.agent-body');
         const composer=panel.querySelector('.agent-compose');
@@ -1152,15 +1447,38 @@ try{
     assert.deepEqual((await progress.locator('.nova-wealth-progress-label').allTextContents()).slice(0,4),
       ['匹配条件','产品候选','已选产品','规划资金']);
     const fullHeight=await page.locator('.nova-task-workbench').evaluate(scroller=>{
-      const body=scroller.closest('.agent-body');
-      const composer=body.parentElement.querySelector('.agent-compose');
+      const panel=scroller.closest('.agent-panel');
+      const body=panel.querySelector('.agent-body');
+      const header=panel.querySelector('.agent-head');
+      const composer=panel.querySelector('.agent-compose');
       body.scrollTop=0;scroller.scrollTop=0;
       const viewport=body.getBoundingClientRect(), workbench=scroller.getBoundingClientRect();
       const footer=composer.getBoundingClientRect();
-      return {top:workbench.top-viewport.top,bottom:workbench.bottom,composerTop:footer.top,bodyEnd:viewport.bottom};
+      const firstCard=scroller.querySelector('.nova-task-surface');
+      const headerEnd=header.getBoundingClientRect().bottom;
+      const trackStartsBelowGlass=[body,scroller].every(element => element.getBoundingClientRect().top
+        + parseFloat(getComputedStyle(element,'::-webkit-scrollbar-track').marginTop) >= headerEnd);
+      const cardBeginsBelowGlass=firstCard.getBoundingClientRect().top>=headerEnd;
+      scroller.scrollTop=firstCard.getBoundingClientRect().top-headerEnd+24;
+      const cardUnderGlass=firstCard.getBoundingClientRect();
+      const x=cardUnderGlass.left+24,y=headerEnd-10;
+      const stack=document.elementsFromPoint(x,y);
+      const glassAboveCard=stack.includes(header)&&stack.includes(firstCard)&&stack.indexOf(header)<stack.indexOf(firstCard);
+      scroller.scrollTop=0;
+      body.scrollTop=body.scrollHeight;
+      const scrollerUnmoved=scroller.scrollTop===0 &&
+        Math.abs(scroller.getBoundingClientRect().bottom-workbench.bottom)<1 &&
+        Math.abs(scroller.getBoundingClientRect().top-workbench.top)<1;
+      scroller.scrollTop=scroller.scrollHeight;
+      const canReadLastCard=scroller.querySelector('.nova-task-host:last-child>.nova-task-surface')
+        .getBoundingClientRect().bottom<=footer.top;
+      body.scrollTop=0;scroller.scrollTop=0;
+      return {top:workbench.top-viewport.top,bottom:workbench.bottom,composerTop:footer.top,bodyEnd:viewport.bottom,
+        cardBeginsBelowGlass,glassAboveCard,scrollerUnmoved,canReadLastCard,trackStartsBelowGlass};
     });
     assert.ok(Math.abs(fullHeight.top)<2&&fullHeight.bottom>fullHeight.composerTop
-      &&Math.abs(fullHeight.bodyEnd-fullHeight.bottom)<2,JSON.stringify(fullHeight));
+      &&Math.abs(fullHeight.bodyEnd-fullHeight.bottom)<2&&fullHeight.cardBeginsBelowGlass&&fullHeight.glassAboveCard
+      &&fullHeight.scrollerUnmoved&&fullHeight.canReadLastCard&&fullHeight.trackStartsBelowGlass,JSON.stringify(fullHeight));
     await buckets.getByRole('button',{name:'继续',exact:true}).click();
     const selectedReview=planning.getByRole('region',{name:'本次已选产品'});
     await selectedReview.getByRole('button',{name:'移除规划候选2-1',exact:true}).waitFor();
@@ -1246,6 +1564,73 @@ try{
       if(kind==='positions')await card.getByRole('region',{name:'勾选要赎回的持仓'}).getByText(fund.name,{exact:true}).waitFor();
     }
 
+    // Exercise the actual header handoff with a live draft and then with an already prepared task.
+    autosavedTransfer=undefined;
+    let transferForHandoff=novaTransfer;
+    const transferMeta={key:`transfer:${novaTransfer.chat_task_id}`,label:'转账',request_id:novaTransfer.origin_request_id};
+    const transfersOnly=route=>route.fulfill({json:{...wealthOnlySession,transfer_tasks:[transferForHandoff]}});
+    await page.route('**/nova/task-sessions/redemption-chat',transfersOnly);
+    const preparedTransfers=[], recipientChecks=[];
+    await page.route('**/users/recipients/resolve',route=>{
+      recipientChecks.push(route.request().postDataJSON());
+      return route.fulfill({json:{account_id:'A2'}});
+    });
+    const originalTask={...task,task_id:'manual-transfer-original',message:'同一笔转账，等待本人确认',
+      confirmation_card:{...task.confirmation_card,recipient_name:'接管测试收款人',amount:38.51}};
+    await page.route('**/tasks/transfers',route=>{
+      preparedTransfers.push(route.request().postDataJSON());
+      return route.fulfill({json:originalTask});
+    });
+    await page.route('**/tasks/manual-transfer-original',route=>route.fulfill({json:originalTask}));
+    const loadTransfer=async()=>{
+      await page.reload();
+      await page.locator('.nova-transfer-card').waitFor();
+      if(await toggle.getAttribute('aria-expanded')!=='true')await toggle.click();
+      await page.locator('.nova-mode-changing').waitFor({state:'detached'});
+    };
+    await loadTransfer();
+    const chatTransfer=page.locator('.nova-transfer-card');
+    await chatTransfer.getByLabel('收款人户名或备注名').fill('接管测试收款人');
+    await chatTransfer.getByLabel('收款人手机号').fill('13800000002');
+    await chatTransfer.getByLabel('金额（人民币元）').fill('38.50');
+    const payer=chatTransfer.getByRole('combobox',{name:'付款账户'});
+    if(evidence)await payer.scrollIntoViewIfNeeded();
+    await capture(page,'handoff-nova');
+    assert.equal(await payer.evaluate(select=>getComputedStyle(select).appearance),'auto');
+    await payer.selectOption('A1');
+    assert.equal(preparedTransfers.length,0);
+
+    await toggle.click();
+    await page.locator('.nova-mode-changing').waitFor({state:'detached'});
+    const historyToggle=page.locator('.nova-history-toggle');
+    await historyToggle.click();
+    await historyToggle.click();
+    const transferBeforeRelease=released.length;
+    await page.getByRole('button',{name:'人工接管',exact:true}).click();
+    await page.waitForFunction(()=>document.activeElement?.id==='transfer-focus-form');
+    assert.deepEqual(released.slice(transferBeforeRelease).map(({key})=>key),[transferMeta.key]);
+    assert.equal(await page.locator('.nova-message').getByText('已人工接管',{exact:true}).count(),1);
+    assert.equal(await page.locator('.nova-task-summary').getByText('已人工接管',{exact:true}).count(),0);
+    assert.equal(preparedTransfers.length,0);
+    assert.equal(await transferForm.getByLabel('收款人户名或备注名').inputValue(),'接管测试收款人');
+    assert.equal(await transferForm.getByLabel('金额（元）',{exact:true}).inputValue(),'38.50');
+    assert.equal(await transferForm.getByRole('combobox',{name:'付款账户'}).inputValue(),'A1');
+    await capture(page,'handoff-workbench');
+    await transferForm.getByLabel('金额（元）',{exact:true}).fill('38.51');
+    await transferForm.getByRole('button',{name:'核对转账',exact:true}).click();
+    await page.getByText(originalTask.message,{exact:true}).first().waitFor();
+    assert.deepEqual(recipientChecks,[{name:'接管测试收款人',mode:'phone',number:'13800000002',account_id:null}]);
+    assert.equal(preparedTransfers.length,1);
+    assert.equal(preparedTransfers[0].amount,38.51);
+    transferForHandoff={...novaTransfer,task:originalTask};
+    await loadTransfer();
+    await page.getByRole('button',{name:'人工接管',exact:true}).click();
+    await page.waitForFunction(()=>document.activeElement?.id==='transfer-focus-task');
+    assert.equal(await page.evaluate(()=>localStorage.getItem('active-task-LAYOUT')),originalTask.task_id);
+    assert.equal(preparedTransfers.length,1);
+    assert.equal(writes.filter(path=>path.endsWith(`/tasks/${originalTask.task_id}/confirm`)).length,0);
+    await page.unroute('**/nova/task-sessions/redemption-chat',transfersOnly);
+
     await page.route('**/nova/execution-queues/empty-chat',route=>route.fulfill({json:null}));
     await page.getByRole('button',{name:/新建\/历史对话/}).click();
     await page.getByRole('button',{name:'＋ 新建对话',exact:true}).click();
@@ -1255,22 +1640,111 @@ try{
     await novaPanel.locator('#nova-help').waitFor();
     let finishReply;
     const replyGate=new Promise(resolve=>{finishReply=resolve;});
+    const voiceScript='这是基于交易事实生成的语音稿。';
+    const spokenTexts=[], voiceMessages=[];
+    let recordSecondSpeech;
+    const secondSpeech=new Promise(resolve=>{recordSecondSpeech=resolve;});
+    await page.route('**/nova/voice/speech/stream',route=>{
+      spokenTexts.push(route.request().postDataJSON().text);
+      if(spokenTexts.length===2)recordSecondSpeech();
+      return route.fulfill({contentType:'text/event-stream',
+        body:'data: {"type":"audio","data":"AAAAAA=="}\n\ndata: {"type":"done"}\n\n'});
+    });
     await page.route('**/nova/chat/stream',async route=>{
-      await replyGate;
-      const reply={type:'done',reply:'隔离对话测试完成。',mode:'offline',tool_calls:[],session_id:emptySession.session_id};
+      const payload=route.request().postDataJSON();
+      assert.equal(payload.voice_output,true);
+      assert.equal(payload.input_mode,'voice');
+      voiceMessages.push(payload.message);
+      if(voiceMessages.length===1)await replyGate;
+      const reply={type:'done',reply:'隔离对话测试完成。',mode:'offline',tool_calls:[],session_id:emptySession.session_id,voice_reply:voiceScript};
       return route.fulfill({contentType:'text/event-stream',body:`data: ${JSON.stringify(reply)}\n\n`});
     });
+    voiceReady=true;
+    const retryAtComposer=novaPanel.getByRole('button',{name:'重试语音服务',exact:true});
+    await retryAtComposer.click();
+    await microphone.waitFor();
     const chatInput=novaPanel.getByRole('textbox',{name:'向 NOVA 提问'});
-    await chatInput.fill('隔离测试的第一条消息');
-    await novaPanel.getByRole('button',{name:'发送',exact:true}).click();
+    const textLayout=element=>{
+      const style=getComputedStyle(element);
+      return [style.fontFamily,style.fontSize,style.lineHeight,style.paddingInlineStart,style.paddingBlockStart];
+    };
+    const typingLayout=await chatInput.evaluate(textLayout);
+    const microphoneOpens=await page.evaluate(()=>window.microphoneOpens);
+    await voiceMode.click();
+    assert.equal(await chatInput.getAttribute('readonly'),'');
+    assert.equal(await chatInput.getAttribute('placeholder'),'按住麦克风/空格语音输入，松开发送');
+    await chatInput.focus();
+    assert.equal(await chatInput.evaluate(input=>getComputedStyle(input).caretColor),'rgba(0, 0, 0, 0)');
+    const voiceComposer=novaPanel.locator('.nova-push-to-talk');
+    const rimAngle=await voiceComposer.evaluate(form=>getComputedStyle(form,'::after').getPropertyValue('--nova-voice-rim-angle'));
+    await page.waitForFunction(angle=>getComputedStyle(document.querySelector('.nova-push-to-talk'),'::after')
+      .getPropertyValue('--nova-voice-rim-angle')!==angle,rimAngle);
+    assert.equal(await page.evaluate(()=>window.microphoneOpens),microphoneOpens);
+    const holdMic=novaPanel.getByRole('button',{name:'按住说话',exact:true});
+    const micBefore=await rect(holdMic);
+    const automaticSpeech=page.waitForResponse('**/nova/voice/speech/stream');
+    await page.keyboard.down('Space');
+    const meter=novaPanel.locator('.nova-voice-level');
+    await meter.waitFor();
+    const micWhileRecording=await rect(holdMic);
+    assert.ok(Math.abs(micBefore.x-micWhileRecording.x)<1 && Math.abs(micBefore.y-micWhileRecording.y)<1);
+    assert.equal(voiceMessages.length,0);
+    await meter.getByText(/^1 秒$/).waitFor();
+    await page.waitForFunction(() => document.querySelector('.nova-push-to-talk input')?.value === '看看我的账户');
+    assert.equal(await chatInput.inputValue(),'看看我的账户');
+    assert.deepEqual(await chatInput.evaluate(textLayout),typingLayout);
+    assert.equal(voiceMessages.length,0);
+    await capture(page,'nova-voice-mode-recording');
+    await page.keyboard.up('Space');
     try{
-      await novaPanel.getByText('隔离测试的第一条消息',{exact:true}).waitFor();
-      assert.equal(await novaPanel.locator('.nova-help-toggle,#nova-help,.nova-home-suggestions,.nova-quick-prompts').count(),0);
+      await novaPanel.getByText('看看我的账户余额',{exact:true}).waitFor();
+      assert.equal(await novaPanel.locator('.nova-help-toggle,#nova-help,.nova-shortcuts').count(),0);
+      await holdMic.hover();
+      await page.mouse.down();
+      await meter.getByText(/^1 秒$/).waitFor();
+      await page.mouse.up();
+      await novaPanel.getByText('已记录，将在当前回复结束后发送。',{exact:true}).waitFor();
+      assert.equal(voiceMessages.length,1);
     }finally{finishReply();}
-    await novaPanel.getByText('隔离对话测试完成。',{exact:true}).waitFor();
+    await novaPanel.getByText('隔离对话测试完成。',{exact:true}).nth(1).waitFor();
+    await automaticSpeech;
+    await secondSpeech;
+    await page.waitForFunction(()=>document.querySelectorAll('.nova-message.nova-user').length===2);
+    const readReply=novaPanel.getByRole('button',{name:'朗读 NOVA 回复',exact:true});
+    await readReply.last().waitFor();
+    assert.deepEqual(voiceMessages,['看看我的账户余额','看看我的账户余额']);
+    assert.deepEqual(spokenTexts,[voiceScript,voiceScript]);
+    await novaPanel.getByRole('button',{name:'退出语音模式',exact:true}).click();
+    const replay=page.waitForRequest('**/nova/voice/speech/stream');
+    await readReply.last().click();
+    assert.equal((await replay).postDataJSON().text,voiceScript);
+
+    let finishTextReply;
+    const textReplyGate=new Promise(resolve=>{finishTextReply=resolve;});
+    await page.route('**/nova/chat/stream',async route=>{
+      assert.equal(route.request().postDataJSON().voice_output,false);
+      await textReplyGate;
+      return route.fulfill({contentType:'text/event-stream',body:'data: {"type":"done","reply":"文字回复完成。","mode":"offline","tool_calls":[]}\n\n'});
+    });
+    await chatInput.fill('第一条文字消息');
+    const sendButton=novaPanel.getByRole('button',{name:'发送',exact:true});
+    await sendButton.click();
+    try{
+      assert.ok(await chatInput.isEditable());
+      await chatInput.fill('下一条文字草稿');
+      assert.ok(await sendButton.isDisabled());
+      await microphone.click();
+      await meter.getByText(/^1 秒$/).waitFor();
+      await novaPanel.getByRole('button',{name:'结束录音',exact:true}).click();
+      await novaPanel.getByText('已填入转写文字，请检查后发送。',{exact:true}).waitFor();
+      assert.equal(await chatInput.inputValue(),'下一条文字草稿 看看我的账户余额');
+      assert.ok(await sendButton.isDisabled());
+    }finally{finishTextReply();}
+    await novaPanel.getByText('文字回复完成。',{exact:true}).waitFor();
+    assert.ok(await sendButton.isEnabled());
   }
   assert.deepEqual(errors,[]);
-  assert.ok(writes.every(p=>p.endsWith('/cancel-preview')||p.endsWith('/cards/operations')||p.endsWith('/wealth/workspace/reset')||p.endsWith('/wealth/actions')||p.endsWith('/wealth/redemptions/prepare')||p.endsWith('/payment-requests/R1/accept')||p.endsWith('/tasks/payment-task/confirm')||p.endsWith('/wealth/assessments')||p.endsWith('/wealth/assessments/assessment-fixture/confirm')||p.endsWith('/calendar/events')||p.endsWith('/bill-actions/BILL-HANDOFF/decision')||p.endsWith('/voice/transcriptions')),JSON.stringify(writes));
+  assert.ok(writes.every(p=>p.endsWith('/cancel-preview')||p.endsWith('/cards/operations')||p.endsWith('/wealth/workspace/reset')||p.endsWith('/wealth/actions')||p.endsWith('/wealth/redemptions/prepare')||p.endsWith('/payment-requests/R1/accept')||p.endsWith('/tasks/payment-task/confirm')||p.endsWith('/wealth/assessments')||p.endsWith('/wealth/assessments/assessment-fixture/confirm')||p.endsWith('/calendar/events')||p.endsWith('/bill-actions/BILL-HANDOFF/decision')||p.endsWith('/bills/cashflow')||p.endsWith('/voice/transcriptions')),JSON.stringify(writes));
   console.log(JSON.stringify({width,transferGap:confirmation.y-form.y-form.height,ledgerPagination:true,cardPreviewInline:true,subscriptionPanelsInline:true,unexpectedExecutionRequests:0}));
   if (width === 1280) {
     await page.setViewportSize({width:1280,height:570});
@@ -1294,6 +1768,10 @@ try{
     await productTab.click();
     assert.equal(await productTab.getAttribute('aria-selected'),'true');
     await page.screenshot({path:'.deps/workspace-redesign/wealth-compact-1280.png'});
+    await page.setViewportSize({width:1101,height:600});
+    await page.locator('.bank-sidebar').waitFor();
+    await page.setViewportSize({width:1101,height:599});
+    await page.getByRole('heading',{name:'请放大浏览器窗口'}).waitFor();
     await page.setViewportSize({width:1000,height:900});
     await page.getByRole('heading',{name:'请放大浏览器窗口'}).waitFor();
   }

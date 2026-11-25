@@ -1,5 +1,5 @@
 import {focusWorkspaceTarget} from '../../utils/workspaceFocus';
-import NovaBillCard from '../NovaBillCard';
+import BillChangeReview from './BillChangeReview';
 import type {NovaBillAction} from '../../services/nova';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import ReactECharts from './Chart';
@@ -117,7 +117,7 @@ export default function BillAnalysis({navigation,accounts,revision,onViewCashflo
  </>:<p className="bill-empty">正在准备账单报告。</p>;
  return <section className="bills bill-workspace" aria-label="账单工作台">
 
-  <div className="bill-task-bar">
+  <div className="bill-task-bar workspace-tab-bar">
     <BillTabs items={sections} value={section} onChange={value=>setSection(value as BillSection)} label="账单功能导航" prefix="bill"/>
   </div>
   {selected&&<div className="bill-selection" role="status"><span>{selectionLabels[featureKey]||'已选择当前对象'} · 已同步给 NOVA</span><button type="button" className="text-button" onClick={()=>selectAt(featureKey,null)}>清除选择</button></div>}
@@ -139,10 +139,10 @@ export default function BillAnalysis({navigation,accounts,revision,onViewCashflo
     </div>
     {error&&<p className="error" role="alert">{error} <button onClick={()=>void load(applied.current)}>重新加载</button></p>}
   </div>
-  {manualReview?.section===section&&<div id="bill-manual-review" className="bill-manual-review" tabIndex={-1}>
-    <NovaBillCard card={manualReview.card} disabled={false} onActivity={changed}
+  {manualReview?.section===section&&<section id="bill-manual-review" className="card bill-manual-review" aria-label="账单修改核对" tabIndex={-1}>
+    <BillChangeReview card={manualReview.card} disabled={false} onActivity={changed}
       onUpdated={card=>setManualReview(current=>current?.card.action_id===card.action_id?{...current,card}:current)}/>
-  </div>}
+  </section>}
   <BillPanel active={section==='overview'} id="bill-panel-overview" labelledBy="bill-tab-overview"><div className="card bill-block" data-bill-feature="overview">{reportContent}{result&&<ChangeExplanationPanel result={result}/>}<p className="hint">{onViewCashflows&&<button type="button" className="text-button" onClick={onViewCashflows}>查看含理财申赎的资金流水</button>}</p></div></BillPanel>
   <BillPanel active={section==='transactions'} id="bill-panel-transactions" labelledBy="bill-tab-transactions"><div className="card bill-block" data-bill-feature="transactions">{result&&<Transactions result={result} accounts={accounts} filter={detailFilter} page={page} onPage={value=>{setPage(value);selectAt('transactions',null);}} selected={transactionSelection?.type==='transaction'?transactionSelection.id:null} onSelect={id=>selectTransaction('transactions',id)} onReset={()=>drill()} revision={revision+metadataRevision} onSaved={changed}/>}</div></BillPanel>
   <BillPanel active={section==='budgets'} id="bill-panel-budgets" labelledBy="bill-tab-budgets"><div className="card bill-block" data-bill-feature="budgets"><form className="bill-inline-scope" onSubmit={event=>{event.preventDefault();setBudgetMonth(budgetMonthDraft);selectAt('budgets',null);}}><label>预算月份<input type="month" required min="2000-01" max="2099-12" value={budgetMonthDraft} onChange={e=>setBudgetMonthDraft(e.target.value)}/></label><button>查看本月预算</button></form><p className="hint">当前预算月份：{budgetMonth}。预算独立于历史报告的分类和标签筛选。</p><BudgetPanel month={budgetMonth} accounts={accounts} revision={revision+metadataRevision} onChanged={changed} onSelect={item=>selectAt('budgets',item?{type:'budget',id:item.budget_id}:null,item?`${item.month} · ${item.category?labels[item.category]:'总预算'}`:'')}/></div></BillPanel>

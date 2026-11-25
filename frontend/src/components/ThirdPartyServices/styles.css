@@ -49,8 +49,6 @@
 .third-party .flower-modal { position: fixed; inset: 0; z-index: 1100; padding: 18px; display: grid; place-items: center; background: transparent; }
 .third-party .flower-modal > section { width: min(480px, 100%); max-height: calc(100dvh - 36px); overflow: auto; }
 .third-party .flower-modal h2 { margin: 8px 0 0; overflow-wrap: anywhere; }
-.third-party .flower-modal dl { display: grid; gap: 10px; margin: 18px 0; font-size: 14px; }
-.third-party .flower-modal dl div { display: flex; justify-content: space-between; gap: 16px; border-bottom: 1px solid #e7e9f0; padding-bottom: 9px; }
 .third-party .flower-modal dd { margin: 0; min-width: 0; text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .third-party .flower-modal .hint { padding: 12px; border-radius: 8px; background: #fff8ec; color: #78582a; line-height: 1.7; }
 .third-party .flower-modal .confirm { justify-content: end; flex-wrap: wrap; gap: 8px; }

@@ -3,6 +3,7 @@ import type {Account} from '../../services/bank';
 import * as bills from '../../services/bills';
 import {beijingInput,fromBeijingInput} from '../../utils/time';
 import {labels,errorText,money} from './Decisions';
+import { ConfirmationFields, ConfirmationHeading } from '../ConfirmationSummary';
 export const frequencies:Record<string,string>={WEEKLY:'每周',MONTHLY:'每月',QUARTERLY:'每季度',YEARLY:'每年'};
 
 export function RecurringEditor({accounts,items,onChanged,onSelect}:{accounts:Account[];items:bills.RecurringItem[];onChanged:()=>void;onSelect?:(id:string|null)=>void}) {
@@ -28,7 +29,13 @@ export function MerchantHistory({revision,onChanged}:{revision:number;onChanged:
  const [rows,setRows]=useState<bills.MerchantHistory[]>([]),[error,setError]=useState(''),[busy,setBusy]=useState(false),[pending,setPending]=useState<string|null>(null);
  useEffect(()=>{let cancelled=false;bills.merchantHistory().then(d=>{if(!cancelled)setRows(d);}).catch(e=>{if(!cancelled)setError(errorText(e));});return()=>{cancelled=true;};},[revision]);
  return <details className="bill-notices"><summary>商户变更记录与撤销</summary>{!rows.length&&<p>尚无归并或拆分记录。</p>}{rows.map(r=><article key={r.event_id}><p>{new Date(r.created_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})} · {r.action==='merchant_merge'?`${r.source_name||'商户'} → ${r.target_name||'商户'}`:r.action==='merchant_unmerge'?'已撤销归并':'已拆分商户'}</p>{r.can_undo&&<button type="button" className="secondary" disabled={busy} onClick={()=>setPending(r.event_id)}>撤销这次归并…</button>}</article>)}
- {pending&&<div role="group" aria-label="确认撤销归并"><p>恢复这次归并前的商户、别名和流水归属。若归并范围已变化，系统会要求使用拆分。</p><button disabled={busy} onClick={()=>{setBusy(true);setError('');bills.undoMerchantMerge(pending).then(()=>{setPending(null);onChanged();}).catch(e=>setError(errorText(e))).finally(()=>setBusy(false));}}>确认撤销归并</button><button className="secondary" disabled={busy} onClick={()=>setPending(null)}>返回</button></div>}{error&&<p className="error" role="alert">{error}</p>}</details>;
+ {pending&&<div className="confirmation-summary confirmation-panel" role="group" aria-label="确认撤销归并">
+   <p className="confirmation-meta">恢复这次归并前的商户、别名和流水归属。若归并范围已变化，系统会要求使用拆分。</p>
+   <div className="confirmation-actions">
+     <button className="secondary" disabled={busy} onClick={()=>setPending(null)}>返回</button>
+     <button disabled={busy} onClick={()=>{setBusy(true);setError('');bills.undoMerchantMerge(pending).then(()=>{setPending(null);onChanged();}).catch(e=>setError(errorText(e))).finally(()=>setBusy(false));}}>确认撤销归并</button>
+   </div>
+ </div>}{error&&<p className="error" role="alert">{error}</p>}</details>;
 }
 
 export function MerchantSplit({merchantId,revision,onChanged}:{merchantId:string;revision:number;onChanged:()=>void}) {
@@ -41,5 +48,14 @@ export function MerchantSplit({merchantId,revision,onChanged}:{merchantId:string
  return <details className="bill-notices"><summary>按明确流水拆分商户</summary><p>先选择上方商户，再勾选属于新商户的交易。原单及关联退款会一起移动；有银行付款身份依据的流水不能拆成不同商户。</p>
  <label>新商户名称<input value={name} maxLength={64} onChange={e=>setName(e.target.value)}/></label><fieldset aria-label="选择待拆分交易"><legend>选择待拆分交易 · 已选 {ids.length} 笔</legend>{!merchantId&&<p className="hint">请先选择商户。</p>}{loading&&<p role="status">正在读取商户流水…</p>}{rows?.items.map(tx=><label className="bill-split-choice" key={tx.tx_id}><input type="checkbox" aria-label={`选择交易 ${tx.counterparty} ${money(tx.amount_fen)}`} disabled={loading||busy||!tx.eligible||(!ids.includes(tx.tx_id)&&ids.length>=200)} checked={ids.includes(tx.tx_id)} onChange={event=>setIds(current=>event.target.checked?[...current,tx.tx_id]:current.filter(id=>id!==tx.tx_id))}/><span>{tx.counterparty} · {money(tx.amount_fen)}<small>{new Date(tx.timestamp).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})}{!tx.eligible&&' · 有银行身份依据，无法拆分'}</small></span></label>)}{merchantId&&rows?.total===0&&<p>此商户暂无可选择的已完成流水。</p>}{rows&&<div className="bill-pagination"><span>共 {rows.total} 笔</span><button type="button" className="secondary" disabled={page<=1||loading} onClick={()=>setPage(p=>p-1)}>上一页交易</button><button type="button" className="secondary" disabled={!rows.has_more||loading} onClick={()=>setPage(p=>p+1)}>下一页交易</button></div>}{error&&<button type="button" className="secondary" onClick={()=>setRetry(n=>n+1)}>重新读取流水</button>}</fieldset><label>一并移动的现有别名（可选，逗号分隔）<input value={aliases} onChange={e=>setAliases(e.target.value)}/></label>
  <button type="button" className="secondary" disabled={busy||!merchantId||!name.trim()||!parsedIds.length} onClick={()=>{setBusy(true);setError('');bills.previewSplit(merchantId,name,parsedIds,aliases.split(/[,，]/).map(s=>s.trim()).filter(Boolean)).then(setPreview).catch(e=>setError(errorText(e))).finally(()=>setBusy(false));}}>预览拆分</button>
- {preview&&<div role="group" aria-label="确认拆分商户"><p>将共 {preview.moving_count} 笔（含关联退款），从当前商户拆入“{name}”。当前商户共有 {preview.transaction_count} 笔。</p><p className="hint">本次涉及 {preview.moving_tx_ids.length} 笔流水。</p>{preview.notices.map(n=><p key={n}>{n}</p>)}<button disabled={busy||!preview.allowed} onClick={()=>{setBusy(true);setError('');bills.splitMerchant(merchantId,name,parsedIds,aliases.split(/[,，]/).map(s=>s.trim()).filter(Boolean),preview.preview_digest).then(()=>{setPreview(null);setIds([]);setName('');onChanged();}).catch(e=>setError(errorText(e))).finally(()=>setBusy(false));}}>确认拆分</button><button className="secondary" onClick={()=>setPreview(null)}>返回</button>{!preview.allowed&&<p>所选流水有银行付款身份依据，请核对归并撤销记录。</p>}</div>}{error&&<p role="alert" className="error">{error}</p>}</details>;
+ {preview&&<div className="confirmation-summary confirmation-panel" role="group" aria-label="确认拆分商户">
+   <ConfirmationHeading title={name} label="新商户" amount={`${preview.moving_count} 笔`} amountLabel="移动流水（含关联退款）" />
+   <ConfirmationFields fields={[{ label:'原商户流水总数',value:`${preview.transaction_count} 笔` }]} />
+   {preview.notices.map(n=><p className="confirmation-meta" key={n}>{n}</p>)}
+   {!preview.allowed&&<p className="confirmation-meta">所选流水有银行付款身份依据，请核对归并撤销记录。</p>}
+   <div className="confirmation-actions">
+     <button className="secondary" onClick={()=>setPreview(null)}>返回</button>
+     <button disabled={busy||!preview.allowed} onClick={()=>{setBusy(true);setError('');bills.splitMerchant(merchantId,name,parsedIds,aliases.split(/[,，]/).map(s=>s.trim()).filter(Boolean),preview.preview_digest).then(()=>{setPreview(null);setIds([]);setName('');onChanged();}).catch(e=>setError(errorText(e))).finally(()=>setBusy(false));}}>确认拆分</button>
+   </div>
+ </div>}{error&&<p role="alert" className="error">{error}</p>}</details>;
 }

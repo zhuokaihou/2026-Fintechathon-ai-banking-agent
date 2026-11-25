@@ -37,10 +37,6 @@ def ordinals(text: str) -> list[int]:
     return [ordinal_number(match[1]) for match in ORDINAL.finditer(canonical_text(text))]
 
 
-def quote_in_message(quote: str, message: str) -> bool:
-    return bool(quote.strip()) and canonical_text(quote) in canonical_text(message)
-
-
 def resolve_object(reference: str | None, objects: list[dict], *, id_field='id',
                    name_fields=('name',), focused_id: str | None=None) -> dict:
     if reference is None or canonical_text(reference) in {'这个','这只','这张','这笔','它','当前这个','当前所选'}:

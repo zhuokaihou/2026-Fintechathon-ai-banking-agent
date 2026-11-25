@@ -7,10 +7,6 @@ from ...domain.time import utc_iso, utc_now
 from ...schemas.nova import StrictModel
 from .. import scheduled_tasks as tasks
 
-FIELD_LABELS = {'description': '任务内容', 'run_date': '执行日期', 'run_time': '执行时间'}
-MAX_CHAT_SCHEDULED_TASKS = 30
-YUAN_PATTERN = r'^\d{1,9}(\.\d{1,2})?$'
-
 
 class ScheduledListArguments(StrictModel):
     include_completed: bool = False

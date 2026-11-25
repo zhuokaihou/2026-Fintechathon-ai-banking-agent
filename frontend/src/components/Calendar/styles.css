@@ -4,7 +4,9 @@
 .third-party .calendar-hero p:last-child { color: #667085; font-size: 13px; line-height: 1.7; margin: 0; }
 .third-party .calendar-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .third-party .calendar-hero > .calendar-actions { flex-shrink: 0; }
-.third-party .calendar-layout { display: grid; grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr); gap: 20px; align-items: start; min-width: 0; }
+.third-party .calendar-hero > .calendar-actions > button:not(.secondary) { background: #287544; }
+.third-party .calendar-layout { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(280px, 1fr); gap: 20px; align-items: start; min-width: 0; }
+.third-party .calendar-side { display: grid; gap: 20px; min-width: 0; }
 .third-party .calendar-month { container: calendar-month / inline-size; }
 .third-party .calendar-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 18px; }
 .third-party .calendar-toolbar h2 { margin: 0; }
@@ -51,13 +53,16 @@
 .third-party .calendar-modal .error { color: #b42318; }
 .third-party .calendar-modal[aria-labelledby=calendar-delete-title] .hint { background: #fff8ec; color: #78582a; padding: 12px; border-radius: 8px; }
 .third-party .calendar-modal[aria-labelledby=calendar-delete-title] button:not(.secondary) { background: #b42318; border-color: #b42318; }
-@container calendar-service (width < 960px) {
+@container calendar-service (width < 740px) {
   .third-party .calendar-layout { grid-template-columns: minmax(0, 1fr); }
   .third-party .calendar-hero { align-items: start; flex-direction: column; }
 }
 @container calendar-month (width < 540px) {
-  .third-party .calendar-day { min-height: 56px; padding: 4px; }
+  .third-party .calendar-day { min-height: 76px; padding: 4px; }
+  .third-party .calendar-toolbar h2 { font-size: 17px; }
+}
+@container calendar-month (width < 360px) {
+  .third-party .calendar-day { min-height: 56px; }
   .third-party .calendar-chip, .third-party .calendar-day small { display: none; }
   .third-party .calendar-mobile-dot { display: block; width: 5px; height: 5px; border-radius: 50%; background: #287544; align-self: center; }
-  .third-party .calendar-toolbar h2 { font-size: 17px; }
 }

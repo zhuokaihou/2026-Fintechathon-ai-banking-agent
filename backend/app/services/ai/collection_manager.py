@@ -11,14 +11,6 @@ from ..bank.collection_directory import collection_accounts as _accounts, collec
 from ..bank.payment_request_service import create_payment_request_batch
 
 
-CLARIFICATIONS = {
-    "payer_scope": "你说的“每个人”是指哪一组人？请说明是全部已保存联系人，还是点名具体联系人。",
-    "target_draft": "有多张待填写收款卡，请说明第几张或原付款人，不能猜测目标。",
-    "intent": "请说明是继续已有收款草稿，还是新建收款申请。",
-}
-FIELD_LABELS = {"receive_account": "收款账户"}
-
-
 class PayerEdit(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     change: Literal["set", "add", "remove"] = Field(

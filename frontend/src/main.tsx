@@ -6,6 +6,7 @@ import App from './App';
 import UpdateBanner from './components/UpdateBanner';
 import NovaMascot from './components/NovaMascot';
 import './styles.css';
+import './materials.css';
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

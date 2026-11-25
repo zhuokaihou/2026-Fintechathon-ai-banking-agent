@@ -1,0 +1,14 @@
+.modal-root .app-modal-backdrop.identity-verification-modal {
+  background: rgb(29 24 47 / 18%);
+}
+
+.identity-verification-dialog {
+  width: min(100%, 460px);
+  display: grid;
+  gap: 14px;
+}
+
+.identity-verification-dialog h2 { margin: 0; }
+.identity-verification-dialog form { display: grid; gap: 12px; }
+.identity-verification-dialog form label { margin: 0; }
+.identity-verification-dialog .error { margin: 0; }

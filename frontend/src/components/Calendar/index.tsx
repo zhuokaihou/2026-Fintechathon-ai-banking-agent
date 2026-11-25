@@ -1,8 +1,8 @@
 import {focusWorkspaceTarget} from '../../utils/workspaceFocus';
 import Modal from '../Modal';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as calendar from '../../services/calendar';
-import type { NovaPageContext } from '../../services/nova';
+import {changeNovaTaskCard,confirmNovaCalendarTask,type NovaChatCalendarTask,type NovaPageContext} from '../../services/nova';
 import { beijingTime, beijingInput } from '../../utils/time';
 import './styles.css';
 import { useManualPrefill } from '../../services/manualPrefill';
@@ -40,7 +40,11 @@ function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : '日历暂时不可用，请稍后重试';
 }
 
-export default function Calendar({ revision, onContextChange }: { revision: number; onContextChange?: (context: NovaPageContext) => void }) {
+export default function Calendar({ revision, onContextChange, scheduledTasks }: {
+  revision: number;
+  onContextChange?: (context: NovaPageContext) => void;
+  scheduledTasks: ReactNode;
+}) {
   const today = beijingTime(new Date()).split(' ')[0];
   const timeZone = 'Asia/Shanghai';
   const [selected, setSelected] = useState(today);
@@ -120,11 +124,14 @@ export default function Calendar({ revision, onContextChange }: { revision: numb
     setDescription(''); setLocation(''); setFormError(''); setOpen(true);
   };
   // 人工接管：把 NOVA 中填写的日程内容填入本页新建事件表单。
-  useManualPrefill(['calendar'], ({ draft, task }) => {
+  const [mutation,setMutation]=useState<{sessionId:string;task:NovaChatCalendarTask;edited:Record<string,string>}>();
+  useManualPrefill(['calendar'], ({ draft, task, sessionId }) => {
     const text = (value: unknown) => typeof value === 'string' ? value : '';
     const created = task.event as calendar.CalendarEvent | null | undefined;
-    const target = (task.targets as { starts_at_local: string; event_id: string }[] | undefined)?.[0];
-    if (created || task.kind === 'mutation') {
+    const calendarTask=task as unknown as NovaChatCalendarTask;
+    const target = calendarTask.targets?.[0];
+    setMutation(undefined);
+    if (created || calendarTask.status==='COMPLETED') {
       const day = created ? eventDate(created) : target?.starts_at_local.slice(0, 10);
       if (day) {
         selectDay(day);
@@ -132,10 +139,18 @@ export default function Calendar({ revision, onContextChange }: { revision: numb
       }
       return;
     }
-    const day = text(draft.day) || selected, endDay = text(draft.endDay) || day;
-    const start = text(draft.start) || '09:00', end = text(draft.end);
-    setTitle(text(draft.title)); setDescription(text(draft.description)); setLocation(text(draft.location));
-    setKind(end ? 'range' : 'point'); setStarts(`${day}T${start}`); setEnds(end ? `${endDay}T${end}` : `${day}T10:00`);
+    const saved=calendarTask.card?.fields??calendarTask.prefill??{};
+    const edited={...saved,...(draft.calendarFields as Record<string,string>|undefined)} as Record<string,unknown>;
+    const day = text(draft.day??edited.start_date) || target?.starts_at_local.slice(0,10) || selected;
+    const endDay = text(draft.endDay??edited.end_date) || day;
+    const start = text(draft.start??edited.start_time), end = text(draft.end??edited.end_time);
+    setTitle(text(draft.title??edited.title)); setDescription(text(draft.description??edited.description)); setLocation(text(draft.location??edited.location));
+    setKind(end ? 'range' : 'point');
+    setStarts(start?`${day}T${start}`:''); setEnds(end?`${endDay}T${end}`:'');
+    if(sessionId && calendarTask.kind==='mutation' && calendarTask.card) {
+      setMutation({sessionId,task:calendarTask,edited:Object.fromEntries(Object.entries(edited)
+        .filter((entry):entry is [string,string]=>typeof entry[1]==='string'))});
+    }
     selectDay(day); setFormError(''); setOpen(true);
   });
   useEffect(() => {
@@ -152,6 +167,36 @@ export default function Calendar({ revision, onContextChange }: { revision: numb
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
     if (busy) return;
+    if (mutation?.task.card) {
+      const {task,sessionId,edited}=mutation;
+      const card=mutation.task.card;
+      const values={...edited,title,location,description};
+      const [startDay,startTime]=starts.split('T');
+      const [endDay,endTime]=ends.split('T');
+      const desired: Record<string,string>={...values,
+        start_date:startDay||edited.start_date||'',start_time:startTime||edited.start_time||'',
+        end_date:kind==='range'?(endDay||edited.end_date||''):'',
+        end_time:kind==='range'?(endTime||edited.end_time||''):''};
+      const keys=['title','description','location','start_date','start_time','end_date','end_time'] as const;
+      const set: Record<string,string>={}, clear: string[]=[];
+      for(const key of keys){
+        if(desired[key]===(card.fields[key]??''))continue;
+        if(desired[key])set[key]=desired[key];else clear.push(key);
+      }
+      setBusy(true);setFormError('');
+      try {
+        const changed=card.fields.action!=='delete' && (Object.keys(set).length||clear.length)
+          ? await changeNovaTaskCard(sessionId,'calendar',task.entry_id,card.version,{set,clear}) : null;
+        if(changed?.card){
+          const latest=changed.calendar_tasks?.find(item=>item.entry_id===task.entry_id);
+          if(latest?.card)setMutation({...mutation,task:latest});
+        }
+        await confirmNovaCalendarTask(sessionId,task.entry_id,changed?.card?.version??card.version);
+        setMutation(undefined);setOpen(false);setRefresh(value=>value+1);setNotice('日程已更新');
+      } catch (error) {setFormError(errorMessage(error));}
+      finally {setBusy(false);}
+      return;
+    }
     const startDate = new Date(`${starts}:00+08:00`);
     const endDate = kind === 'range' ? new Date(`${ends}:00+08:00`) : null;
     if (!title.trim()) { setFormError('请输入事件名称'); return; }
@@ -226,6 +271,7 @@ export default function Calendar({ revision, onContextChange }: { revision: numb
         </div>
         <p className="hint calendar-footnote">显示时区：{timeZone} · 导入的全天事件按原日期显示</p>
       </section>
+      <div className="calendar-side">
       <aside className="card calendar-agenda">
         <div className="calendar-agenda-heading"><h2>{dayDate(selected).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })}</h2>
           <span className="calendar-refresh-status" role="status">{currentSnapshot&&loading?'正在更新…':currentSnapshot&&loadError?'上次日程':''}</span>
@@ -241,24 +287,34 @@ export default function Calendar({ revision, onContextChange }: { revision: numb
             <button className="calendar-delete" disabled={busy||loading||!!loadError} onClick={() => setDeleting(item)}>删除{item.recurring ? '整个重复日程' : '事件'}</button>
           </li>)}</ul>}
       </aside>
+      {scheduledTasks}
+      </div>
     </div>
     {open && <Modal scope="third-party" className="calendar-modal" role="dialog" aria-modal="true" aria-labelledby="calendar-form-title"
-      onDismiss={() => setOpen(false)} dismissDisabled={busy} dismissLabel="关闭添加事件">
-      <section className="card"><div className="calendar-toolbar"><h2 id="calendar-form-title">添加事件</h2></div>
+      onDismiss={() => {setOpen(false);setMutation(undefined);}} dismissDisabled={busy}
+      dismissLabel={mutation?'关闭日程窗口':'关闭添加事件'}>
+      <section className="card"><div className="calendar-toolbar"><h2 id="calendar-form-title">
+        {mutation?.task.action==='modify'?'修改日程':mutation?.task.action==='delete'?'删除日程':'添加事件'}</h2></div>
         <form onSubmit={save}>
-          <label>事件名称<input autoFocus required maxLength={200} value={title} placeholder="例如：生日、取蛋糕、朋友聚餐" onChange={e => setTitle(e.target.value)} /></label>
+          {!!mutation?.task.targets?.length && <ul className="history">
+            {mutation.task.targets.map(target=><li key={target.event_id}><span>{target.title}</span><small>{target.starts_at_local}{target.recurring?' · 整个重复日程':''}</small></li>)}
+          </ul>}
+          {mutation?.task.action!=='delete' && <>
+          <label>事件名称<input autoFocus required={mutation?.task.action!=='modify'} maxLength={200} value={title} placeholder="例如：生日、取蛋糕、朋友聚餐" onChange={e => setTitle(e.target.value)} /></label>
           <fieldset className="calendar-kind"><legend>时间安排</legend><label><input type="radio" name="event-kind" checked={kind === 'point'} onChange={() => setKind('point')} />时间点</label><label><input type="radio" name="event-kind" checked={kind === 'range'} onChange={() => setKind('range')} />时间段</label></fieldset>
-          <label>{kind === 'point' ? '事件时间' : '开始时间'}<input type="datetime-local" required value={starts} onChange={e => setStarts(e.target.value)} /></label>
-          {kind === 'range' && <label>结束时间<input type="datetime-local" required min={starts} value={ends} onChange={e => setEnds(e.target.value)} /></label>}
+          <label>{kind === 'point' ? '事件时间' : '开始时间'}<input type="datetime-local" required={mutation?.task.action!=='modify'} value={starts} onChange={e => setStarts(e.target.value)} /></label>
+          {kind === 'range' && <label>结束时间<input type="datetime-local" required={mutation?.task.action!=='modify'} min={starts} value={ends} onChange={e => setEnds(e.target.value)} /></label>}
           <label>地点（可选）<input maxLength={500} value={location} onChange={e => setLocation(e.target.value)} /></label>
           <label>备注（可选）<textarea rows={3} maxLength={10000} value={description} onChange={e => setDescription(e.target.value)} /></label>
-          <p className="hint">按 {timeZone} 保存。时间段可以跨越不同日期。</p>
+          <p className="hint">按 {mutation?.task.timezone??timeZone} 保存。时间段可以跨越不同日期。</p>
+          </>}
           {formError && <p className="error" role="alert">{formError}</p>}
-          <div className="calendar-actions"><button type="button" className="secondary" disabled={busy} onClick={() => setOpen(false)}>取消</button><button disabled={busy} type="submit">{busy ? '正在保存…' : '保存事件'}</button></div>
+          <div className="calendar-actions"><button type="button" className="secondary" disabled={busy} onClick={() => {setOpen(false);setMutation(undefined);}}>取消</button><button disabled={busy} type="submit">{busy ? '正在处理…' : mutation?.task.action==='delete'?'确认删除':'保存事件'}</button></div>
         </form>
       </section>
     </Modal>}
     {deleting && <Modal scope="third-party" className="calendar-modal" role="dialog" aria-modal="true" aria-labelledby="calendar-delete-title"
-      onDismiss={() => setDeleting(null)} dismissDisabled={busy}><section className="card"><h2 id="calendar-delete-title">删除{deleting.recurring ? '整个重复日程' : '事件'}？</h2><p>{deleting.title}</p>{deleting.recurring && <p className="hint">此操作会删除该日程的所有日期安排。</p>}<div className="calendar-actions"><button className="secondary" disabled={busy} onClick={() => setDeleting(null)}>取消</button><button disabled={busy} onClick={remove}>{busy ? '正在删除…' : '确认删除'}</button></div></section></Modal>}
+      onDismiss={() => setDeleting(null)} dismissDisabled={busy}><section className="card confirmation-summary"><h2 id="calendar-delete-title">删除{deleting.recurring ? '整个重复日程' : '事件'}？</h2><ConfirmationHeading title={deleting.title} />{deleting.recurring && <p className="confirmation-meta">此操作会删除该日程的所有日期安排。</p>}<div className="confirmation-actions"><button className="secondary" disabled={busy} onClick={() => setDeleting(null)}>取消</button><button disabled={busy} onClick={remove}>{busy ? '正在删除…' : '确认删除'}</button></div></section></Modal>}
   </section>;
 }
+import { ConfirmationHeading } from '../ConfirmationSummary';

@@ -100,7 +100,7 @@ export default function NovaCollectionCard({ card, session, onUpdated, onActivit
     <div className="nova-transfer-card-head"><div><strong>收款申请</strong>
       <small>{card.status === 'SENT' ? '申请已发出，请在收款申请列表核对状态' :
         card.status === 'CANCELLED' ? '草稿已撤销 · 未发出申请' : '草稿 · 尚未向对方发出申请'}</small></div></div>
-    {card.status === 'SENT' ? <p>已向 {view?.fields.selected_payer_count ?? card.selected_payer_user_ids.length} 位联系人发出收款申请。发出申请不代表已经到账。</p> :
+    {card.status === 'SENT' ? <p>已向 {view?.fields.selected_payer_count ?? card.selected_payer_user_ids.length} 位联系人发出收款申请，等待付款。</p> :
       card.status === 'CANCELLED' ? <p>这张收款草稿已撤销，不能再发出申请。</p> : <>
       <form className="nova-collection-form" onSubmit={event => void submit(event)}>
         <fieldset disabled={busy || disabled}><legend>向谁收款（已保存联系人，可多选）</legend>

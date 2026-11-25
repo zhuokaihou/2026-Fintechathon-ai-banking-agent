@@ -2,8 +2,10 @@ button.explanation-trigger {
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  min-height: 32px;
   border: 0;
-  padding: 4px 6px;
+  border-radius: 6px;
+  padding: 5px 10px;
   background: transparent;
   color: #47536a;
   font-size: 12px;
@@ -11,9 +13,12 @@ button.explanation-trigger {
 }
 
 button.explanation-trigger:hover,
-button.explanation-trigger[aria-expanded="true"],
+button.explanation-trigger[aria-expanded="true"] {
+  color: #242d43;
+}
+
 button.explanation-close:hover {
-  background: #edf0f6;
+  background: #e9e5f4;
   color: #242d43;
 }
 

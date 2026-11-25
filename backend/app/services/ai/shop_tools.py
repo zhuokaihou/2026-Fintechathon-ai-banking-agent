@@ -131,12 +131,6 @@ async def get_order(arguments, context):
     return envelope(shop, 'shop.order', item)
 
 
-
-
-def _order_service(shop):
-    return shop_reads.SHOPS[shop]['orders']
-
-
 async def chat_shop_tasks(db, user_id: str, state: dict) -> list[dict]:
     from .task_cards.shop import card_view, payment_accounts
     views = []

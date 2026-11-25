@@ -1,3 +1,21 @@
+import dayjs from 'dayjs';
+import timezone from 'dayjs/plugin/timezone';
+import utc from 'dayjs/plugin/utc';
+
+dayjs.extend(utc);
+dayjs.extend(timezone);
+
+/** Convert the time shown on a NOVA draft to the browser-local form value. */
+export function scheduledDraftLocalInput(day: string, time: string, zone: string): string {
+  if (!day || !time) return '';
+  try {
+    const parsed = dayjs.tz(`${day}T${time}`, zone);
+    return parsed.isValid() ? localDateTimeInput(parsed.toDate()) : '';
+  } catch {
+    return '';
+  }
+}
+
 /** datetime-local has no timezone: interpret it in the browser's local zone. */
 export function localDateTimeInput(value:Date):string{
   const two=(n:number)=>String(n).padStart(2,'0');

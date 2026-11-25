@@ -5,6 +5,7 @@ import { cancelNovaTaskCard, changeNovaTaskCard, type NovaCardChanges, type Nova
 import { useCardAutosave } from './useCardAutosave';
 import { beijingTime } from '../utils/time';
 import { fenToYuanText, yuanTextToFen } from '../utils/money';
+import { useTaskField } from './NovaTaskPresentation';
 
 const STATUS: Record<string, string> = {
   SCHEDULED: '等待执行时间', READY: '可以开始', STARTED: '已开始', RUNNING: '进行中', FINISHED: '已完成', CANCELLED: '已取消',
@@ -14,21 +15,24 @@ const errorText=requestFeedback;
 
 /** NOVA 的自定义定时任务卡：字段与锁定账户选项都来自统一任务卡视图 task.card，本人与 NOVA 改的是同一张卡。
  *  “保存”与 NOVA 创建走同一个服务端处理器；开始、完成、取消均由本人点击。 */
-export default function NovaScheduledTaskCard({ task, sessionId, disabled, onUpdated, onStart, onActivity }: {
+export default function NovaScheduledTaskCard({ task, sessionId, disabled, onUpdated, onStart, onActivity, onNavigate }: {
   task: NovaChatScheduledTask; sessionId: string; disabled: boolean;
   onUpdated: (tasks: NovaChatScheduledTask[]) => void; onStart: (task: bank.ScheduledTask) => void; onActivity?: () => void;
+  onNavigate: (taskId: string) => void;
 }) {
   const card = task.card;
   const fields = card?.fields;
+  const timeZone = fields?.timezone ?? 'Asia/Shanghai';
+  const timeLabel = timeZone === 'Asia/Shanghai' ? '北京时间' : timeZone;
   const initial = {
     description: fields?.description ?? '', day: fields?.run_date ?? '', time: fields?.run_time ?? '',
     lockAmount: fenToYuanText(fields?.lock_amount_fen), lockAccount: fields?.lock_account_id ?? '',
   };
-  const [description, setDescription] = useState(initial.description);
-  const [day, setDay] = useState(initial.day);
-  const [time, setTime] = useState(initial.time);
-  const [lockAmount, setLockAmount] = useState(initial.lockAmount);
-  const [lockAccount, setLockAccount] = useState(initial.lockAccount);
+  const [description, setDescription] = useTaskField('description',initial.description);
+  const [day, setDay] = useTaskField('day',initial.day);
+  const [time, setTime] = useTaskField('start',initial.time);
+  const [lockAmount, setLockAmount] = useTaskField('lockAmount',initial.lockAmount);
+  const [lockAccount, setLockAccount] = useTaskField('lockAccount',initial.lockAccount);
   const [view, setView] = useState<bank.ScheduledTask | null>(task.task ?? null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(card?.notice ?? task.notice ?? '');
@@ -119,11 +123,12 @@ export default function NovaScheduledTaskCard({ task, sessionId, disabled, onUpd
         {view.can_start && <button type="button" disabled={off} onClick={() => void start()}>开始执行</button>}
         {view.can_finish && <button type="button" disabled={off} onClick={() => void end(true)}>完成任务</button>}
         {view.can_cancel && <button type="button" className="secondary" disabled={off} onClick={() => void end(false)}>{lock ? '取消任务并退回资金' : '取消任务'}</button>}
+        <button type="button" className="secondary" disabled={off} onClick={() => onNavigate(view.task_id)}>在日历中查看</button>
       </div>
     </> : <form className="nova-collection-form" onSubmit={save}>
       <label>任务内容<textarea rows={2} maxLength={2000} value={description} disabled={off} placeholder="例如：查询本月支出并帮我制定预算" onChange={e => setDescription(e.target.value)} onBlur={() => editor.autosave()} /></label>
       <label>执行日期<input type="date" value={day} disabled={off} onChange={e => { setDay(e.target.value); editor.autosave({ day: e.target.value }); }} /></label>
-      <label>执行时间（北京时间）<input type="time" value={time} disabled={off} onChange={e => { setTime(e.target.value); editor.autosave({ time: e.target.value }); }} /></label>
+      <label>执行时间（{timeLabel}）<input type="time" value={time} disabled={off} onChange={e => { setTime(e.target.value); editor.autosave({ time: e.target.value }); }} /></label>
       <label>锁定活期资金（元，可选）<input type="number" min="0.01" step="0.01" value={lockAmount} disabled={off} placeholder="不锁定可留空" onChange={e => setLockAmount(e.target.value)} onBlur={() => editor.autosave()} /></label>
       {lockAmount.trim() && <label>从账户<select value={accountId} disabled={off} onChange={e => { setLockAccount(e.target.value); editor.autosave({ lockAccount: e.target.value }); }}>
         {lockable.map(a => <option key={a.option_id} value={a.option_id}>{a.label}{typeof a.available_fen === 'number' ? ` · 可用 ${yuan(a.available_fen)}` : ''}</option>)}</select></label>}

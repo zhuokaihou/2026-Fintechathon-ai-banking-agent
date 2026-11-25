@@ -12,6 +12,12 @@ from backend.app.services.bank import seed_service
 from backend.app.security.passwords import verify_password
 
 
+@pytest.fixture(autouse=True)
+def empty_history_seed(monkeypatch):
+    """These tests verify basic seeding, independently of deployment opt-in."""
+    monkeypatch.setenv("BANK_SEED_BILL_HISTORY", "false")
+
+
 @pytest.mark.asyncio
 async def test_seed_has_contacts_and_shop_merchants(monkeypatch) -> None:
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
@@ -147,3 +153,4 @@ async def test_seed_removes_only_legacy_sample_transactions(monkeypatch) -> None
         assert await session.get(BillTransactionMetaORM, "USER-TRANSFER") is not None
         assert (await session.get(SubscriptionORM, "SUB001")).source_transaction_id is None
     await engine.dispose()
+

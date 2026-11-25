@@ -1,4 +1,5 @@
 import ExplanationPopover from '../ExplanationPopover';
+import { ConfirmationFields } from '../ConfirmationSummary';
 import { useEffect, useState } from 'react';
 import type {Account} from '../../services/bank';
 import {Classification} from './Decisions';
@@ -43,7 +44,20 @@ export default function Foundations({ revision, onChanged, onSelect }: { revisio
       </form>
       {target && <p className="hint">已保存别名：{data.merchants.find(m => m.merchant_id === target)?.aliases.join('、') || '暂无'}</p>}
       <div className="bill-filters"><label>归入上述商户<select aria-label="待归并商户" value={source} onChange={e => setSource(e.target.value)}><option value="">选择另一个商户</option>{options?.filter(o => o.key !== target)}</select></label><button type="button" className="secondary" disabled={busy || !target || !source || source === target} onClick={async () => {setBusy(true);setError('');try{setConfirmMerge(await bills.previewMerge(target,source));}catch(e){setError(errorText(e));}finally{setBusy(false);}}}>归并商户…</button></div>
-      {confirmMerge && <div className="bill-merge-confirm" role="group" aria-label="确认归并商户"><p>将“{data.merchants.find(m => m.merchant_id === source)?.name}”归入“{data.merchants.find(m => m.merchant_id === target)?.name}”，将移动 {confirmMerge.transaction_count} 笔流水、{confirmMerge.alias_count} 个别名。之后可在变更记录中撤销。</p><p>{confirmMerge.notices.join(" ")}</p><button disabled={busy||!confirmMerge.allowed} onClick={() => void act(() => bills.mergeMerchants(target, source,confirmMerge.preview_digest)).then(ok => { if (ok) { setConfirmMerge(null); setSource(''); } })}>确认归并</button> <button className="secondary" onClick={() => setConfirmMerge(null)}>返回</button></div>}
+      {confirmMerge && <div className="confirmation-summary confirmation-panel" role="group" aria-label="确认归并商户">
+        <ConfirmationFields fields={[
+          { label: '待归并商户', value: data.merchants.find(m => m.merchant_id === source)?.name },
+          { label: '保留商户', value: data.merchants.find(m => m.merchant_id === target)?.name },
+          { label: '移动流水', value: `${confirmMerge.transaction_count} 笔` },
+          { label: '移动别名', value: `${confirmMerge.alias_count} 个` },
+        ]} />
+        <p className="confirmation-meta">可在变更记录中撤销归并。</p>
+        {confirmMerge.notices.map(note => <p className="confirmation-meta" key={note}>{note}</p>)}
+        <div className="confirmation-actions">
+          <button className="secondary" onClick={() => setConfirmMerge(null)}>返回</button>
+          <button disabled={busy||!confirmMerge.allowed} onClick={() => void act(() => bills.mergeMerchants(target, source,confirmMerge.preview_digest)).then(ok => { if (ok) { setConfirmMerge(null); setSource(''); } })}>确认归并</button>
+        </div>
+      </div>}
       {data.notices.map(n => <p className="hint" key={n}>{n}</p>)}
     </>}
     <MerchantHistory revision={revision+reload} onChanged={()=>{setReload(n=>n+1);onChanged();}}/><MerchantSplit merchantId={target} revision={revision+reload} onChanged={()=>{setReload(n=>n+1);onChanged();}}/>

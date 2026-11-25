@@ -17,7 +17,6 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from ...domain.time import BUSINESS_TIMEZONE, utc_iso, utc_now
 from .llm import LLMError, get_mode
 from .nova_tools import ToolContext, business_tools, OverviewArguments
-from .nlu import UnderstandingError
 from .transfer_manager import ManagerError
 from .collection_manager import CollectionError
 from .payment_request_tools import ListPaymentRequestsArguments, list_payment_requests
@@ -252,8 +251,6 @@ async def _execute_tool(call: dict, context: ToolContext | None = None) -> dict:
     except CalendarError as error:
         return {"error": "CALENDAR_EVENT_NOT_FOUND" if error.status_code == 404 else "CALENDAR_QUERY_INVALID",
                 "message": error.message}
-    except UnderstandingError as error:
-        return {"error": "TRANSFER_UNDERSTANDING_FAILED", "message": str(error)}
     except (ManagerError, CollectionError, CardTaskError, TaskError, BankApiError, BankError) as error:
         return {"error": error.code, "message": error.message}
     except Exception:

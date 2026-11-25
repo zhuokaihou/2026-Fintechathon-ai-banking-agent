@@ -14,7 +14,7 @@ export default function AssetSummaryCard({data,loading=false,error='',onRefresh,
       <strong className="asset-summary-total">{summaryTotal(data,error)}</strong>
       {loading&&!data&&<p role="status">正在读取银行资产…</p>}
       {error&&<p role="alert">{error}</p>}
-      {data&&<p className="asset-summary-source">{variant==='fixture'?'虚构契约样例，与登录账户资金无关':`当前授权范围 · ${data.account_ids.length}个借记账户 · 模拟银行事实`}</p>}
+      {data&&<p className="asset-summary-source">{variant==='fixture'?'演示数据':`统计范围 · ${data.account_ids.length} 个借记账户`}</p>}
     </div>
     {data&&<>
       <dl className="asset-summary-metrics" data-has-receivable={data.redemption_receivable_fen > 0}>

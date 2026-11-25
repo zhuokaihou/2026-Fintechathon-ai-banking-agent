@@ -583,7 +583,7 @@ async def apply_user(cc, card_type: str, task_id: str, expected_version: int | N
         await lock_profile(db, user)
         row = await require_card(db, user, task_id)
     except WealthPolicyError as error:
-        raise TaskCardError(error.message, error.code, getattr(error, 'status_code', 409)) from error
+        raise TaskCardError(error.message, error.code, error.status_code) from error
     if row.data.get('nova_session_id') != cc.session_id:
         raise TaskCardError('理财任务不属于当前会话', 'TASK_CARD_NOT_FOUND', 404)
     if KIND_TYPES.get(_kind(row.data)) != card_type or _kind(row.data) not in EDITABLE_KINDS:
@@ -596,7 +596,7 @@ async def apply_user(cc, card_type: str, task_id: str, expected_version: int | N
         try:
             await propose_backtrack(db, user, row, changes.back_to_step)
         except WealthPolicyError as error:
-            raise TaskCardError(error.message, error.code, getattr(error, 'status_code', 409)) from error
+            raise TaskCardError(error.message, error.code, error.status_code) from error
         await db.commit()
     else:
         if row.data.get('execution_plan_id'):
@@ -606,7 +606,7 @@ async def apply_user(cc, card_type: str, task_id: str, expected_version: int | N
         row.data = data
         row.version += 1
         await db.commit()
-        await sync(db, user, task_id, cc.bank_wealth if hasattr(cc, 'bank_wealth') else None)
+        await sync(db, user, task_id)
     all_cards = await cards(db, user, cc.session_id)
     target = next((item for item in all_cards if item['task_id'] == task_id), None)
     return {'card_id': task_id, 'card': card_view(target) if target else None, 'wealth_cards': all_cards,
@@ -766,7 +766,7 @@ async def apply_display(cc, card_type: str, task_id: str, expected_version: int 
         await lock_profile(db, user)
         row = await require_card(db, user, task_id)
     except WealthPolicyError as error:
-        raise TaskCardError(error.message, error.code, getattr(error, 'status_code', 409)) from error
+        raise TaskCardError(error.message, error.code, error.status_code) from error
     if row.data.get('nova_session_id') != cc.session_id or KIND_TYPES.get(_kind(row.data)) != card_type:
         raise TaskCardError('理财任务不属于当前会话', 'TASK_CARD_NOT_FOUND', 404)
     if expected_version is not None and row.version != expected_version:

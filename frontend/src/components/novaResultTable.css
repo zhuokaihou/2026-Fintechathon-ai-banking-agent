@@ -1,0 +1,67 @@
+.nova-table-scroll {
+  max-width: 100%;
+  margin: 12px 0;
+  overflow: auto;
+  border: 1px solid #e1deeb;
+  border-radius: 12px;
+  background: #fff;
+}
+.nova-table-scroll:focus-visible { outline: 2px solid #6944a5; outline-offset: 2px; }
+.nova-table-scroll table {
+  width: 100%;
+  margin: 0;
+  border-collapse: collapse;
+  text-align: start;
+  color: #302944;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.nova-table-scroll :is(th, td) {
+  padding: 11px 12px;
+  border-bottom: 1px solid #e9e6ef;
+  text-align: start;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.nova-table-scroll thead th {
+  background: #f6f4fa;
+  color: #574e69;
+  font-size: 12px;
+  font-weight: 650;
+}
+.nova-table-scroll tbody tr:last-child > * { border-bottom: 0; }
+.nova-table-scroll tbody th { font-weight: 400; }
+.nova-result-subject { min-inline-size: 7.5rem; }
+.nova-table-scroll :is([data-column='amount'], [data-column='number']) {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+.nova-table-scroll tbody :is([data-column='amount'], [data-column='number']) { white-space: nowrap; }
+.nova-table-scroll [data-column='status'] { text-align: end; }
+.nova-table-scroll tbody [data-column='amount'], .nova-result-name { color: #211a38; font-weight: 700; }
+.nova-result-name { display: block; font-size: 14px; }
+.nova-result-metadata {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 12px;
+  color: #615870;
+  font-size: 12px;
+  font-weight: 400;
+  margin-top: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.nova-result-metadata:empty { display: none; }
+.nova-result-label { color: #685d77; font-size: 11px; }
+.nova-result-status {
+  display: inline-block;
+  padding: 2px 7px;
+  background: #f0ecf7;
+  color: #514362;
+  border-radius: var(--action-radius);
+  font-size: 12px;
+}
+@media (forced-colors: active) {
+  .nova-table-scroll thead th, .nova-result-status { background: Canvas; color: CanvasText; }
+  .nova-result-status { border: 1px solid ButtonText; }
+  .nova-table-scroll:focus-visible { outline-color: Highlight; }
+}

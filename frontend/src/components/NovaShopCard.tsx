@@ -8,6 +8,8 @@ import { trackCardSave } from './NovaTaskPresentation';
 import { useCardAutosave } from './useCardAutosave';
 import { SecondFactor } from './SecondFactor';
 import { formatFen } from '../utils/money';
+import TransferConfirmation, { transferReviewStatus } from './TransferConfirmation';
+import { ConfirmationFields, ConfirmationHeading } from './ConfirmationSummary';
 
 type ShopKey = 'flower' | 'cake';
 const SHOP_API = { flower: flowerShop, cake: cakeShop };
@@ -16,7 +18,6 @@ const ORDER_STATUS: Record<string, string> = {
   PENDING_PAYMENT: '等待本人付款', COMPLETED: '付款成功', PAYMENT_CLOSED: '付款已关闭',
   REFUNDED: '已退款', PARTIALLY_REFUNDED: '部分退款',
 };
-const RISK: Record<string, string> = { green: '低风险', yellow: '需本人确认', red: '需确认 + 验证码' };
 const yuan = (fen: number) => formatFen(fen);
 const newId = () => crypto.randomUUID?.() ?? `id-${Date.now()}-${Math.random()}`;
 const errorText=requestFeedback;
@@ -158,7 +159,7 @@ export default function NovaShopCard({ task, sessionId, disabled, onUpdated, onA
       {product && <p className="hint">{product.description}</p>}
       <label>数量（1-20）<input type="number" min={1} max={20} step={1} value={quantity} disabled={off} placeholder="请输入数量" onChange={e => setQuantity(e.target.value)} onBlur={() => editor.autosave()} /></label>
       {product && validCount && <p>合计 <strong>{yuan(product.price_fen * count)}</strong></p>}
-      <p className="hint">提交订单后，店铺会向银行发起付款申请，此时不会扣款；付款需你在本卡片中确认。</p>
+      <p className="hint">下单后，请在此卡片确认付款。</p>
       <div className="nova-transfer-actions">
         <button type="button" className="secondary" disabled={off} onClick={() => void dismiss()}>不购买</button>
         <button type="submit" disabled={off || !product || !validCount}>{busy ? '正在提交…' : '提交订单'}</button>
@@ -166,29 +167,29 @@ export default function NovaShopCard({ task, sessionId, disabled, onUpdated, onA
     </form>}
 
     {order && <>
-      <ul className="history">
-        <li><span>单价</span><span>{yuan(order.unit_price_fen)}</span></li>
-        <li><span>合计</span><span><strong>{yuan(order.total_fen)}</strong></span></li>
-      </ul>
+      <section className="confirmation-summary" aria-label="订单信息">
+        <ConfirmationHeading title={order.product_name} amount={yuan(order.total_fen)} amountLabel="订单总额" />
+        <ConfirmationFields fields={[{ label: '单价', value: yuan(order.unit_price_fen) }, { label: '数量', value: order.quantity }]} />
+      </section>
       {order.status === 'PENDING_PAYMENT' && !payment && request && ['PENDING', 'ACCEPTED'].includes(request.status) && <div className="nova-transfer-review">
         <label>付款账户<select value={accountId} disabled={off || !card?.payment_editable} onChange={e => void changePayer(e.target.value)}>
           {(card?.options.payment_accounts ?? []).map(a => <option key={a.option_id} value={a.option_id}>
             {a.label}{a.available_fen !== null ? ` · 可用 ${yuan(a.available_fen)}` : ''}</option>)}</select></label>
-        <p className="hint">收款方：{request.requester_name}。下一步由银行生成付款单并评估风险，尚不会扣款。</p>
+        <p className="hint">收款方：{request.requester_name}。请在下一步核对付款信息。</p>
         <div className="nova-transfer-actions">
           <button type="button" className="secondary" disabled={off} onClick={() => void declineOrder()}>不付款</button>
           <button type="button" disabled={off || !accountId} onClick={() => void startPayment()}>{busy ? '正在生成…' : '去付款'}</button>
         </div>
       </div>}
-      {payment && payment.phase !== 'FINISHED' && <div className="nova-transfer-review">
-        <p>{payment.message}</p>
-        <p>付款金额 <strong>{yuan(payment.operation.amount_fen)}</strong> · {RISK[payment.authorization.risk_level] ?? payment.authorization.risk_level}</p>
+      {payment && payment.phase !== 'FINISHED' && <div className="confirmation-summary">
+        {transferReviewStatus(payment) && <p className="confirmation-meta">{transferReviewStatus(payment)}</p>}
+        {payment.confirmation_card ? <TransferConfirmation task={payment} payment /> :
+          <ConfirmationHeading title={request?.requester_name || '订单付款'} amount={yuan(payment.operation.amount_fen)} amountLabel="付款金额" />}
         {allowed.includes('verify') && <div className="nova-transfer-verify">
           <SecondFactor purpose="transfer" referenceId={payment.task_id} factor={factor} onChange={setFactor} disabled={off} />
           <input inputMode="numeric" maxLength={6} value={code} placeholder="6 位验证码" disabled={off}
             onChange={e => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} />
         </div>}
-        <small className="hint">NOVA 不能代为确认付款或输入验证码。</small>
         <div className="nova-transfer-actions">
           {allowed.includes('cancel') && <button type="button" className="secondary" disabled={off} onClick={() => void cancelPayment()}>取消付款</button>}
           {allowed.includes('confirm') && <button type="button" disabled={off} onClick={() => void confirmPayment()}>{busy ? '处理中…' : '确认付款'}</button>}

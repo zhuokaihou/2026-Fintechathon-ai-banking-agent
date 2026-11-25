@@ -13,6 +13,17 @@
 .subscription-grid>li>.subscription-confirmation-overlay{position:absolute;inset:0;grid-column:auto;z-index:1;margin:0;padding:20px;box-sizing:border-box;border-radius:inherit;background:#fff7fb;overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column}
 .subscription-workspace .subscription-confirmation-overlay .subscription-confirm{border:0;background:transparent;padding:0;margin:auto 0;flex-shrink:0}
 .subscription-workspace .subscription-confirmation-overlay .subscription-confirm p{margin-bottom:10px}
+.subscription-confirmation-overlay{--control-border:#edd1df;--control-accent:#b51f68}
+.subscription-workspace .subscription-confirmation-overlay .confirmation-panel{padding:0;border:0;border-radius:0;background:transparent}
+.subscription-confirmation-overlay .confirmation-summary{gap:8px}
+.subscription-confirmation-overlay .confirmation-heading strong{font-size:16px}
+.subscription-confirmation-overlay .confirmation-amount strong{font-size:22px;color:var(--rose)}
+.subscription-confirmation-overlay .confirmation-identity{flex-basis:7rem}
+.subscription-confirmation-overlay .confirmation-heading span,.subscription-confirmation-overlay .confirmation-fields dt,.subscription-confirmation-overlay .confirmation-meta{font-size:11px;color:#788399}
+.subscription-confirmation-overlay .confirmation-fields{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 14px}
+.subscription-confirmation-overlay .confirmation-fields dd{font-size:12px}
+.subscription-workspace .subscription-confirmation-overlay .confirmation-meta{margin:0}
+.subscription-confirmation-overlay .confirm{margin-top:12px}
 .subscription-workspace .subscription-operation-error{grid-column:1/-1;margin:14px 0 0;color:#a51c5d;font-size:13px;line-height:1.6}
 .subscription-workspace{--rose:#b51f68;container:subscriptions / inline-size;min-width:0;color:#171b30}
 .subscription-overview{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(320px,1fr);gap:28px;padding:24px;background:white;border:1px solid #e7e9f0;border-radius:20px}

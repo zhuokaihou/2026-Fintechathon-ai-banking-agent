@@ -46,20 +46,29 @@ export default function NovaMascot() {
     let expanded: boolean | undefined;
     let tween: { from: Box; start: number } | null = null;
     let visualState = '';
-    let authMoving = false;
+    let authStarted = false;
     const step = (now: number) => {
       raf = requestAnimationFrame(step);
-      const anchor = document.querySelector<HTMLDivElement>('.login-orb-anchor, .home-workspace .nova-mascot-anchor'), layer = layerRef.current;
+      const layer = layerRef.current;
       if (!layer) return;
-      if (!anchor) { layer.style.opacity='0'; return; }
+      const moving = document.documentElement.dataset.novaAuth === 'moving';
+      if (!moving) authStarted = false;
+      // Restoring a conversation decides which of the two workspace anchors will survive login.
+      if (moving && !authStarted && document.querySelector('.agent-panel[data-orb-pending]')) return;
+      const anchor = document.querySelector<HTMLDivElement>('.login-orb-anchor, .home-workspace .nova-mascot-anchor');
+      const r = anchor?.getBoundingClientRect();
+      if (!anchor || !r?.width || !r.height) {
+        if (moving) window.dispatchEvent(new Event('nova-auth-arrived'));
+        else layer.style.opacity = '0';
+        return;
+      }
       layer.style.opacity='';
       const state=anchor.dataset.state??'waiting';
       if(state!==visualState){rendererRef.current?.setState?.(state as NovaMascotState);layer.dataset.state=state;visualState=state;}
-      const moving=document.documentElement.dataset.novaAuth==='moving';
-      if(moving&&!authMoving&&current)tween={from:{...current},start:now};
-      authMoving=moving;
-      const r = anchor.getBoundingClientRect();
-      if (!r.width || !r.height) {layer.style.opacity='0';return;}
+      if (moving && !authStarted) {
+        authStarted = true;
+        if (current) tween = {from: {...current}, start: now};
+      }
       const size = Math.min(r.width, r.height);
       const next: Box = { x: r.left + (r.width - size) / 2, y: r.top + (r.height - size) / 2, size };
       const nextExpanded = anchor.closest('.home-workspace')?.classList.contains('nova-expanded') ?? false;
@@ -84,6 +93,17 @@ export default function NovaMascot() {
           size: tween.from.size + (goal.size - tween.from.size) * k,
         };
         if (t >= 1) tween = null;
+      }
+      const emptyStage = anchor.parentElement;
+      if (tween && !moving && emptyStage?.classList.contains('nova-empty-orb')) {
+        const stage = emptyStage.getBoundingClientRect();
+        const fitted = Math.min(box.size, next.size);
+        // On resize, the old animation bounds can extend into the controls above or below the orb.
+        box = {
+          x: box.x + (box.size - fitted) / 2,
+          y: Math.min(Math.max(box.y + (box.size - fitted) / 2, stage.top), stage.bottom - fitted),
+          size: fitted,
+        };
       }
       current = box;
       // A fixed layer keeps the canvas visible while the panel changes width.

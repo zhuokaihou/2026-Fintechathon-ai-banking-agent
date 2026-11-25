@@ -41,38 +41,6 @@ def metrics(history: list[dict], *, as_of: str, period: str="1y", dividends_veri
                 "missing_days_policy":"observed_pairs_only_no_forward_fill","quality_flags":["price_return_may_include_dividend_drop"] if not dividends_verified else []}
 
 
-def correlation(left: list[dict],right: list[dict]) -> dict:
-    a={p["date"]:Decimal(p["nav"]) for p in left}; b={p["date"]:Decimal(p["nav"]) for p in right}
-    days=sorted(set(a)&set(b))
-    if len(days)<31: return {"correlation":None,"samples":len(days),"unavailable_reason":"INSUFFICIENT_COMMON_OBSERVATIONS"}
-    x=[a[d]/a[p]-1 for p,d in zip(days,days[1:])]; y=[b[d]/b[p]-1 for p,d in zip(days,days[1:])]
-    mx=sum(x)/len(x); my=sum(y)/len(y)
-    sx=sum((i-mx)**2 for i in x); sy=sum((i-my)**2 for i in y)
-    if not sx or not sy: return {"correlation":None,"samples":len(x),"unavailable_reason":"ZERO_VARIANCE"}
-    return {"correlation":value(sum((i-mx)*(j-my) for i,j in zip(x,y))/(sx*sy).sqrt()),"samples":len(x),"unavailable_reason":None}
-
-
-def comparison(products: list[dict],as_of: str,period: str="1y",amount_fen: int=100000,holding_days: int=365) -> dict:
-    from .wealth import purchase, advance_business
-    histories=[window(p["history"],as_of,period) for p in products]
-    common=sorted(set.intersection(*[{r["date"] for r in h} for h in histories])) if histories else []
-    rows=[]
-    for p,h in zip(products,histories):
-        data=[r for r in h if r["date"] in set(common)]
-        rules=p.get("rules",{})
-        fee=None
-        if data and rules:
-            charge=purchase(amount_fen,data[-1]["nav"],rules["purchase_fee_rate"])
-            band=next((r["rate"] for r in rules["redeem_fee_bands"] if holding_days<r["days_lt"]),None)
-            fee={"purchase_fen":charge.fee_fen,"redemption_rate":band,"annual_fees_in_nav":rules.get("annual_fees_in_nav",True)}
-        rows.append({"product_id":p["product_id"],"name":p["name"],"fund_family_id":p.get("fund_family_id"),
-            "metrics":metrics(data,as_of=as_of,period=period,dividends_verified=p.get("source")=="synthetic"),"fees":fee,
-            "cash_date_if_redeem_today":advance_business(date.fromisoformat(as_of),rules.get("cash_business_days",0),rules.get("calendar_version","synthetic-weekdays-v1")).isoformat() if rules else None,
-            "dataset_key":p["dataset_key"],"source":p["source"],"history":data})
-    return {"as_of":as_of,"period":period,"amount_fen":amount_fen,"holding_days":holding_days,"common_samples":len(common),"products":rows,
-            "correlations":[{"left":products[i]["product_id"],"right":products[j]["product_id"],**correlation(histories[i],histories[j])} for i in range(len(products)) for j in range(i+1,len(products))]}
-
-
 def concentration(holdings: list[dict]) -> dict:
     total=sum(h["amount_fen"] for h in holdings); families={}; categories={}
     for h in holdings:

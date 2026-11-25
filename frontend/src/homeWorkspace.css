@@ -258,8 +258,10 @@
   color:#6c4617
 }
 .home-workspace .agent-panel {
-  background:radial-gradient(ellipse at 18% 12%,#b29aef88,transparent 65%),radial-gradient(ellipse at 95% 85%,#79cee77a,transparent 65%),linear-gradient(135deg,#eee7fc,#e7eefb 55%,#dff3fa)
+  --nova-ambient-light:radial-gradient(ellipse at 21% 17%,#ac91e872,transparent 69%),radial-gradient(ellipse at 96% 86%,#78cddd69,transparent 67%);
+  background:var(--nova-ambient-light),linear-gradient(135deg,#efe8fa,#e8eef9 55%,#e2f3f7);
 }
+.home-workspace .agent-panel.has-conversation { --nova-ambient-light:radial-gradient(ellipse at 18% 13%,#b09ae74d,transparent 72%),radial-gradient(ellipse at 96% 86%,#8ccedb52,transparent 68%); }
 .home-workspace .agent-panel { position:relative; }
 .home-workspace .nova-mascot {
   position:absolute;
@@ -371,19 +373,10 @@
   padding:0;
   flex-shrink:0
 }
-.home-workspace .nova-guide-row {
-  padding:0
-}
 .home-workspace .nova-help-toggle {
   background:transparent;
   color:#5a50a5;
   font-size:12px
-}
-.home-workspace .nova-quick-prompts {
-  margin:8px 0 0;
-  display:grid;
-  grid-template-columns:1fr 1fr;
-  gap:8px
 }
 .home-workspace .nova-chip {
   background:#ffffff87;
@@ -521,15 +514,15 @@
     gap:10px
   }
   .home-workspace #nova-toggle {
+    display:grid;
+    place-items:center;
     width:108px;
     height:40px;
-    padding:10px 16px;
-    border:1px solid var(--navy);
+    padding:0 12px;
+    border:1px solid transparent;
     border-radius:999px;
-    background:var(--navy);
-    color:#fff;
-    box-shadow:0 6px 16px #151a2d1f;
     font-size:12px;
+    line-height:1.25;
     white-space:nowrap
   }
   .home-workspace .top-actions>.icon-button {
@@ -567,8 +560,8 @@
   .home-workspace .agent-head {
     flex:none;
     padding:80px 24px 16px;
-    background:#ffffff38;
-    border-bottom:1px solid #ffffff80;
+    background:#fff5;
+    border-bottom:1px solid #fff9;
     grid-template-columns:auto 1fr;
     min-height:132px
   }
@@ -653,12 +646,6 @@
   }
   .home-workspace.nova-workbench-covered .bank-topbar .beijing-clock {
     display:none
-  }
-  .home-workspace.nova-expanded .agent-head {
-    min-height:86px;
-    height:86px;
-    background-color:#ffffff24;
-    padding:0
   }
   .home-workspace.nova-expanded .nova-mascot-started,
   .home-workspace.nova-expanded .nova-mascot-typing,
@@ -825,9 +812,6 @@
   .home-workspace .home-data-card {
     padding:20px
   }
-  .home-workspace .nova-quick-prompts {
-    display:none
-  }
 }
 @media(prefers-reduced-motion:reduce) {
   .home-workspace * {
@@ -897,12 +881,8 @@
   line-height:1.8;
   margin:0
 }
-.home-workspace .nova-home-suggestions {display:grid;grid-template-columns:1fr 1fr;width:calc(100% - 64px);max-width:780px;flex-shrink:0;margin:12px auto 28px;gap:8px}
-.home-workspace .nova-home-suggestions button{display:flex;justify-content:space-between;align-items:center;text-align:left;gap:8px;background:#ffffff87;border:1px solid #ffffffa6;color:#53576f;border-radius:var(--action-radius);padding:12px 14px;font-size:12px;font-weight:500}
-.home-workspace .nova-home-suggestions button span{color:#8c85a5}
-@media(min-width:1101px){.home-workspace .agent-compose{margin-bottom:0}.home-workspace .nova-home-suggestions{width:calc(100% - 40px);grid-template-columns:1fr}.home-workspace.nova-expanded .nova-home-suggestions{grid-template-columns:1fr 1fr;width:calc(100% - 64px)}.home-workspace.nova-docked .nova-home-suggestions button:nth-child(n+3){display:none}.home-workspace .agent-compose:last-child{margin-bottom:26px}.home-workspace.nova-expanded .agent-compose:last-child{margin-bottom:32px}}
-@media(max-width:1100px){.home-workspace .nova-home-suggestions{display:none}}
-.home-workspace.nova-expanded .agent-compose:has(+ .nova-home-suggestions){margin-bottom:0}
+.home-workspace .nova-home-prompt{display:flex;justify-content:space-between;align-items:center;text-align:left;gap:8px;background:#ffffff87;border:1px solid #ffffffa6;color:#53576f;border-radius:var(--action-radius);font-size:12px;font-weight:500}
+.home-workspace .nova-home-prompt span{color:#8c85a5}
 
 /* Independent acceptance fixes: preserve the approved layout, adapt card contents. */
 .home-workspace .mobile-auth-button {display:none}
@@ -925,8 +905,10 @@
   .home-workspace .home-account-row>div:nth-child(2)>small {white-space:nowrap;font-size:10px}
 }
 @media(min-width:1101px) {
-  .home-workspace #nova-toggle:hover {background:#263458;border-color:#263458;color:#fff;transform:none}
-  .home-workspace #nova-toggle:focus-visible {background:#263458;color:#fff;outline:3px solid #b5aaf9;outline-offset:3px;transform:none}
+  .home-workspace {
+    --nova-panel-transition:380ms cubic-bezier(.333333,1,.666667,1);
+    --nova-head-height:66px;
+  }
 }
 @media(min-width:1101px) and (max-width:1250px) {
   .home-workspace .home-data-card,.financial-overview .asset-summary-hero {padding:18px}
@@ -946,7 +928,6 @@
 /* Restore the original overview palette and compact header controls. */
 .financial-overview .asset-summary-hero::after {content:'';position:absolute;z-index:-1;width:280px;height:280px;right:-120px;bottom:-150px;border:1px solid #ffffff38;border-radius:50%;box-shadow:0 0 0 38px #ffffff08,0 0 0 76px #ffffff08;pointer-events:none}
 .home-workspace .top-actions>.auth-enroll-button {display:grid;flex-shrink:0}
-.home-workspace #nova-toggle>span {color:#b8b0ff;margin-right:5px}
 @media(max-width:640px) {
   .home-workspace #nova-toggle {width:90px;font-size:12px;padding:8px}
   .home-workspace #nova-toggle>span {font-size:14px}
@@ -960,18 +941,14 @@
 .home-workspace [data-destination="wealth"] {--destination-color:var(--destination-wealth)}
 .home-workspace [data-destination="transfer"] {--destination-color:var(--destination-transfer)}
 .home-workspace [data-destination="subscriptions"] {--destination-color:var(--destination-subscriptions)}
-.home-workspace [data-destination="scheduled"] {--destination-color:var(--destination-insights)}
 .home-workspace [data-destination="services"] {--destination-color:var(--destination-services)}
-.home-workspace .nova-history-toggle {height:40px;padding:10px 14px;border:1px solid var(--navy);border-radius:999px;background:var(--navy);color:#fff;font-size:12px;box-shadow:0 6px 16px #151a2d1f}
-.home-workspace .nova-history-toggle:hover,.home-workspace .nova-history-toggle[aria-expanded="true"] {background:#263458;border-color:#263458;color:#fff}
-.home-workspace .nova-history-toggle:focus-visible {outline:3px solid #b5aaf9;outline-offset:3px}
+.home-workspace .nova-history-toggle {height:40px;padding:10px 14px;border:1px solid transparent;border-radius:999px;font-size:12px}
 .home-workspace .nova-topic-ribbon span {background:var(--destination-cards);color:#fff;font-weight:600;box-shadow:0 2px 5px #17203312}
 .home-workspace .nova-topic-ribbon span:nth-child(2) {background:var(--destination-insights);color:#fff}
 .home-workspace .nova-topic-ribbon span:nth-child(3) {background:var(--destination-wealth);color:#fff}
 .home-workspace .nova-topic-ribbon span:nth-child(4) {background:var(--destination-transfer);color:#fff}
 .home-workspace .bank-sidebar nav button {gap:12px}
 .home-workspace .bank-sidebar nav button>span {display:inline-grid;place-items:center;width:30px;height:30px;flex-shrink:0;border-radius:8px;background:var(--destination-color);color:#fff;font-size:17px}
-.home-workspace .bank-sidebar nav button.active {background:#f0edff;color:#4436a2;box-shadow:inset 0 0 0 1px #e4defb}
 .home-workspace .home-data-card .home-destination {display:inline-flex;align-items:center;justify-content:center;background:var(--destination-color);color:#fff;border:1px solid transparent;border-radius:7px;padding:7px 10px;font-size:11px;line-height:1.4;white-space:nowrap}
 .home-workspace .home-destination:hover {filter:brightness(.9)}
 .home-workspace .home-destination:focus-visible {outline:3px solid var(--destination-color);outline-offset:3px}
@@ -1007,8 +984,8 @@
  .home-workspace.nova-expanded .nova-topic-ribbon span {padding:7px 12px}
 }
 
-.home-workspace .agent-compose > button[type="submit"]:disabled {background:#9682b8;color:#fff;opacity:1}
-.home-workspace .agent-compose > button[type="submit"]:not(:disabled):hover {background:#35165f}
+.home-workspace .agent-compose button[type="submit"]:disabled {background:#9682b8;color:#fff;opacity:1}
+.home-workspace .agent-compose button[type="submit"]:not(:disabled):hover {background:#35165f}
 .home-workspace .agent-compose button:focus-visible {outline:3px solid #b5a4e3;outline-offset:3px}
 
 /*
@@ -1023,41 +1000,114 @@
 /* Empty conversations stay centered; only active conversations use the header. */
 @media(min-width:1101px) {
   .home-workspace.nova-docked .nova-mascot.nova-mascot-anchor.nova-mascot-started,
-  .home-workspace.nova-docked .nova-mascot.nova-mascot-anchor.nova-mascot-thinking { left:-27.2px; right:auto; top:35.8px; bottom:auto; width:136.4px; height:136.4px; }
-  .home-workspace.nova-docked .agent-head { padding-left:112px; }
-  .home-workspace.nova-docked .agent-panel:has(.nova-mascot-started, .nova-mascot-thinking) .agent-head { padding-left:112px; }
+  .home-workspace.nova-docked .nova-mascot.nova-mascot-anchor.nova-mascot-thinking {
+    left:calc(39px - var(--nova-head-height) * .8);
+    right:auto;
+    top:calc((var(--nova-head-height) - 108px) / 2);
+    bottom:auto;
+    width:108px;
+    height:108px;
+  }
+  .home-workspace.nova-docked .agent-panel > .agent-head { padding:0; }
+  .home-workspace.nova-docked .agent-panel > .agent-head > div { display:none; }
+  .home-workspace.nova-open .top-actions { top:calc((var(--nova-head-height) - 40px) / 2); }
+  .home-workspace.nova-workbench-covered .bank-topbar { min-height:var(--nova-head-height); padding-block:10px; }
+  .home-workspace.nova-docked .nova-header-slot .nova-conversation-nav { top:58px; }
   .home-workspace .agent-panel {
-    --nova-panel-transition:380ms cubic-bezier(.333333,1,.666667,1);
     transition:width var(--nova-panel-transition),border-radius var(--nova-panel-transition);
   }
   .home-workspace .bank-topbar { transition:background-color 100ms ease,border-color 100ms ease; }
   .home-workspace.nova-mode-changing .bank-topbar { background-color:transparent; border-color:transparent; }
   .home-workspace .bank-topbar > div:first-child,
-  .home-workspace .agent-head > div { transition:opacity 140ms ease-out; }
+  .home-workspace .agent-head > div,
+  .home-workspace .nova-toggle-label { transition:opacity 140ms ease-out; }
   .home-workspace.nova-mode-changing .bank-topbar > div:first-child,
-  .home-workspace.nova-mode-changing .agent-head > div { opacity:0; pointer-events:none; transition-duration:100ms; }
-  .home-workspace .agent-head {
-    height:140px;
-    min-height:140px;
-    transition:height var(--nova-panel-transition),min-height var(--nova-panel-transition),
-      padding var(--nova-panel-transition),background-color var(--nova-panel-transition);
+  .home-workspace.nova-mode-changing .agent-head > div,
+  .home-workspace.nova-mode-changing .nova-toggle-label { opacity:0; pointer-events:none; transition-duration:100ms; }
+  .home-workspace .agent-panel > .agent-head {
+    position:relative;
+    z-index:12;
+    height:var(--nova-head-height);
+    min-height:var(--nova-head-height);
+    padding:0;
+    background:rgb(247 244 252 / 91%);
+    border-block-end-color:rgb(114 94 151 / 15%);
+    box-shadow:inset 0 -1px rgb(255 255 255 / 46%);
   }
-  .home-workspace.nova-expanded .agent-head { height:86px; min-height:86px; }
+  .home-workspace .agent-panel.has-conversation > .nova-conversation-layout {
+    margin-block-start:calc(0px - var(--nova-head-height));
+  }
+  .home-workspace .agent-panel.has-conversation .nova-conversation-layout > .agent-body {
+    padding-block-start:calc(var(--nova-head-height) + 24px);
+    scroll-padding-block-start:calc(var(--nova-head-height) + 12px);
+  }
+  .home-workspace .agent-panel.has-conversation .nova-conversation-layout > :is(.agent-body,.nova-task-workbench)::-webkit-scrollbar-track {
+    margin-top:calc(var(--nova-head-height) + 4px);
+  }
+  .home-workspace .agent-panel.has-conversation .nova-pinned-stack {
+    top:calc(var(--nova-head-height) + 6px);
+  }
+  @supports (backdrop-filter:blur(1px)) {
+    .home-workspace .agent-panel > .agent-head {
+      background-color:rgb(247 244 252 / 60%);
+      backdrop-filter:blur(13px) saturate(114%);
+    }
+  }
+  @media (prefers-reduced-transparency:reduce), (forced-colors:active) {
+    .home-workspace .agent-panel > .agent-head { background:#f1edf7; backdrop-filter:none; }
+  }
+  @media (forced-colors:active) {
+    .home-workspace .agent-panel > .agent-head { background:Canvas; border-color:CanvasText; }
+  }
+}
+@media(min-width:1101px) and (max-width:1660px) {
+  .home-workspace.nova-docked .top-actions { right:12px; gap:5px; }
+  .home-workspace.nova-docked .nova-header-slot { gap:5px; }
+  .home-workspace.nova-docked .nova-header-slot .nova-handoff-button { padding-inline:7px; }
+  .home-workspace.nova-docked .nova-header-slot .nova-history-toggle { padding-inline:6px; gap:3px; }
+  .home-workspace.nova-docked .top-actions #nova-toggle { width:86px; padding-inline:6px; }
+  .home-workspace.nova-docked .top-actions :is(.auth-enroll-button,.profile-button) { width:32px; height:32px; min-height:32px; }
+  .home-workspace.nova-docked .nova-header-slot .nova-conversation-nav { right:147px; max-width:calc(var(--home-agent) - 160px); }
 }
 
 /* Shared footer: suggestions precede the composer, whose bottom stays stable. */
 .home-workspace .nova-composer-area { flex:none; display:flex; flex-direction:column; gap:8px; width:100%; max-width:844px; margin:0 auto; padding:0 20px 20px; min-height:0; }
 .home-workspace .nova-composer-area .agent-controls,
-.home-workspace .nova-composer-area .nova-home-suggestions { width:100%; max-width:none; margin:0; }
-.home-workspace .nova-composer-area .agent-controls { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:6px 12px; padding:0; max-height:28dvh; overflow:auto; }
-.home-workspace .nova-composer-area .nova-quick-prompts,
+.home-workspace .nova-composer-area .nova-shortcuts { width:100%; max-width:none; margin:0; }
+.home-workspace .nova-composer-area .agent-controls { display:grid; grid-template-columns:minmax(0,1fr); align-items:center; padding:0; max-height:28dvh; overflow:auto; }
 .home-workspace .nova-composer-area .nova-help { grid-column:1 / -1; }
 .home-workspace .nova-composer-area .nova-help-toggle { height:28px; min-height:0; padding:3px 8px; line-height:20px; margin:0; border-radius:var(--action-radius); }
-.home-workspace .nova-composer-area .nova-home-suggestions { grid-template-columns:1fr; gap:6px; }
-.home-workspace .nova-composer-area .nova-home-suggestions button { padding:9px 12px; min-height:36px; }
+.home-workspace .nova-shortcuts { display:grid; grid-template-rows:auto minmax(0,0fr); row-gap:0; }
+.home-workspace .nova-shortcut-row { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; }
+.home-workspace .nova-shortcut-row + .nova-shortcut-row { min-height:0; overflow:hidden; opacity:0; visibility:hidden; }
+.home-workspace .nova-composer-area .nova-shortcuts button { padding:9px 12px; min-height:36px; }
 .home-workspace .nova-composer-area .agent-compose { width:100%; max-width:none; margin:0; padding:10px; min-height:0; align-items:center; gap:8px; }
-.nova-composer-row { display:contents; }
-.nova-composer-side-help { display:none; }
+.nova-composer-row { display:flex; align-items:flex-end; gap:10px; width:100%; }
+.nova-composer-main { flex:1; min-width:0; container-type:inline-size; }
+.home-workspace .nova-composer-area form.agent-compose { display:block; }
+.nova-composer-controls { display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:center; gap:8px; }
+.nova-composer-field { position:relative; min-width:0; }
+.nova-composer-field > input { display:block; width:100%; }
+.nova-composer-feedback {
+  display:grid;
+  grid-template-rows:0fr;
+  transition:grid-template-rows 190ms ease-in-out 90ms;
+}
+.nova-composer-feedback[data-visible="true"] {
+  grid-template-rows:1fr;
+  transition-delay:0ms;
+}
+.nova-composer-feedback-clip { min-height:0; overflow:hidden; }
+.nova-composer-feedback-content {
+  opacity:0;
+  padding-block-end:8px;
+  transition:opacity 90ms ease-out;
+}
+.nova-composer-feedback[data-visible="true"] .nova-composer-feedback-content {
+  opacity:1;
+  transition:opacity 100ms ease-out 190ms;
+}
+.home-workspace .nova-composer-area .nova-composer-side-help { flex:none; white-space:nowrap; margin-block-end:21px; }
 .home-workspace .nova-composer-area .agent-compose input { height:48px; padding:8px 12px; }
 .home-workspace .nova-composer-area .agent-compose button { margin-bottom:0; }
 .home-workspace .agent-compose > .nova-focus-hint {
@@ -1068,42 +1118,173 @@
   width:24px; height:24px; background:transparent; color:inherit; font-size:17px;
 }
 .home-workspace .agent-compose .nova-focus-hint > button:hover { background:#e6def3; }
-.home-workspace .agent-compose:has(> .nova-focus-hint) > .nova-voice-notice { grid-row:3; }
 .home-workspace .agent-panel.has-conversation > .nova-composer-area {
   position:absolute; inset:auto 0 0; z-index:3; pointer-events:none;
 }
 .home-workspace .agent-panel.has-conversation .agent-compose {
   margin-bottom:0; pointer-events:auto; box-shadow:0 8px 28px #39305e20;
 }
-/* 浮动输入区整体不拦截点击（让下方消息可点）；输入框以外的可操作控件需单独恢复。 */
-.home-workspace .agent-panel.has-conversation .nova-voice-mode-bar button,
-.home-workspace .agent-panel.has-conversation .nova-composer-side-help {
-  pointer-events:auto;
-}
-.home-workspace .agent-panel.has-conversation > .agent-body {
+.home-workspace .agent-panel.has-conversation .nova-conversation-layout > .agent-body {
   padding-block-end:calc(var(--nova-composer-height, 94px) + 12px);
   scroll-padding-block-end:calc(var(--nova-composer-height, 94px) + 12px);
+}
+.home-workspace .nova-composer-area .agent-compose {
+  background:#faf9fe;
+  border:1px solid #ece7f5;
+  box-shadow:inset 0 1px #fff, 0 5px 16px #2f245e17;
+}
+.home-workspace .agent-panel.has-conversation .agent-compose {
+  box-shadow:inset 0 1px #fff, 0 7px 20px #2f245e24;
+}
+.home-workspace .agent-compose input {
+  background:#fff;
+  color:#201b35;
+  border-color:#8272a0;
+}
+.home-workspace .agent-compose input::placeholder { color:#645a76; }
+.home-workspace .agent-compose input:focus-visible {
+  outline:2px solid #6944a5;
+  outline-offset:2px;
+}
+.home-workspace #nova-history {
+  background:#f9f7fd;
+  border:1px solid #e6dff0;
+  border-radius:14px;
+  box-shadow:inset 0 1px #fff, 0 10px 28px #30225029;
+  max-height:min(365px, calc(100dvh - 96px));
+  padding:10px;
+  scrollbar-width:thin;
+}
+.nova-history-actions {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+}
+.nova-history-actions > button { min-height:34px; white-space:nowrap; }
+.home-workspace #nova-history .nova-history-close-all {
+  background:transparent;
+  border-color:transparent;
+  color:var(--muted);
+  box-shadow:none;
+}
+.home-workspace #nova-history .nova-history-close-all:not(:disabled):hover {
+  background:#ede6f8;
+  color:#6d344f;
+}
+.home-workspace #nova-history .nova-conversation-list { gap:3px; }
+.home-workspace #nova-history .nova-history-item {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) 36px;
+  align-items:center;
+  gap:4px;
+}
+.home-workspace #nova-history .nova-history-item > button {
+  min-width:0;
+  min-height:34px;
+  max-width:none;
+  border:1px solid transparent;
+  background:transparent;
+  color:#3e3554;
+}
+.home-workspace #nova-history .nova-history-item > button:not(:disabled):hover {
+  background:#ede6f8;
+  color:#321b5c;
+}
+.home-workspace #nova-history .nova-history-item > button[aria-current="true"] {
+  background:#ebe1f8;
+  color:#382164;
+  border-color:#c5b0df;
+  font-weight:600;
+}
+.home-workspace #nova-history .nova-history-item > button[aria-current="true"]:not(:disabled):hover {
+  background:#e7daf8;
+}
+.home-workspace #nova-history .nova-history-remove:not(:disabled):hover { color:#8a2b49; }
+.home-workspace #nova-history button:focus-visible {
+  outline:2px solid #6944a5;
+  outline-offset:-2px;
+}
+@media(min-width:1101px) {
+  .home-workspace .bank-topbar:has(#nova-history) { z-index:45; }
+  .home-workspace .nova-header-slot { position:relative; }
+  .home-workspace .nova-header-slot #nova-history {
+    position:absolute;
+    inset:auto 0 auto auto;
+    inset-block-start:calc(100% + 8px);
+    width:min(294px, calc(100vw - 32px));
+  }
+}
+@media (forced-colors:active) {
+  .home-workspace .agent-panel.has-conversation .agent-compose,
+  .home-workspace #nova-history {
+    background:Canvas;
+    border-color:ButtonText;
+    backdrop-filter:none;
+    box-shadow:none;
+  }
+  .home-workspace #nova-history .nova-history-item > button[aria-current="true"] { border-color:Highlight; }
+  .home-workspace #nova-history button:focus-visible,
+  .home-workspace .agent-compose :is(input,button):focus-visible { outline-color:Highlight; }
 }
 .home-workspace .nova-topic-ribbon { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); width:max-content; max-width:100%; margin-inline:auto; gap:8px; }
 .home-workspace .nova-topic-ribbon button { min-width:0; min-height:30px; border:1px solid transparent; border-radius:999px; padding:6px 10px; font-size:12px; line-height:1.4; font-weight:500; white-space:nowrap; color:var(--destination-color); background:color-mix(in srgb,var(--destination-color) 11%,white); }
 .home-workspace .nova-topic-ribbon button:hover { background:color-mix(in srgb,var(--destination-color) 18%,white); border-color:color-mix(in srgb,var(--destination-color) 30%,white); }
 .home-workspace .nova-topic-ribbon button:focus-visible { outline:2px solid var(--destination-color); outline-offset:3px; }
 @media(min-width:1101px) {
+  .home-workspace .agent-body:has(> .nova-empty) { container-type:size; }
+  .home-workspace :is(.agent-panel, .nova-conversation-layout) .nova-empty {
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    block-size:100cqh;
+    padding:clamp(12px,9cqh,82px) 0 10px;
+  }
+  .home-workspace .nova-empty-orb {
+    container-type:size;
+    position:relative;
+    flex:1 1 0;
+    min-block-size:0;
+    inline-size:100%;
+    margin-block-start:8px;
+  }
+  .home-workspace .nova-empty-orb > .nova-mascot-anchor {
+    inset:50% auto auto 50%;
+    inline-size:min(100cqw,100cqh,330px);
+    block-size:auto;
+    aspect-ratio:1;
+    transform:translate(-50%,-50%);
+  }
+  @container (max-height:420px) {
+    .home-workspace :is(.agent-panel, .nova-conversation-layout) .nova-empty { padding-block-start:12px; }
+    .home-workspace :is(.agent-panel, .nova-conversation-layout) .nova-empty h1 { font-size:28px; margin-block:6px; }
+    .home-workspace :is(.agent-panel, .nova-conversation-layout) .nova-empty p { font-size:12px; margin-block:0; }
+    .home-workspace .nova-empty .nova-topic-ribbon { margin-block-start:10px; }
+  }
+  @container (max-height:112px) {
+    .home-workspace .nova-empty-orb > .nova-mascot-anchor { display:none; }
+  }
+  .home-workspace .nova-composer-area {
+    transition:padding var(--nova-panel-transition),max-width var(--nova-panel-transition);
+  }
   .home-workspace.nova-expanded .nova-composer-area { padding:0 32px 24px; max-width:960px; }
-  .home-workspace.nova-expanded .nova-composer-row { display:flex; align-items:center; gap:12px; width:100%; }
-  .home-workspace.nova-expanded .nova-composer-row .agent-compose { flex:1; min-width:0; }
-  .home-workspace.nova-expanded .nova-composer-side-help { display:block; flex:none; white-space:nowrap; }
-  .home-workspace.nova-expanded .nova-composer-area .nova-guide-row { display:none; }
-  .home-workspace.nova-expanded .nova-composer-area .nova-home-suggestions { grid-template-columns:1fr 1fr; }
+  .home-workspace .nova-shortcuts { transition:grid-template-rows var(--nova-panel-transition),row-gap var(--nova-panel-transition); }
+  .home-workspace .nova-shortcut-row + .nova-shortcut-row {
+    transition:opacity 180ms ease-out,visibility 180ms;
+  }
+  .home-workspace.nova-expanded .nova-shortcuts.has-home-prompts { grid-template-rows:auto minmax(0,1fr); row-gap:6px; }
+  .home-workspace.nova-expanded .nova-shortcuts.has-home-prompts .nova-shortcut-row + .nova-shortcut-row { opacity:1; visibility:visible; }
+  .home-workspace .nova-empty { transition:padding var(--nova-panel-transition); }
+  .home-workspace .nova-empty h1,.home-workspace .nova-empty p { transition:font-size var(--nova-panel-transition); }
+  .home-workspace .nova-empty .nova-topic-ribbon { transition:gap var(--nova-panel-transition); }
+  .home-workspace .nova-empty .nova-topic-ribbon button { transition:padding var(--nova-panel-transition),font-size var(--nova-panel-transition); }
   .home-workspace.nova-docked .nova-topic-ribbon { gap:6px; }
   .home-workspace.nova-docked .nova-topic-ribbon button { padding:5px 8px; font-size:11px; }
 }
 @media(max-width:1100px) {
   .prototype-app.home-workspace.nova-open { --nova-pane-height:min(76dvh,660px); }
   .home-workspace .nova-composer-area { padding:0 14px 14px; }
-  .home-workspace .nova-composer-area .nova-home-suggestions { display:grid; grid-template-columns:1fr 1fr; }
-  .home-workspace .nova-composer-area .nova-home-suggestions button:nth-child(n+3) { display:none; }
-  .home-workspace .nova-mascot-anchor.nova-mascot-waiting:not(.nova-mascot-started) { left:calc(50% - 120px); right:auto; top:calc(100% - 290px); bottom:auto; width:240px; height:160px; }
+  .home-workspace .nova-empty-orb { display:none; }
   .home-workspace .nova-mascot-anchor.nova-mascot-started { left:-26.8px; right:auto; top:-26.8px; bottom:auto; width:127.6px; height:127.6px; }
 }
 @media(max-width:1100px) and (max-height:700px) {
@@ -1116,7 +1297,8 @@
 .nova-global-orb canvas {display:block;width:100%;height:100%}
 .nova-global-orb[data-state="thinking"] {filter:saturate(1.16) brightness(1.08)}
 .nova-global-orb[data-state="typing"] {filter:saturate(1.08) brightness(1.03)}
-html[data-nova-auth="moving"] #root > :not(.nova-global-orb) {visibility:hidden;pointer-events:none}
+/* Hide the whole surface, including descendants that set visibility:visible. */
+html[data-nova-auth="moving"] #root > :not(.nova-global-orb) {opacity:0;visibility:hidden;pointer-events:none}
 html[data-nova-auth="moving"] .nova-global-orb {visibility:visible}
 html[data-nova-auth] body::after {
   content:"";
@@ -1148,13 +1330,28 @@ html[data-nova-auth="leaving"] #root > :not(.nova-global-orb) {animation-directi
   flex-wrap:wrap;
   gap:0 8px;
   padding-inline:12px;
-  border-bottom:1px solid #e3e8ef;
-  background:#f8fafc;
+  border:1px solid #e0e4ee;
+  background:#f9faff;
+  border-radius:12px;
+}
+.workspace-tab-bar {
+  padding:4px 8px;
+  border:1px solid #e0e4ee;
+  background:#f9faff;
+  border-radius:12px;
+}
+.workspace-tab-bar > .workspace-tabs {
+  padding-inline:4px;
+  border:0;
+  background:transparent;
+}
+.transfers-page .workspace-tabs {
+  --workspace-tab-accent:#087785;
+  border-width:0 0 1px;
   border-radius:inherit;
   border-end-start-radius:0;
   border-end-end-radius:0;
 }
-.transfers-page .workspace-tabs {--workspace-tab-accent:#087785}
 :is(.home-workspace .workspace-tabs,.returns-period-tabs) > button[role="tab"] {
   position:relative;
   flex:0 1 auto;
@@ -1167,6 +1364,7 @@ html[data-nova-auth="leaving"] #root > :not(.nova-global-orb) {animation-directi
   font-size:.875rem;
   font-weight:600;
   box-shadow:none;
+  transform:none;
 }
 :is(.home-workspace .workspace-tabs,.returns-period-tabs) > button[aria-selected="true"] {
   color:var(--workspace-tab-accent);
@@ -1181,7 +1379,16 @@ html[data-nova-auth="leaving"] #root > :not(.nova-global-orb) {animation-directi
   content:"";
 }
 :is(.home-workspace .workspace-tabs,.returns-period-tabs) > button:hover {background:#edf2f7}
+:is(.home-workspace .workspace-tabs,.returns-period-tabs) > button[aria-selected="true"]:hover {
+  background:color-mix(in srgb,var(--workspace-tab-accent) 8%,white);
+}
 :is(.home-workspace .workspace-tabs,.returns-period-tabs) > button:focus-visible {outline:2px solid currentColor;outline-offset:-4px}
+@media (forced-colors:active) {
+  :is(.home-workspace .workspace-tabs,.returns-period-tabs) > button[aria-selected="true"] {
+    box-shadow:none;
+    border-block-end:2px solid Highlight;
+  }
+}
 
 
 /* The content column can be narrow even on a desktop with NOVA open. */
@@ -1198,6 +1405,11 @@ html[data-nova-auth="leaving"] #root > :not(.nova-global-orb) {animation-directi
 .home-workspace .workspace-content :where(button,summary,input,select,textarea):focus-visible,
 .operation-audit :where(button,summary,input,select):focus-visible {
   outline:2px solid #265db1;
+  outline-offset:2px;
+}
+.home-workspace :is(.workspace-content,.nova-task-surface) select:not(:disabled):hover { border-color:#8190ac; }
+.home-workspace :is(.nova-task-surface,.agent-compose) :where(button,summary,select,textarea):focus-visible {
+  outline:2px solid var(--control-accent);
   outline-offset:2px;
 }
 .home-workspace .bank-shell {scroll-padding-block:96px 24px}

@@ -1,9 +1,7 @@
 """4号理财内部HTTP边界；管理员能力不暴露给AI工具。"""
 
-import os
-from datetime import datetime, timezone
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -74,18 +72,6 @@ class ProductDetail(Subject):
     product_version: int | None = Field(default=None,ge=1,strict=True)
 
 
-class ExternalEvidence(Subject):
-    account_id: str = Field(min_length=1,max_length=32)
-    event_reference: str = Field(min_length=1,max_length=64)
-
-
-@router.post('/external-evidence')
-async def external_evidence(request:ExternalEvidence,db:AsyncSession=Depends(get_db)):
-    try:
-        return await bank.external_evidence(db,request.subject_user_id,request.account_id,request.event_reference)
-    except BankError as error:fail(error)
-
-
 @router.post('/product-detail')
 async def product_detail(request:ProductDetail,db:AsyncSession=Depends(get_db)):
     from ..services.bank.wealth_product_detail import detail
@@ -111,88 +97,9 @@ class VerifyBatch(Subject, PlanVerification):
     plan_id: str = Field(max_length=64)
 
 
-class ResearchQuery(Subject):
-    dataset_key: str | None = Field(default=None,max_length=96)
-    query: str = Field(default="",max_length=200)
-    category: str | None = Field(default=None,max_length=32)
-    max_risk: int | None = Field(default=None,ge=1,le=5,strict=True)
-    horizon_days: int | None = Field(default=None,ge=1,le=3650,strict=True)
-    page: int = Field(default=1,ge=1,le=10000)
-    page_size: int = Field(default=12,ge=1,le=60)
-    product_ids: list[str] = Field(default_factory=list,max_length=4)
-    period: str = Field(default="1y",pattern="^(1m|3m|1y|since)$")
-
-
 class ContextChange(Subject):
     context_id: str = Field(max_length=64)
     version: int = Field(ge=1)
-
-
-class FundSearch(Subject):
-    query: str = Field(default='', max_length=200)
-    fund_type: str | None = Field(default=None, max_length=80)
-    page: int = Field(default=1, ge=1, le=10000)
-    page_size: int = Field(default=20, ge=1, le=60)
-
-
-class FundDetail(Subject):
-    code: str = Field(pattern=r'^\d{6}$')
-    fetch_missing: bool = True
-
-
-class FundCompare(Subject):
-    codes: list[str] = Field(min_length=2, max_length=4)
-    period: str = Field(default='1y', pattern='^(1m|3m|1y|since)$')
-
-
-@router.post('/funds/compare')
-async def fund_compare(request: FundCompare, background: BackgroundTasks, db: AsyncSession=Depends(get_db)) -> dict:
-    import re
-    from datetime import datetime, timezone
-    from ..domain.wealth_analytics import comparison
-    if len(set(request.codes)) != len(request.codes) or any(not re.fullmatch(r'\d{6}', c) for c in request.codes):
-        raise HTTPException(422, detail={'code':'INVALID_FUND_CODES'})
-    details = [await fund_detail(FundDetail(subject_user_id=request.subject_user_id, code=c), background, db) for c in request.codes]
-    products = []
-    for detail in details:
-        evidence = detail['evidence'].get('history', {}).get('data', {})
-        products.append({'product_id':detail['product_id'], 'name':detail['name'], 'source':'akshare',
-            'dataset_key':'on-demand-cache', 'history':evidence.get('observations', [])})
-    return {'identity':'真实基金数据', 'trade_eligible':False, 'details':details,
-        'analysis':comparison(products, datetime.now(timezone.utc).date().isoformat(), request.period),
-        'notice':'缓存未齐时不计算；货币收益单列，不与单位净值混算；家族未知不证明独立风险。'}
-
-
-@router.post('/funds/search')
-async def fund_search(request: FundSearch, db: AsyncSession=Depends(get_db)) -> dict:
-    from ..services.bank.wealth_fund_data import search
-    return await search(db, request.query, request.fund_type, request.page, request.page_size)
-
-
-@router.post('/funds/detail')
-async def fund_detail(request: FundDetail, background: BackgroundTasks, db: AsyncSession=Depends(get_db)) -> dict:
-    from ..services.bank import wealth_fund_data as funds
-    from ..services.bank.wealth_market import enabled
-    from sqlalchemy.ext.asyncio import async_sessionmaker
-    try:
-        identity = await db.get(funds.Directory, request.code)
-        if identity is None: raise ValueError('FUND_NOT_IN_DIRECTORY')
-        on_demand = not enabled() and os.getenv('WEALTH_FUND_ON_DEMAND_ENABLED') == 'true'
-        if request.fetch_missing and on_demand:
-            for kind in ['history', 'status', 'fees']:
-                if await funds.claim(db, request.code, kind):
-                    background.add_task(funds.refresh, async_sessionmaker(db.bind, expire_on_commit=False), request.code, kind)
-        result = await funds.detail(db, request.code)
-        result['on_demand_enabled'] = on_demand
-        return result
-    except ValueError as error:
-        raise HTTPException(404, detail={'code': str(error), 'message': '基金不在当前项目产品目录中，请从当前产品列表重新选择'}) from error
-
-
-@router.post('/knowledge')
-async def knowledge(request: ResearchQuery,db: AsyncSession=Depends(get_db)) -> dict:
-    from ..services.bank.wealth_knowledge import retrieve
-    return {'citations':await retrieve(db,request.query,request.dataset_key),'retrieval_version':'chinese-bigram-v1'}
 
 
 @router.post("/contexts")
@@ -207,39 +114,6 @@ async def context_select(request: ContextChange,db: AsyncSession=Depends(get_db)
     try: return await select_context(db,request.subject_user_id,request.context_id,request.version)
     except (BankError,WealthPolicyError) as error:
         await db.rollback(); fail(error)
-
-
-@router.post("/research")
-async def research_query(request: ResearchQuery,db: AsyncSession=Depends(get_db)) -> dict:
-    from ..services.bank import wealth_research as research
-    from ..domain.wealth_analytics import metrics,comparison
-    from ..models.wealth_research import WealthDatasetORM,WealthMacroORM
-    from sqlalchemy import select
-    datasets=(await db.scalars(select(WealthDatasetORM).order_by(WealthDatasetORM.ingested_at.desc()))).all()
-    context=await research.selected(db,request.subject_user_id)
-    chosen_key=request.dataset_key or await research.default_dataset_key(db)
-    visible_at=await bank.business_now(db,context.account_id) if context and context.dataset_key==chosen_key else None
-    rows=await research.catalog(db,request.dataset_key,visible_at)
-    rows=[p for p in rows if (not request.category or p.get('category')==request.category) and (not request.query or request.query.casefold() in (p['name']+' '+p['product_id']).casefold())]
-    from ..domain.wealth_allocation import liquidity_days
-    rows=[p for p in rows if (request.max_risk is None or (p.get('risk_level') is not None and p['risk_level']<=request.max_risk)) and (request.horizon_days is None or (p.get('rules') and liquidity_days(p)<=request.horizon_days))]
-    total=len(rows)
-    as_of=max((p['nav_date'] for p in rows if p['nav_date']),default='2026-09-30')
-    if request.product_ids:
-        if len(request.product_ids)!=len(set(request.product_ids)): raise HTTPException(422,detail={'code':'INVALID_COMPARISON','message':'产品不能重复'})
-        chosen=[next((p for p in rows if p['product_id']==pid),None) for pid in request.product_ids]
-        if any(p is None for p in chosen): raise HTTPException(404,detail={'code':'PRODUCT_UNAVAILABLE','message':'产品不在指定数据集中'})
-        analysis=comparison(chosen,as_of,request.period)
-    else: analysis=None
-    page=rows[(request.page-1)*request.page_size:request.page*request.page_size]
-    for p in page:
-        p['metrics']=metrics(p['history'],as_of=as_of,period=request.period,dividends_verified=p['source']=='synthetic')
-        p['history']=p['history'][-1500:]
-    key=request.dataset_key or (rows[0]['dataset_key'] if rows else None)
-    macros=(await db.scalars(select(WealthMacroORM).where(WealthMacroORM.dataset_key==key))).all() if key else []
-    return {'items':page,'total':total,'page':request.page,'page_size':request.page_size,'analysis':analysis,'as_of':as_of,
-        'datasets':[{'dataset_key':d.dataset_key,'mode':d.mode,**d.manifest} for d in datasets],
-        'macros':[{'indicator':m.indicator,'observations':[o for o in m.observations if o['period'][:10]<=as_of and (not visible_at or datetime.fromisoformat(o['available_at'])<=visible_at)][-24:]} for m in macros]}
 
 
 @router.get("/products")

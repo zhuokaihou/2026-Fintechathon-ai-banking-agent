@@ -221,7 +221,8 @@ async def status(response: Response, user: dict = Depends(get_current_user)):
 
 
 @router.post('/transcriptions')
-async def transcribe(request: Request, response: Response, user: dict = Depends(get_current_user)):
+async def transcribe(request: Request, response: Response, partial: bool = False,
+                     user: dict = Depends(get_current_user)):
     response.headers['Cache-Control'] = 'no-store'
     url = service_url()
     media_type = request.headers.get('content-type', '').split(';', 1)[0].lower()
@@ -241,7 +242,8 @@ async def transcribe(request: Request, response: Response, user: dict = Depends(
         if not data:
             raise HTTPException(422, detail={'code': 'ASR_EMPTY', 'message': '录音为空，请重新录音。'})
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(80, connect=3), trust_env=False) as client:
+            timeout = 6 if partial else 80
+            async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=3), trust_env=False) as client:
                 result = await client.post(url + '/transcribe', content=bytes(data),
                                            headers={'Content-Type': media_type})
                 if result.status_code in {413, 422, 429}:
