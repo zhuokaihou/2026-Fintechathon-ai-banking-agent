@@ -1,6 +1,7 @@
 """4号模拟银行的演示数据初始化。"""
 
 import logging
+import os
 from datetime import datetime, timezone
 
 from sqlalchemy import delete, select, update
@@ -64,7 +65,10 @@ async def remove_legacy_seed_transactions(session) -> None:
 
 
 async def seed_bank_data() -> None:
-    """通过模拟银行边界初始化客户和账户；默认流水为空。"""
+    """初始化客户账户；显式启用时一次性补入虚构账单历史。"""
+    history_mode = os.getenv("BANK_SEED_BILL_HISTORY", "false").lower()
+    if history_mode not in {"true", "false"}:
+        raise ValueError("BANK_SEED_BILL_HISTORY must be true or false")
     async with AsyncSessionLocal() as session:
         logger.info("正在同步模拟银行种子客户...")
 
@@ -197,5 +201,10 @@ async def seed_bank_data() -> None:
                     daily_txn_cap_fen=daily_cap_fen, used_credit_fen=used_credit_fen,
                     valid_thru=valid_thru, state_version=1,
                 ))
+        if history_mode == "true":
+            from .bill_demo import import_history
+            result = await import_history(session)
+            logger.info("虚构账单历史：imported=%s transactions=%s", result["imported"], result["transactions"])
         await session.commit()
         logger.info("模拟银行种子数据同步完成")
+

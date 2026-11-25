@@ -64,6 +64,7 @@ services:
       DATABASE_URL: postgresql+asyncpg://bankuser:bankpass@postgres:5432/banking_agent
       # Shared simulation defaults: teammates can repeat questionnaire tests.
       BANK_LOCAL_TEST_MODE: ${BANK_LOCAL_TEST_MODE:-true}
+      BANK_SEED_BILL_HISTORY: ${BANK_SEED_BILL_HISTORY:-true}
       WEALTH_TEST_DISABLE_ASSESSMENT_DAILY_LIMIT: ${WEALTH_TEST_DISABLE_ASSESSMENT_DAILY_LIMIT:-true}
       WEALTH_TEST_DISABLE_ASSESSMENT_YEAR_LIMIT: ${WEALTH_TEST_DISABLE_ASSESSMENT_YEAR_LIMIT:-true}
       BANK_API_BASE_URL: http://127.0.0.1:8000
@@ -136,3 +137,4 @@ volumes:
 networks:
   banking-net:
     driver: bridge
+
