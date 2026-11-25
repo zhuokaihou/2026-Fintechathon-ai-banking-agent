@@ -16,7 +16,7 @@ from sqlalchemy import select
 
 from ...audit.spans import audited
 from ...bank.phone import mask_phone
-from ..nlu import PHONE
+from ....domain.phone import PHONE
 from .base import (CardContext, TaskCardError, bump, card_result, check_version, copy_state, find_entry,
                    load_session, read_cards, receipt, record_receipt)
 

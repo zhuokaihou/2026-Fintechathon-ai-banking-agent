@@ -341,10 +341,6 @@ def card_operation_preview(tool: dict) -> str | None:
     return (card.get("operation") or {}).get("operation_id")
 
 
-def is_wealth_card_call(name: str, arguments: dict | str | None) -> bool:
-    return any(is_card_call(name, arguments, card_type) for card_type in CARD_TYPES if card_type.startswith("wealth_"))
-
-
 async def manage_task_card(arguments: ManageTaskCardArguments, context) -> dict:
     """模型侧入口：先核验依据，再交给与本人卡片操作相同的业务处理器。"""
     if not all((context.request_id, context.session_id)):
@@ -425,12 +421,6 @@ async def user_cancel(cc: CardContext, card_type: str, card_id: str, card_versio
     if before is not None and isinstance(result.get("card"), dict) and not result.get("replayed"):
         await card_edits.record(cc, card_type, card_id, before, result.get("card"), action="cancel")
     return result
-
-
-async def user_read(cc: CardContext, card_type: str, card_id: str) -> dict:
-    if card_type not in CARD_TYPES:
-        raise TaskCardError("不支持的任务卡类型", "TASK_CARD_TYPE_UNKNOWN", 404)
-    return await CARD_TYPES[card_type].handler.read(cc, card_id=card_id)
 
 
 __all__ = ["CARD_TYPES", "CARD_TYPE_NAMES", "TOOL_NAME", "CardContext", "ManageTaskCardArguments", "card_operation_preview",

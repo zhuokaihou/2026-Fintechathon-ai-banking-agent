@@ -13,8 +13,6 @@ from ...models.nova_task import NovaSessionORM
 from ..bank import card_service, subscription_service
 from ..bank.transfer_service import BankError
 
-MAX_CHAT_CARD_OPERATIONS = 30
-
 
 class ListArguments(StrictModel):
     page: int = Field(default=1, ge=1, le=10000)

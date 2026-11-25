@@ -147,12 +147,6 @@ export interface ChatReply {
   session_id: string; session_version: number; kind: string; message: string; mode: string;
   candidates: { candidate_id: string; kind: string; label: string }[]; task?: TaskSnapshot;
 }
-export interface ChatRequest {
-  request_id: string; operation_id: string; message: string; session_id?: string;
-  session_version?: number; candidate_id?: string; task_id?: string; state_version?: number;
-}
-export const createChatTask = (payload: ChatRequest) =>
-  apiClient.post<ChatReply>('/tasks/messages', payload).then(r => r.data);
 export const getConversation = (id: string) =>
   apiClient.get<ChatReply>(`/tasks/conversations/${id}`).then(r => r.data);
 export const getTask = (taskId: string) => apiClient.get<TaskSnapshot>(`/tasks/${taskId}`).then(r => r.data);

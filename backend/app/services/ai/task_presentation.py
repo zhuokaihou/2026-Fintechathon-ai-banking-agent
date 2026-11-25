@@ -49,41 +49,6 @@ async def save_draft(ctx,key,draft):
     return {'saved':True}
 
 
-async def continuation_entry(ctx, kind):
-    if not ctx or ctx.execution_step or ctx.active_entry_type != kind:
-        return None
-    session=await ctx.db.get(NovaSessionORM,ctx.session_id,populate_existing=True)
-    if not session or session.user_id!=ctx.user_id:
-        return None
-    group,field,_,_=GROUPS[kind]
-    entry=next((entry for entry in session.state.get(group,[]) if entry.get(field)==ctx.active_entry_id
-                 and not entry.get('agent_released') and not entry.get('closed')),None)
-    if not entry:return None
-    _,data=await task_flow.load(ctx)
-    draft=data.get('input_drafts',{}).get(kind+':'+ctx.active_entry_id,{})
-    prefill=dict(entry.get('prefill',{}))
-    if kind=='calendar':
-        mapping={'day':'start_date','start':'start_time','endDay':'end_date','end':'end_time',
-                 'title':'title','location':'location','description':'description'}
-        prefill.update({mapping[key]:value for key,value in draft.items() if key in mapping and value})
-    if kind=='shop':
-        if draft.get('productId'):prefill['product_id']=draft['productId']
-        value=str(draft.get('quantity',''))
-        if value.isdecimal() and 1<=int(value)<=20:prefill['quantity']=int(value)
-        if draft.get('shop') in {'flower','cake'}:entry={**entry,'shop':draft['shop']}
-    return {**entry,'prefill':prefill}
-
-
-def replace_or_append(entries, entry, ctx, kind):
-    if getattr(ctx,'active_entry_type',None)==kind and ctx.active_entry_id and not ctx.execution_step:
-        old=next((item for item in entries if item.get('entry_id')==ctx.active_entry_id
-                  and not item.get('closed') and not item.get('agent_released')),None)
-        if old:
-            entry={**old,**entry,'entry_id':old['entry_id']}
-            return [entry if item is old else item for item in entries]
-    return [*entries,entry]
-
-
 async def released(ctx):
     _, data = await task_flow.load(ctx)
     return data.get('released', {})

@@ -19,7 +19,6 @@ from ...integrations.wealth_authorization import (
 )
 from ...models.account import AccountORM
 from ...models.user import UserORM
-from ...models.transaction import TransactionORM
 from ...models.wealth import WealthClockORM, WealthLotORM, WealthNavORM, WealthOrderORM, WealthProductORM, WealthProductVersionORM, WealthSettlementORM, WealthUnitHoldORM, WealthVerificationORM
 from ...schemas.wealth import InvestmentCommand
 from ...domain.time import utc_now, as_utc, utc_iso
@@ -649,18 +648,3 @@ async def assets(db: AsyncSession, user_id: str, account_id: str | None = None) 
     return facts
 
 
-async def external_evidence(db, user_id, account_id, event_reference):
-    """银行包内读取外部依赖账务事实，HTTP层不访问账本ORM。"""
-    from ...models import AccountORM,TransactionORM
-    from ...domain.time import as_utc,utc_iso
-    account=await db.get(AccountORM,account_id)
-    event=await db.get(TransactionORM,event_reference)
-    if (account is None or account.user_id!=user_id or event is None
-        or event.account_id!=account.account_id or event.type!='transfer_out' or event.status!='completed'):
-        raise BankError('未找到当前本人账户的已完成转账事实','EXTERNAL_EVIDENCE_INVALID',409)
-    now=await business_now(db,account.account_id)
-    if as_utc(event.timestamp,legacy_utc=True)>now:
-        raise BankError('未来流水不能用于完成外部依赖','EXTERNAL_EVIDENCE_INVALID',409)
-    return {'event_reference':event.tx_id,'account_id':account.account_id,'type':event.type,
-        'status':'completed','occurred_at':utc_iso(as_utc(event.timestamp,legacy_utc=True)),
-        'operation_id':event.operation_id,'source':'bank_ledger'}

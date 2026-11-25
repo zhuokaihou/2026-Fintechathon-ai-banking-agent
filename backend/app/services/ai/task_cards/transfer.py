@@ -25,7 +25,7 @@ from ....models.nova_task import NovaMessageReceiptORM, NovaSessionORM
 from ...bank.nova_transfer_facts import RECIPIENT_CHOICES, known_recipients
 from ...audit.spans import audited
 from ...orchestration import cancel_task, create_transfer_task, modify_task, task_snapshot
-from ..nlu import PHONE
+from ....domain.phone import PHONE
 from ..scheduled_funding import fund_transfer_task
 from .base import CardContext, TaskCardError
 

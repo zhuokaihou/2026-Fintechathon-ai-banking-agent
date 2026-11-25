@@ -4,7 +4,7 @@ from pathlib import Path
 from copy import deepcopy
 from datetime import date, timedelta
 import pytest
-from backend.app.domain.wealth_analytics import metrics,correlation,concentration
+from backend.app.domain.wealth_analytics import metrics,concentration
 from backend.app.domain.wealth import purchase,redeem
 from backend.app.services.bank.wealth_provider import normalize_history
 from backend.app.services.bank.wealth_research import validate
@@ -12,7 +12,7 @@ from backend.app.schemas.wealth import InvestmentCommand,WealthResearchQuery
 
 # 只保留覆盖产品在用代码的用例：收益分析和交易/研究数据的格式边界。知识库语料、离线正则对话、
 # 规则配置推荐和导入解析已随旧链路删除。
-_LIVE_OPS={'analytics':None,'safety':{'command_schema','research_schema','history','dataset'}}
+_LIVE_OPS={'analytics':{'metrics','purchase','redeem','concentration'},'safety':{'command_schema','research_schema','history','dataset'}}
 CASES=[c for c in json.loads((Path(__file__).parents[1]/'fixtures/wealth_v12_eval.json').read_text(encoding='utf-8'))
        if c['category'] in _LIVE_OPS and (_LIVE_OPS[c['category']] is None or c['expected']['op'] in _LIVE_OPS[c['category']])]
 
@@ -33,7 +33,6 @@ def test_rule_evaluation(case):
         elif op=='redeem':
             result=redeem(spec['units'],spec['nav'],spec['rate'],lot_units=spec['lot_units'],lot_cost_fen=spec['cost'])
             for k,v in spec['result'].items(): assert getattr(result,k)==v
-        elif op=='correlation': assert correlation(history(spec['a']),history(spec['b']))[spec['field']]==spec['value']
         elif op=='concentration': assert concentration(spec['holdings'])['overconcentrated_families']==spec['families']
     elif kind=='safety':
         # Typed boundaries reject unknown tools, credential fields and malformed financial values.

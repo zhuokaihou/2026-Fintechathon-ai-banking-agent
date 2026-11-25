@@ -84,23 +84,21 @@ class ServerReads:
                 current=await self.bank.assets(self.user)
                 day=datetime.fromisoformat(current['business_at']).astimezone(ZoneInfo('Asia/Shanghai')).date()
                 return [{**row,'purchase_open':(day-date(2026,9,30)).days%row['rules'].get('open_interval_days',1)==0} for row in cached]
-            if hasattr(self.bank,'call'):
-                references=getattr(self.index,'policy_references',{})
-                body={'subject_user_id':self.user,'facts_only':True,'policy_references':bool(references)}
-                if self.product_ids is not None:body['product_ids']=self.product_ids
-                from ...integrations.bank_api import BankApiError
-                try:rows=await self.bank.call('POST','/catalog',body)
-                except BankApiError as error:raise CandidateError(error.code,error.status_code) from error
-                for row in rows:
-                    if 'execution_policy_sha256' not in row:continue
-                    code=row['product_id'];binding=references.get(code)
-                    actual=row.pop('execution_policy_sha256')
-                    row['rules']['execution_policy']=binding[1] if binding and binding[0]==actual else None
-                if self.product_ids is None and scope.get('dataset_key','').startswith('real-public-paper-v1:'):
-                    self.frozen_catalogues[key]=rows
-                    type(self).catalogue_reads+=1
-                return rows
-            return await self.bank.products(self.user)
+            references=getattr(self.index,'policy_references',{})
+            body={'subject_user_id':self.user,'facts_only':True,'policy_references':bool(references)}
+            if self.product_ids is not None:body['product_ids']=self.product_ids
+            from ...integrations.bank_api import BankApiError
+            try:rows=await self.bank.call('POST','/catalog',body)
+            except BankApiError as error:raise CandidateError(error.code,error.status_code) from error
+            for row in rows:
+                if 'execution_policy_sha256' not in row:continue
+                code=row['product_id'];binding=references.get(code)
+                actual=row.pop('execution_policy_sha256')
+                row['rules']['execution_policy']=binding[1] if binding and binding[0]==actual else None
+            if self.product_ids is None and scope.get('dataset_key','').startswith('real-public-paper-v1:'):
+                self.frozen_catalogues[key]=rows
+                type(self).catalogue_reads+=1
+            return rows
         if suffix=='contexts':return await self.bank.call('POST','/contexts',{'subject_user_id':self.user})
         if suffix=='assessments/current':
             row=await latest_assessment(self.db,self.user)
@@ -113,7 +111,7 @@ class JointFacts(BankPortfolioFacts):
     frozen_offers={}
     async def quote_cards(self,user_id,group,index):
         codes=sorted({s.product_id for card in group.items for s in card.share_classes})
-        if codes and hasattr(self.transport.bank,'selected_products'):
+        if codes:
             rows=await self.transport.bank.selected_products(user_id,codes)
             old_ids=self.transport.product_ids
             self.transport.product_ids=codes;self.transport.selected_response=rows
@@ -156,9 +154,7 @@ class JointFacts(BankPortfolioFacts):
         # lack a version need protected product resolution; do not scan the
         # full directory merely to value an empty or small holding set.
         unresolved=sorted({l['product_id'] for l in raw['lots'] if l.get('product_version') is None})
-        if hasattr(self.transport.bank,'selected_products'):
-            products=await self.transport.bank.selected_products(user_id,unresolved)
-        else:products=await self.transport.bank.products(user_id)
+        products=await self.transport.bank.selected_products(user_id,unresolved)
         return self._bundle(raw,assessment,contexts,products)
     async def read_from_current(self,user_id):
         # Used only by _facts between fresh current reads. This bundle is

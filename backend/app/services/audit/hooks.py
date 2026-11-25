@@ -174,12 +174,7 @@ def bulk_mutation(state):
         if getattr(result, "rowcount", None) == 0:
             return result
         if len(candidates) == 1 and not all(candidates[0].get(c.name) is not None for c in table.primary_key.columns):
-            try:
-                candidates[0].update(zip([c.name for c in table.primary_key.columns], result.inserted_primary_key))
-            except Exception:
-                # Inserts with explicit RETURNING may not expose this property.
-                # Current business inserts supply their stable primary key.
-                pass
+            candidates[0].update(zip([c.name for c in table.primary_key.columns], result.inserted_primary_key))
         for values, before in zip(candidates, previous):
             if not all(values.get(c.name) is not None for c in table.primary_key.columns):
                 raise ValueError("Audited bulk inserts require a stable primary key")

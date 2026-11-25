@@ -189,6 +189,3 @@ class NemoScopeAdapter:
                 explanation.llm_calls.clear()
 
 
-async def classify(request: ScopeRequest, classifier_callback: Classifier) -> ScopeDecision:
-    """Convenience entry; reuse NemoScopeAdapter for normal multi-request use."""
-    return await NemoScopeAdapter().classify(request, classifier_callback)

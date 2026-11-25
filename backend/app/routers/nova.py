@@ -21,7 +21,6 @@ from ..services.ai import voice_reply
 from ..services.ai import history_scope
 from ..services.ai import debug_trace, perf_timing
 from ..services.ai.llm import LLMError
-from ..services.ai.nlu import UnderstandingError
 from ..services.ai.transfer_manager import ManagerError
 from ..services.ai import task_cards
 from ..services.ai.nova_session_view import get_session
@@ -337,18 +336,6 @@ def _is_card_error(error: Exception) -> bool:
     return isinstance(getattr(error, "code", None), str) and isinstance(getattr(error, "message", None), str)
 
 
-@router.get("/task-sessions/{session_id}/cards/{card_type}/{card_id}")
-async def read_task_card(session_id: str, card_type: str, card_id: str,
-                         current_user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict:
-    try:
-        await bank_conversations.get(db, current_user["user_id"], session_id)
-        return await task_cards.user_read(_card_context(db, current_user, session_id, uuid4().hex), card_type, card_id)
-    except Exception as error:
-        if not _is_card_error(error):
-            raise
-        raise _transfer_error(error) from error
-
-
 @router.post("/task-sessions/{session_id}/cards/{card_type}/{card_id}/changes")
 async def change_task_card(session_id: str, card_type: str, card_id: str, request: TaskCardChangeRequest,
                            current_user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict:
@@ -403,7 +390,7 @@ async def chat(request: ChatRequest, current_user: dict = Depends(get_current_us
             return reply
     except LLMError as error:
         raise HTTPException(status_code=503, detail=_error_detail(error)) from None
-    except (ManagerError, UnderstandingError, TaskError, BankApiError, BankError,
+    except (ManagerError, TaskError, BankApiError, BankError,
             bank_conversations.ConversationError) as error:
         await db.rollback()
         raise _transfer_error(error) from error
@@ -428,7 +415,7 @@ async def chat_stream(request: ChatRequest, current_user: dict = Depends(get_cur
         #取出历史对话，request验证码信息脱敏
         with perf_timing.span("准备会话与历史 _prepare"):
             request, history, full_history = await _prepare(request, current_user["user_id"], db)
-    except (ManagerError, UnderstandingError, TaskError, BankApiError, BankError,
+    except (ManagerError, TaskError, BankApiError, BankError,
             bank_conversations.ConversationError) as error:
         perf_timing.deactivate(timing_tokens)
         await db.rollback()

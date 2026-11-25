@@ -15,31 +15,6 @@ def directory():
              {'基金代码':'000009','基金简称':'已移除货币','基金类型':'货币型'}]}
 
 
-@pytest.mark.asyncio
-async def test_directory_full_pagination_unknown_idempotency_and_injection(store, http_store):
-    async with store() as db:
-        assert (await funds.import_directory(db, directory()))['source_count'] == 26
-        assert (await funds.import_directory(db, directory()))['retained_count'] == 26
-        assert (await funds.search(db, page=2, page_size=20))['items'][0]['code'] == directory()['records'][20]['基金代码']
-        assert (await funds.search(db, '000003'))['items'][0]['fund_type'] == '未知'
-        assert (await funds.search(db, '%'))['total'] == 0
-        assert (await funds.search(db, '债券基金'))['total'] == 25
-        assert (await funds.search(db, '999999'))['total'] == 0
-        with pytest.raises(ValueError,match='PROJECT_POOL'):await funds.detail(db,'999999')
-        assert (await funds.search(db, '找几只货币型基金'))['total'] == 0
-        assert (await funds.search(db, '契约样本26'))['total'] == 1
-        assert (await funds.search(db, '不存在债券基金'))['total'] == 0
-        before = await db.scalar(select(func.count()).select_from(funds.Directory))
-        malformed = directory(); malformed['records'].append(malformed['records'][0])
-        with pytest.raises(ValueError): await funds.import_directory(db, malformed)
-        assert await db.scalar(select(func.count()).select_from(funds.Directory)) == before
-    client, _, _ = http_store
-    result = await client.post('/api/v1/wealth/funds/search', json={'query': '000003'})
-    assert result.status_code == 200 and result.json()['items'][0]['trade_eligible'] is False
-    assert (await client.post('/api/v1/wealth/funds/search', json={'subject_user_id': 'U2'})).status_code == 422
-    assert (await client.post('/api/v1/wealth/funds/detail', json={'code': '../env'})).status_code == 422
-
-
 class Provider:
     version = 'contract-fake'
     def __init__(self, fail=False): self.fail = fail; self.calls = 0

@@ -61,7 +61,9 @@ def test_every_writable_control_is_readable_on_its_card(model, field, control):
 
 def test_frontend_copy_matches_backend_definition():
     copy = json.loads((ROOT / "frontend/src/components/Wealth/formOptions.json").read_text(encoding="utf-8"))
-    assert copy == form.all_options()
+    expected = {control: {"label": label, "choices": [{"value": value, "label": text} for value, text in options.items()]}
+                for control, (label, options) in form.CONTROLS.items()}
+    assert copy == expected
 
 
 def test_candidates_carry_the_pool_name_shown_on_the_card():

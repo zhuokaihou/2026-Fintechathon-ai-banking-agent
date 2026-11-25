@@ -172,7 +172,7 @@ def test_wealth_query_nodes_get_read_tools_but_not_card_tools():
     catalog = describe_capabilities(set(nova.TOOL_REGISTRY))
     allowed = set(nova.TOOL_REGISTRY)
     query = _tools_for({'kind': 'query', 'domains': ['wealth']}, catalog, allowed)
-    assert wealth_read_tools.READ_TOOL_NAMES <= query
+    assert set(wealth_read_tools.READ_TOOLS) <= query
     assert 'manage_task_card' not in query
     prepare = _tools_for({'kind': 'prepare', 'domains': ['wealth']}, catalog, allowed)
     assert 'manage_task_card' in prepare

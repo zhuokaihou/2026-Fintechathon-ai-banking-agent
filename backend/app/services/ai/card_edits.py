@@ -80,10 +80,7 @@ async def record(ctx, card_type: str, card_id: str, before: dict | None, after: 
 
 
 async def pending(ctx) -> list[dict]:
-    try:
-        _, data = await task_flow.load(ctx)
-    except Exception:
-        return []
+    _, data = await task_flow.load(ctx)
     return [item for item in data.get(KEY, []) if isinstance(item, dict) and item.get("changes")]
 
 

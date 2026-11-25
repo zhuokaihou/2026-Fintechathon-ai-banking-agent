@@ -319,10 +319,7 @@ async def _verified_inputs(db, user_id, portfolio_id, request, bank, source):
     # below still rejects unavailable or changed selected products explicitly.
     relevant = sorted({p['product_id'] for p in plan['selected_positions']} |
                       {p['product_id'] for p in snapshot['positions']})
-    if hasattr(bank, 'selected_products'):
-        products = await bank.selected_products(user_id, relevant)
-    else:
-        products = await bank.products(user_id)
+    products = await bank.selected_products(user_id, relevant)
     real_accounts = {a['account_id']: a for a in facts['cash'] if a['account_type'] != 'credit'}
     if facts['context_id'] != plan['context_id'] or set(snapshot['account_ids']) != set(real_accounts):
         reject('整体资产范围与当前银行环境不一致', 'ACCOUNT_CONTEXT_MISMATCH', 409)

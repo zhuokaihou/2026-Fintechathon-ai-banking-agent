@@ -87,33 +87,3 @@ async def test_visible_final_and_persisted_history_share_grounded_text(db, monke
         await client_model.aclose()
 
 
-@pytest.mark.asyncio
-async def test_current_knowledge_replaces_old_flow_without_modifying_history(db):
-    old = wealth_knowledge.documents([])
-    for row in old:
-        if row['source_type'] == 'project':
-            db.add(WealthKnowledgeORM(document_id=row['document_id'], content=row['content'],
-                                     metadata_json={k: v for k, v in row.items() if k != 'content'}))
-    await db.commit()
-    stored = (await db.get(WealthKnowledgeORM, 'K-P1')).content
-    results = await wealth_knowledge.retrieve(db, '本人确认统一验证码验证，模拟即时申购赎回到账', as_of='2026-10-22', limit=6)
-    assert results and all(row['document_id'].startswith('KP-20261022-') for row in results)
-    assert any('TOTP' in row['excerpt'] for row in results)
-    assert (await db.get(WealthKnowledgeORM, 'K-P1')).content == stored
-    assert await db.scalar(select(func.count()).select_from(WealthKnowledgeORM)) == 5
-
-
-@pytest.mark.asyncio
-async def test_wrong_dataset_expired_future_and_tampered_documents_do_not_become_evidence(db):
-    base = {'title': '唯一专有检索词', 'source_type': 'real_fund_summary', 'dataset_key': 'current',
-            'valid_from': '2026-10-01', 'valid_until': None, 'content_hash': wealth_knowledge.fingerprint('唯一专有检索词债券')}
-    for key, changes in [('old-pool', {'dataset_key': 'old'}), ('expired', {'valid_until': '2026-10-21'}),
-                         ('future', {'valid_from': '2026-10-23'}), ('tampered', {'content_hash': 'wrong'}), ('valid', {})]:
-        from backend.app.security.knowledge_integrity import attest
-        metadata = attest(key, '唯一专有检索词债券', {**base, **changes, 'document_id': key})
-        db.add(WealthKnowledgeORM(document_id=key, content='唯一专有检索词债券', metadata_json=metadata))
-    await db.commit()
-    rows = await wealth_knowledge.retrieve(db, '唯一专有检索词', dataset_key='current', as_of='2026-10-22')
-    assert [row['document_id'] for row in rows] == ['valid']
-
-

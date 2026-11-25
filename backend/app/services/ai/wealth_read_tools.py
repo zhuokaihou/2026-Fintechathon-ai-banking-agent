@@ -276,30 +276,6 @@ READ_TOOLS = {
     'get_wealth_risk_assessment': (EmptyArguments, risk_assessment,
         '只读查询本人风险评估状态与等级（未评估、待确认、有效、已过期）。'),
 }
-READ_TOOL_NAMES = frozenset(READ_TOOLS)
-
-
-def trusted_product_ids(results: list[dict] | None) -> set[str]:
-    """Product codes returned by successful read-only wealth tools in this turn."""
-    ids: set[str] = set()
-    for entry in results or []:
-        if not isinstance(entry, dict):
-            continue
-        result = entry.get('result')
-        if entry.get('name') not in READ_TOOL_NAMES or not isinstance(result, dict) or result.get('error'):
-            continue
-        rows = [*result.get('products', []), *result.get('positions', [])]
-        if isinstance(result.get('product'), dict):
-            rows.append(result['product'])
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            if isinstance(row.get('product_id'), str):
-                ids.add(row['product_id'])
-            for share in row.get('share_classes', []) or []:
-                if isinstance(share, dict) and isinstance(share.get('product_id'), str):
-                    ids.add(share['product_id'])
-    return ids
 
 
 def wealth_read_tools() -> dict:

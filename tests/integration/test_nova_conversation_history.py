@@ -12,19 +12,7 @@ from backend.app.models.nova_conversation import NovaConversationMessageORM
 from backend.app.routers import nova as nova_router
 from backend.app.routers.bank_conversations import router as bank_router
 from backend.app.services.bank.nova_conversations import redact
-from backend.app.services.ai.transfer_manager import _extract
 from tests.integration.test_task_transfer_flow import db
-
-
-@pytest.mark.asyncio
-async def test_transfer_identifier_is_parsed_without_model_call():
-    class ForbiddenModel:
-        async def extract(self, *_args, **_kwargs):
-            raise AssertionError("sensitive transfer text reached the model")
-
-    fields = await _extract(ForbiddenModel(), "给李四手机号13900000002转100元", False)
-    assert fields["phone"] == "13900000002"
-    assert fields["amount_fen"] == 10000
 
 
 @pytest.mark.asyncio

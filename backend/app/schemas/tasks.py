@@ -122,18 +122,6 @@ class StateEventView(BaseModel):
     timestamp: datetime
 
 
-class ChatTaskCreate(BaseModel):
-    request_id: str = Field(min_length=8, max_length=64)
-    operation_id: str = Field(min_length=8, max_length=64)
-    message: str = Field(min_length=1, max_length=500)
-
-    session_id: str | None = Field(default=None, min_length=8, max_length=64)
-    session_version: int = Field(default=0, ge=0)
-    candidate_id: str | None = Field(default=None, max_length=64)
-    task_id: str | None = Field(default=None, max_length=40)
-    state_version: int | None = Field(default=None, ge=1)
-
-
 class CandidateView(BaseModel):
     candidate_id: str
     kind: Literal["recipient", "payer"]

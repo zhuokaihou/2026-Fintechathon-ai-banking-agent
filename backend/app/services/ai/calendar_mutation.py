@@ -12,11 +12,6 @@ from ..calendar import events, reads
 from .card_subscription_tools import CardTaskError, _owned_session
 
 
-CHANGE_FIELDS = ('title', 'start_date', 'start_time', 'end_date', 'end_time', 'location', 'description')
-FILTER_FIELDS = ('match_title', 'match_date', 'match_time', 'match_date_from', 'match_date_to',
-                 'match_time_from', 'match_time_to', 'event_ids')
-
-
 def _snapshot(row: CalendarEventORM) -> dict:
     return {'updated_at': utc_iso(events.utc(row.updated_at)), 'starts_at': utc_iso(events.utc(row.starts_at)),
             'ends_at': utc_iso(events.utc(row.ends_at)) if row.ends_at else None,

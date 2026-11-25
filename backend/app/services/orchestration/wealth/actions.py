@@ -126,13 +126,11 @@ class _Action:
                 codes = [p['product_id']]
             else:
                 codes = None
-            if codes is not None and hasattr(self.bank, 'selected_products'):
+            if codes is not None:
                 self.catalog = await self.bank.selected_products(self.user_id, codes)
-            elif hasattr(self.bank, 'call'):
+            else:
                 self.catalog = await self.bank.call('POST', '/catalog', {
                     'subject_user_id': self.user_id, 'facts_only': True, 'policy_references': True})
-            else:
-                self.catalog = await self.bank.products(self.user_id)
         return self.catalog
 
     def clarify(self, field, reason, options=None):
@@ -449,7 +447,7 @@ async def _persist(ctx, key, digest):
 
 @audited("wealth")
 async def dispatch(db, user_id, bank, request, handlers=None, portfolio_source=None):
-    if request.action in {'recommend_products', 'show_product_detail'} and hasattr(bank, 'call'):
+    if request.action in {'recommend_products', 'show_product_detail'}:
         from ..wealth_portfolio_joint import BrowsingBankReads
         bank = BrowsingBankReads(bank)
     # External bank scope is always checked before replay or object lookup.

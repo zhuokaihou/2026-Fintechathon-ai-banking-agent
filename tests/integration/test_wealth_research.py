@@ -6,7 +6,7 @@ from tests.integration.test_wealth_bank import store,http_store,assess
 from backend.app.models import AccountORM
 from backend.app.models.wealth_research import WealthDatasetORM
 from backend.app.models.wealth import WealthPlanORM,WealthOrderORM
-from backend.app.domain.wealth_analytics import metrics, correlation, concentration
+from backend.app.domain.wealth_analytics import metrics, concentration
 from backend.app.services.bank import wealth_research as research, wealth_service as bank
 from backend.app.services.bank.transfer_service import BankError
 

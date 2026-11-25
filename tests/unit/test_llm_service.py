@@ -8,7 +8,7 @@ import pytest
 import pytest_asyncio
 from pydantic import BaseModel, ConfigDict
 
-from backend.app.services.ai import bills, nlu
+from backend.app.services.ai import bills
 from backend.app.services.ai.llm import LLMError, LLMService, get_mode, get_settings
 
 
@@ -48,12 +48,12 @@ def test_only_one_key_enables_every_module(monkeypatch):
     for name in ("TRANSFER_NLU_MODE", "BILL_NLU_MODE", "WEALTH_NLU_MODE"):
         monkeypatch.setenv(name, "offline")
     settings = get_settings()
-    assert settings.mode == get_mode() == nlu.NLUEngine().mode == "model"
+    assert settings.mode == get_mode() == "model"
     assert settings.base_url == "https://api.deepseek.com"
     assert settings.model == "deepseek-flash"
     assert "test-secret" not in repr(settings)
     monkeypatch.setenv("LLM_MODE", "offline")
-    assert get_mode() == nlu.NLUEngine().mode == "offline"
+    assert get_mode() == "offline"
 
 
 @pytest.mark.parametrize("key", ["", "  ", "your-api-key", "your-api-key-here", "placeholder", "替换为你的密钥"])
@@ -291,19 +291,6 @@ async def test_pool_change_and_close_preserve_in_flight_request(service, monkeyp
     await closing
     assert result.data == "有效文本" and pool.is_closed
     assert client._client is None
-
-
-@pytest.mark.asyncio
-async def test_injected_nlu_does_not_require_provider_configuration(monkeypatch):
-    monkeypatch.setenv("LLM_MODE", "offline")
-    monkeypatch.setenv("LLM_BASE_URL", "https://[broken")
-
-    class RecordedModel:
-        async def extract(self, *args):
-            return {"intent": "transfer", "recipient": "李四", "amount_text": "300元"}
-
-    result = await nlu.NLUEngine(RecordedModel()).extract("给李四转300元", {})
-    assert result.recipient == "李四"
 
 
 @pytest.mark.asyncio

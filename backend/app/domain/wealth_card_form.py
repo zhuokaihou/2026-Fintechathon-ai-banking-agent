@@ -57,7 +57,3 @@ def form_options(kind: str | None) -> dict:
             for control in KIND_CONTROLS.get(kind or "", ())}
 
 
-def all_options() -> dict:
-    """全部控件，供与前端副本核对。"""
-    return {control: {"label": label, "choices": [{"value": value, "label": text} for value, text in options.items()]}
-            for control, (label, options) in CONTROLS.items()}

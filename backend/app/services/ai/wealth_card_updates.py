@@ -1,7 +1,6 @@
 """NOVA 理财工具把一条已核验的意图落到理财卡片上：推进、回退、恢复与放弃、产品匹配、沿用卡片选择，以及写入卡片数据。"""
 from copy import deepcopy
 import hashlib
-import re
 from ...models.wealth import WealthConversationORM
 from ...domain.time import utc_now
 from . import wealth_steps
@@ -211,17 +210,6 @@ def _selected_for_read(turn, intent, prior):
             reject('已选产品版本已变化，请在原候选中重新核对。', 'STALE_PRODUCT_SELECTION')
         refs.append({'product_id': p['product_id'], 'product_version': p['product_version'], 'name': matches[0]['name']})
     return refs
-
-
-def _auto_prepare(intent, command, refs):
-    # Complete explicit, unambiguous parameters may advance read/precheck
-    # steps. This flag never authorizes confirm, verify or execute.
-    amounts_complete = (refs and intent.amounts_yuan and len(command['amounts_yuan']) == len(refs)
-                        and all(v is not None and re.fullmatch(r'\d+(?:\.\d{1,2})?', v) and float(v) > 0
-                                for v in command['amounts_yuan']))
-    return bool(amounts_complete
-                or (intent.kind == 'planning' and refs and intent.cash_yuan is not None)
-                or (intent.kind == 'redeem' and refs and intent.redemption_value is not None))
 
 
 def _returns_reply(performance):
