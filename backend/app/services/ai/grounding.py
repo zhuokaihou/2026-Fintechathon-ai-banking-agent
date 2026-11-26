@@ -584,7 +584,9 @@ def ground_reply(reply: dict, message: str, request_id: str | None = None) -> di
               'planned': '尚未执行', 'cancelled': '已取消'}
     lines = [f'步骤 {index}：{labels.get(node.get("status"), "状态待核对")}。'
              for graph in reply.get('task_graphs') or []
-             for index, node in enumerate(graph.get('nodes') or [], 1)]
+             for index, node in enumerate(graph.get('nodes') or [], 1)
+             if not text or node.get('status') in {'failed', 'skipped'} or
+             (node.get('status') == 'waiting_user' and not node.get('task_ids'))]
     if lines:
         text += ('\n\n' if text else '') + '\n'.join(lines)
     if not text:

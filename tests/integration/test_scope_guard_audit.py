@@ -88,9 +88,11 @@ async def scope_http(tmp_path, monkeypatch):
         return LLMResult(state['answer'], {'provider':'deepseek','model':'scope-fake','usage':{'total_tokens':1}})
     async def runtime(message,history,*,context,model=None,on_event=None,card_edits=None,scope_gate=None):
         # 与真实运行时同一约定：规划可与护栏并行，交接业务前必须等护栏放行。
-        if scope_gate is not None and (blocked := await scope_gate()) is not None:
-            raise nova_runtime.ScopeBlocked(blocked)
-        handoffs.append({'message':message,'history':history,'context':context})
+        notice = await scope_gate() if scope_gate is not None else None
+        if notice is not None and 'reply' in notice:
+            raise nova_runtime.ScopeBlocked(notice)
+        handoffs.append({'message':message,'history':history,'context':context,
+                         'scope_note':notice.get('scope_note') if notice else None})
         return {'reply':'隔离测试只记录业务交接。','mode':'model','tool_calls':[]}
     async def voice(message,result,request_id=None):
         voice_calls.append((message,result['reply'],request_id))
@@ -180,6 +182,11 @@ async def test_non_off_topic_keeps_original_and_server_history(scope_http,value)
     assert 'FORGED_CLIENT_HISTORY' not in json.dumps(f['calls'],ensure_ascii=False)
     events=await scope_events(f)
     expected='pass_original' if value.action=='clarify' else 'pass_with_note'
+    note = f['handoffs'][0]['scope_note']
+    assert (note is not None) == (expected == 'pass_with_note')
+    if note is not None:
+        assert note['reason'] == value.reason
+        assert 'PRIVATE_INTERNAL_EXPLANATION' not in response.text
     assert len(events)==1 and events[0]['facts']['decision']==expected
     assert events[0]['facts']['decision_type']==value.action
     assert events[0]['facts']['reason_code']==value.reason

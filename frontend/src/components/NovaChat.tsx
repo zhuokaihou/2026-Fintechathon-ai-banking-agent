@@ -25,6 +25,7 @@ import NovaPaymentRequestCard from './NovaPaymentRequestCard';
 import NovaBillCard from './NovaBillCard';
 import {getNovaBillResults,getNovaWealthViews,type NovaWealthProductView,getNovaTaskGraphs,type NovaBillResult,type BillResultTarget,type NovaTaskGraph as TaskGraph} from '../services/nova';
 import NovaTaskGraph from './NovaTaskGraph';
+import NovaTurnAudit from './NovaTurnAudit';
 import { getNovaBillActions, type NovaBillAction, type NovaPromptRequest } from '../services/nova';
 import { formatYuanText } from '../utils/money';
 import { streamNova, continueNovaTaskSpace, getNovaVoiceReply, getNovaTaskSession, listNovaConversations, createNovaConversation, getNovaConversation, NovaConversation, NovaMessage, NovaReply, NovaPageContext, NovaStreamEvent, NovaTransferTask, NovaTaskRequest, NovaTaskSession, NovaCollectionCard as CollectionCard, NovaChatCardTask, NovaChatSubscriptionTask, NovaChatCalendarTask, NovaChatShopTask, NovaChatScheduledTask, NovaPaymentRequestTask, NovaChatContactTask } from '../services/nova';
@@ -980,6 +981,8 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
               {speech.error?.id===(entry.request_id??`message-${index}`)&&<small role="alert">{speech.error.message}</small>}
               {voiceReplyError?.id===(entry.request_id??`message-${index}`)&&<small role="alert">{voiceReplyError.message}</small>}
             </div>}
+            {entry.role === 'assistant' && entry.content && !entry.streaming && activeConversationId && entry.request_id &&
+              <NovaTurnAudit key={activeConversationId+':'+entry.request_id} sessionId={activeConversationId} requestId={entry.request_id} />}
             {entry.streaming && <p className="hint" role="status">{entry.status ? `${entry.status}…` : entry.content ? '▍' : '正在理解你的需求…'}</p>}
             {entry.details && <small>{entry.details.mode === 'offline' ? '离线规则' : '模型回答'}{visibleToolCalls(entry.details).length > 0 && ` · 处理记录 ${visibleToolCalls(entry.details).length} 项`}</small>}
             {entry.details?.grounding && <small className="hint">{({

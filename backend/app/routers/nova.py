@@ -6,13 +6,14 @@ from datetime import datetime
 from uuid import uuid4
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Path
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..middleware.auth import get_current_user
 from ..database.connection import get_db
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from ..schemas.nova import PageContext
 from ..services.ai.nova_tools import ToolContext
@@ -29,6 +30,7 @@ from ..services.ai.calendar_tools import update_chat_calendar_task
 from ..services.ai.calendar_mutation import confirm_calendar_task
 from ..services.ai.card_subscription_tools import CardTaskError
 from ..models.nova_task import NovaSessionORM
+from ..models.nova_conversation import NovaConversationORM
 from ..integrations.bank_api import BankApiError, get_bank_api
 from ..services.orchestration import TaskError
 from ..services.bank.transfer_service import BankError
@@ -159,9 +161,35 @@ async def _attach_state(user_id: str, db: AsyncSession, session_id: str, request
     if wealth_cards:
         reply = {**reply, "wealth_cards": wealth_cards}
     from ..services.bank import nova_bill_results, nova_wealth_views
+    if 'task_graphs' in reply:
+        from ..services.ai import task_graph_status
+        reply = {**reply, 'task_graphs': [task_graph_status.for_client(graph) for graph in reply['task_graphs']]}
     return {**reply, "bill_result_cards": await nova_bill_results.save(
         db, user_id, session_id, request_id, reply),
         "wealth_product_views": await nova_wealth_views.save(db, user_id, session_id, request_id, reply)}
+
+
+@router.get('/conversations/{session_id}/replies/{request_id}/audit-trace')
+async def conversation_reply_audit(session_id: str, request_id: str = Path(min_length=1, max_length=64),
+                                   user: dict = Depends(get_current_user),
+                                   db: AsyncSession = Depends(get_db)):
+    """Resolve a saved turn's server-generated trace scoped to its authenticated owner."""
+    from ..models.audit_event import AuditEventORM
+    from ..services.audit.query import query_events
+    owner = user['user_id']
+    conversation = await db.get(NovaConversationORM, session_id)
+    if conversation is None or conversation.user_id != owner:
+        raise HTTPException(404, detail={'code': 'CONVERSATION_NOT_FOUND', 'message': '会话不存在'})
+    trace_id = await db.scalar(select(AuditEventORM.trace_id).where(
+        AuditEventORM.subject_user_id == owner,
+        AuditEventORM.action == 'nova.turn_saved',
+        AuditEventORM.source_ref == bank_conversations.turn_audit_reference(session_id, request_id),
+    ))
+    if trace_id is None:
+        raise HTTPException(404, detail={'code': 'TURN_TRACE_NOT_FOUND', 'message': '这条回复没有可查看的处理记录。'})
+    page = await query_events(db, owner, trace_id=trace_id, view='business', limit=50)
+    page['items'].reverse()
+    return JSONResponse(jsonable_encoder(page), headers={'Cache-Control': 'no-store'})
 
 
 @router.post('/conversations/{session_id}/replies/{request_id}/voice')
@@ -563,7 +591,7 @@ async def continue_task_space(session_id: str, request: TaskSpaceContinue,
 async def task_graphs(session_id: str, current_user: dict = Depends(get_current_user),
                       db: AsyncSession = Depends(get_db)) -> list[dict]:
     from ..services.bank import nova_task_graphs
-    from ..services.ai import task_graph, task_graph_status
+    from ..services.ai import task_graph_status
     try:
         graphs = await nova_task_graphs.graphs(db, current_user['user_id'], session_id)
         if not graphs:
@@ -571,7 +599,7 @@ async def task_graphs(session_id: str, current_user: dict = Depends(get_current_
         # Status follows the cards' live state, including cancellations made on the cards.
         states = await task_graph_status.card_states(ToolContext(current_user['user_id'], db, PageContext(),
                                                                  session_id=session_id))
-        return [task_graph_status.derive(task_graph.public(graph), states) for graph in graphs]
+        return [task_graph_status.for_client(task_graph_status.derive(graph, states)) for graph in graphs]
     except bank_conversations.ConversationError as error:
         raise HTTPException(error.status_code, detail={'code': 'CONVERSATION_NOT_FOUND', 'message': error.message}) from error
 

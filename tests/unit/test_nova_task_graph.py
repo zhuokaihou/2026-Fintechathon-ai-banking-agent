@@ -678,8 +678,17 @@ async def test_graph_follows_a_card_cancelled_after_the_turn(context, monkeypatc
         'n1': [PlannedCall(name='get_bill_analysis', arguments={})],
         'n2': [PlannedCall(name='manage_task_card', arguments={'action': 'create', 'card_type': 'transfer'})],
         'n5': [PlannedCall(name='manage_task_card', arguments={'action': 'create', 'card_type': 'calendar'})]})
-    result = await nova_runtime.chat("看账单，给张三转账，周五聚餐记日程", [], model=model, context=context)
+    events = []
+
+    async def on_event(event):
+        events.append(event)
+
+    result = await nova_runtime.chat("看账单，给张三转账，周五聚餐记日程", [], model=model,
+                                     context=context, on_event=on_event)
     assert statuses(only(result))["n2"] == "waiting_user" and statuses(only(result))["n4"] == "blocked"
+    streamed = [event["graphs"][0] for event in events if event["type"] == "plan"]
+    assert streamed and any(node.get("task_ids") == ["T1"] for graph in streamed for node in graph["nodes"])
+    assert all("tools" not in node and "error_reason" not in node for graph in streamed for node in graph["nodes"])
 
     stored = (await nova_task_graphs.graphs(context.db, "u1", "graph-session"))[0]
     assert {n["id"]: n.get("task_ids", []) for n in stored["nodes"]}["n2"] == ["T1"]
@@ -690,6 +699,15 @@ async def test_graph_follows_a_card_cancelled_after_the_turn(context, monkeypatc
     assert statuses(refreshed)['n5'] == 'waiting_user' and refreshed['state'] == 'partially_cancelled'
     live['C1'] = {'type': 'calendar', 'state': 'done'}
     assert statuses(task_graph_status.derive(stored, live))['n5'] == 'done'
+
+    from backend.app.routers.nova import _attach_state, task_graphs
+    final = await _attach_state("u1", context.db, "graph-session", "r1", PageContext(), result)
+    history = await task_graphs("graph-session", {"user_id": "u1"}, context.db)
+    assert final["task_graphs"][0]["nodes"][1]["task_ids"] == ["T1"]
+    assert statuses(history[0])["n5"] == "done"
+    for graph in final["task_graphs"] + history:
+        assert "execution_mode" not in graph
+        assert all("tools" not in node and "error_reason" not in node for node in graph["nodes"])
 
 
 @pytest.mark.asyncio

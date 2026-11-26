@@ -80,8 +80,10 @@ async def _save(context: ToolContext, space: dict, on_event=None) -> dict:
         saved = await nova_task_graphs.save(context.db, context.user_id, context.session_id, context.request_id, space)
         await context.db.commit()
     if on_event is not None:
-        await on_event({'type': 'plan', 'graphs': [task_graph_status.derive(graph, None)
-                                                   for graph in task_graph.turn_graphs(saved)]})
+        await on_event({'type': 'plan', 'graphs': [
+            task_graph_status.for_client(task_graph_status.derive(graph, None))
+            for graph in task_graph.turn_graphs(saved)
+        ]})
     return saved
 
 

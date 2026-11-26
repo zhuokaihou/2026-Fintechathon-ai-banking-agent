@@ -64,3 +64,51 @@ async def test_bank_history_owner_scope_encryption_and_server_context(db, monkey
         assert (await client.get(f"/api/v1/bank/nova/conversations/{session_id}")).status_code == 404
         assert (await client.post("/api/v1/nova/chat", json={"message": "继续", "session_id": session_id})).status_code == 404
         assert (await client.get("/api/v1/bank/nova/conversations")).json() == []
+
+
+@pytest.mark.asyncio
+async def test_reply_trace_is_resolved_by_saved_turn_and_owner(db):
+    from backend.app.services.audit.context import execution
+    from backend.app.services.audit.writer import emit
+    from backend.app.services.bank import nova_conversations
+
+    app = FastAPI()
+    app.include_router(nova_router.router)
+    acting_user = {"user_id": "U1"}
+
+    async def current_user():
+        return acting_user
+
+    async def current_db():
+        yield db
+
+    app.dependency_overrides[get_current_user] = current_user
+    app.dependency_overrides[get_db] = current_db
+    session = (await nova_conversations.create(db, "U1"))["session_id"]
+    other_session = (await nova_conversations.create(db, "U1"))["session_id"]
+    old_request, shared_request = uuid4().hex, uuid4().hex
+    await nova_conversations.append_turn(db, "U1", session, old_request, "已有记录", "历史回复")
+
+    with execution(actor_id="U1", actor_type="user", subject_user_id="U1") as first_trace:
+        emit(action="agent.tool_policy", phase="decision", outcome="checked", domain="assistant")
+        await nova_conversations.append_turn(db, "U1", session, shared_request, "第一段", "第一段的回复")
+    with execution(actor_id="U1", actor_type="user", subject_user_id="U1") as second_trace:
+        await nova_conversations.append_reply(db, "U1", other_session, shared_request, "续接回复")
+    with execution(actor_id="U1", actor_type="user", subject_user_id="U1"):
+        await nova_conversations.append_turn(db, "U1", session, shared_request, "第一段", "重试结果")
+    page_url = f"/api/v1/nova/conversations/{session}/replies/{shared_request}/audit-trace"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        reply = await client.get(page_url)
+        assert reply.status_code == 200 and reply.headers["cache-control"] == "no-store"
+        events = reply.json()["items"]
+        assert events and {item["trace_id"] for item in events} == {first_trace.trace_id}
+        assert sum(item["action"] == "nova.turn_saved" for item in events) == 1
+        assert "第一段" not in reply.text and "重试结果" not in reply.text
+
+        other = await client.get(f"/api/v1/nova/conversations/{other_session}/replies/{shared_request}/audit-trace")
+        assert {item["trace_id"] for item in other.json()["items"]} == {second_trace.trace_id}
+
+        old = await client.get(f"/api/v1/nova/conversations/{session}/replies/{old_request}/audit-trace")
+        assert old.status_code == 404 and old.json()["detail"]["code"] == "TURN_TRACE_NOT_FOUND"
+        acting_user["user_id"] = "U2"
+        assert (await client.get(page_url)).status_code == 404

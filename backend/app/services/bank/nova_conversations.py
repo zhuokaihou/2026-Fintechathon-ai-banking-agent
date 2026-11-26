@@ -90,9 +90,28 @@ async def get(db: AsyncSession, user_id: str, session_id: str) -> dict:
          "request_id": item.request_id} for item in messages]}
 
 
+def turn_audit_reference(session_id: str, request_id: str) -> str:
+    digest = hashlib.sha256(f"{session_id}:{request_id}".encode()).hexdigest()
+    return "nova-turn:" + digest
+
+
+def _record_turn_audit(db: AsyncSession, user_id: str, session_id: str, request_id: str) -> None:
+    from ..audit.context import current
+    from ..audit.writer import add_to_session, event_data
+    context = current.get()
+    if context is None:
+        return
+    add_to_session(db, event_data(
+        action="nova.turn_saved", phase="result", outcome="committed", domain="assistant",
+        source_module="bank.nova_conversations", subject_user_id=user_id,
+        source_ref=turn_audit_reference(session_id, request_id), facts={"session_id": session_id},
+        context=context,
+    ))
+
+
 async def append_turn(db: AsyncSession, user_id: str, session_id: str,
                       request_id: str, message: str, reply: str) -> dict:
-    row = await db.get(NovaConversationORM, session_id)
+    row = await db.get(NovaConversationORM, session_id, with_for_update=True, populate_existing=True)
     if row is None or row.user_id != user_id:
         raise ConversationError()
     existing = await db.scalar(select(NovaConversationMessageORM).where(
@@ -114,13 +133,14 @@ async def append_turn(db: AsyncSession, user_id: str, session_id: str,
                                           request_id=request_id, role=role, sequence=sequence, position=position,
                                           content_ciphertext=_encrypt(content)))
     row.updated_at = datetime.now(timezone.utc)
+    _record_turn_audit(db, user_id, session_id, request_id)
     await db.commit()
     return _summary(row)
 
 
 async def append_reply(db: AsyncSession, user_id: str, session_id: str, request_id: str, reply: str) -> dict:
     """Record a NOVA reply that no user message started, such as continuing a task graph."""
-    row = await db.get(NovaConversationORM, session_id)
+    row = await db.get(NovaConversationORM, session_id, with_for_update=True, populate_existing=True)
     if row is None or row.user_id != user_id:
         raise ConversationError()
     existing = await db.scalar(select(NovaConversationMessageORM.message_id).where(
@@ -134,6 +154,7 @@ async def append_reply(db: AsyncSession, user_id: str, session_id: str, request_
                                       role="assistant", sequence=sequence, position=0,
                                       content_ciphertext=_encrypt(reply)))
     row.updated_at = datetime.now(timezone.utc)
+    _record_turn_audit(db, user_id, session_id, request_id)
     await db.commit()
     return _summary(row)
 
