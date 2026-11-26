@@ -4,7 +4,7 @@ import json
 import logging
 from datetime import datetime
 from uuid import uuid4
-from typing import AsyncIterator, Literal
+from typing import AsyncIterator, Callable, Coroutine, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.encoders import jsonable_encoder
@@ -41,6 +41,7 @@ from ..services.bank import nova_reference_context
 router = APIRouter(prefix="/api/v1/nova", tags=["nova"])
 logger = logging.getLogger(__name__)
 _running_turns: set[tuple[str, str, str]] = set()
+SSE_HEARTBEAT_SECONDS = 15
 
 
 class HistoryMessage(BaseModel):
@@ -504,6 +505,30 @@ def _sse(event: dict) -> str:
     return f"event: {event['type']}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
 
 
+async def _stream_events(queue: asyncio.Queue[dict | None], run: Callable[[], Coroutine[object, object, None]],
+                         *, opening: dict | None = None) -> AsyncIterator[str]:
+    if opening is not None:
+        yield _sse(opening)
+    task = asyncio.create_task(run())
+    try:
+        while True:
+            try:
+                async with asyncio.timeout(SSE_HEARTBEAT_SECONDS):
+                    event = await queue.get()
+            except TimeoutError:
+                # Keep the proxy connection open without emitting reply text or restarting the turn.
+                yield ": keep-alive\n\n"
+                continue
+            if event is None:
+                return
+            yield _sse(event)
+    finally:
+        # A disconnected client should not leave model calls or tool work running.
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 @router.post("/chat/stream")
 async def chat_stream(turn: tuple[ChatRequest, str] = Depends(_admit_chat_turn),
                       db: AsyncSession = Depends(get_db)) -> StreamingResponse:
@@ -585,18 +610,7 @@ async def chat_stream(turn: tuple[ChatRequest, str] = Depends(_admit_chat_turn),
             perf_timing.deactivate(tokens)
             await queue.put(None)
 
-    async def events():
-        task = asyncio.create_task(run())
-        try:
-            while (event := await queue.get()) is not None:
-                yield _sse(event)
-        finally:
-            # 客户端断开时停止后续模型调用和工具执行。
-            if not task.done():
-                task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-
-    return StreamingResponse(events(), media_type="text/event-stream",
+    return StreamingResponse(_stream_events(queue, run), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
@@ -655,18 +669,8 @@ async def continue_task_space(session_id: str, request: TaskSpaceContinue,
         finally:
             await queue.put(None)
 
-    async def events():
-        yield _sse({'type': 'resume', 'request_id': request_id})
-        task = asyncio.create_task(run())
-        try:
-            while (event := await queue.get()) is not None:
-                yield _sse(event)
-        finally:
-            if not task.done():
-                task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-
-    return StreamingResponse(events(), media_type="text/event-stream",
+    opening = {'type': 'resume', 'request_id': request_id}
+    return StreamingResponse(_stream_events(queue, run, opening=opening), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 

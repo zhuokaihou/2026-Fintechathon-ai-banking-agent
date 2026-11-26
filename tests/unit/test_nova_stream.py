@@ -1,4 +1,5 @@
 """NOVA 流式输出：模型 SSE 增量解析、工具循环事件与 /chat/stream 协议；不访问外网。"""
+import asyncio
 import json
 
 import httpx
@@ -7,6 +8,7 @@ from fastapi import FastAPI
 
 from backend.app.middleware.auth import create_access_token
 from backend.app.routers.bank_conversations import router as conversation_router
+from backend.app.routers import nova as nova_router
 from backend.app.routers.nova import router
 from backend.app.services.ai import nova
 from backend.app.services.ai.llm import LLMError, LLMService
@@ -94,6 +96,53 @@ def app_client():
     app.include_router(router)
     app.include_router(conversation_router)
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test')
+
+
+@pytest.mark.asyncio
+async def test_waiting_stream_emits_comments_without_restarting_or_altering_the_reply(monkeypatch):
+    monkeypatch.setattr(nova_router, 'SSE_HEARTBEAT_SECONDS', 0.01)
+    queue = asyncio.Queue()
+    release = asyncio.Event()
+    runs = 0
+
+    async def run():
+        nonlocal runs
+        runs += 1
+        await release.wait()
+        await queue.put({'type': 'status', 'text': '核对完成'})
+        await queue.put({'type': 'done', 'reply': '已保存的真实结果'})
+        await queue.put(None)
+
+    opening = {'type': 'resume', 'request_id': 'existing-request'}
+    stream = nova_router._stream_events(queue, run, opening=opening)
+    assert parse_events(await anext(stream)) == [opening]
+    assert await anext(stream) == ': keep-alive\n\n'
+    assert await anext(stream) == ': keep-alive\n\n'
+    assert runs == 1
+    release.set()
+    remaining = [chunk async for chunk in stream]
+    assert parse_events(''.join(remaining)) == [
+        {'type': 'status', 'text': '核对完成'},
+        {'type': 'done', 'reply': '已保存的真实结果'},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_waiting_stream_cancels_the_active_turn_after_disconnect(monkeypatch):
+    monkeypatch.setattr(nova_router, 'SSE_HEARTBEAT_SECONDS', 0.01)
+    queue = asyncio.Queue()
+    closed = asyncio.Event()
+
+    async def run():
+        try:
+            await asyncio.Future()
+        finally:
+            closed.set()
+
+    stream = nova_router._stream_events(queue, run)
+    assert await anext(stream) == ': keep-alive\n\n'
+    await stream.aclose()
+    assert closed.is_set()
 
 
 @pytest.mark.asyncio
