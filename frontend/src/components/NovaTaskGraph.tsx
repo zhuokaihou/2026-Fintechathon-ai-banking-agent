@@ -66,13 +66,18 @@ export default function NovaTaskGraph({ graphs, streaming }: { graphs: Graph[]; 
   const state = overall(graphs);
   const done = graphs.filter(graph => graph.state === 'completed').length;
   const single = graphs[0];
+  // 同一轮新建的多张图共用该轮的规划说明，内容相同时只显示一次。
+  const reasons = [...new Set(graphs.map(graph => graph.rationale?.trim()).filter(Boolean))];
+  const sharedReason = laned && reasons.length === 1 ? reasons[0] : undefined;
 
   return <details className={`nova-task-graph${changed && changed < total ? ' has-changes' : ''}`} open={open} onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>
       <span>任务规划 · {laned ? `${graphs.length} 个任务 · 共 ` : ''}{total} 步{!laned && single.version > 1 ? ` · 第 ${single.version} 版` : ''}{changed && changed < total ? ` · 本轮更新 ${changed} 步` : ''}</span>
       <span className={`nova-task-graph-outcome is-${state}`}>{laned && state !== 'completed' && done ? `已完成 ${done}/${graphs.length} · ` : ''}{STATE[state] ?? state}</span>
     </summary>
-    {laned
+    {sharedReason
+      ? <p className="nova-task-graph-rationale">{sharedReason}</p>
+      : laned
       ? graphs.some(graph => graph.rationale) && <ol className="nova-task-graph-rationale is-list">
         {graphs.map((graph, index) => graph.rationale && <li key={graph.graph_id}><b>{ORDINAL[index] ?? `${index + 1}.`}</b>{graph.rationale}</li>)}
       </ol>

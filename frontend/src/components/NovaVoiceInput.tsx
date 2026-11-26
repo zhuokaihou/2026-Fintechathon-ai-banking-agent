@@ -9,9 +9,11 @@ type Notice = { text: string; temporary?: boolean };
 type VoiceTextResult = 'draft' | 'sent' | 'queued' | 'too-long';
 type HeldControl = number | 'space';
 
-export default function NovaVoiceInput({ disabled, pushToTalk, onText, onBusy, onStart, children }: {
+export default function NovaVoiceInput({ disabled, pushToTalk, interruptible = false, onText, onBusy, onStart, children }: {
   disabled: boolean;
   pushToTalk: boolean;
+  /** NOVA 正在朗读回复：按住空格时优先打断朗读并开始收音。 */
+  interruptible?: boolean;
   onText: (text: string, autoSend: boolean) => VoiceTextResult;
   onBusy: (busy: boolean) => void;
   onStart: () => void;
@@ -252,7 +254,14 @@ export default function NovaVoiceInput({ disabled, pushToTalk, onText, onBusy, o
           event.defaultPrevented || !(event.target instanceof HTMLElement) ||
           document.querySelector('.app-modal-backdrop')) return;
       const composer = mic.current?.closest('.agent-compose');
-      if (!composer?.contains(event.target) || (event.target.closest('button') && event.target !== mic.current)) return;
+      const target = event.target;
+      const inComposer = !!composer?.contains(target);
+      const editable = target.isContentEditable || !!target.closest('input, textarea, select, [contenteditable="true"]');
+      const control = !!target.closest('button, a[href], [role="button"], summary');
+      if (inComposer) {
+        if (control && target !== mic.current) return;
+      } else if (editable || (control && !interruptible)) return;
+      // 语音回复播放中，焦点常落在页面空白处或朗读按钮上：只要不是在别处打字，按住空格就打断朗读开始收音。
       event.preventDefault();
       if (!event.repeat) void start(true, 'space');
     };
@@ -281,7 +290,7 @@ export default function NovaVoiceInput({ disabled, pushToTalk, onText, onBusy, o
       window.removeEventListener('focusin', movedFocus);
       document.removeEventListener('visibilitychange', hidden);
     };
-  }, [pushToTalk, disabled, status]);
+  }, [pushToTalk, disabled, status, interruptible]);
 
   const label = checking ? '正在检查语音服务'
     : !status?.ready && supported ? '重试语音服务'

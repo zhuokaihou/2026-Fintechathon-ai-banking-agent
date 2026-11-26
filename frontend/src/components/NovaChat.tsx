@@ -1043,6 +1043,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
       <div className="nova-composer-row">
       <div className="nova-composer-main">
         <NovaVoiceInput key={userId} disabled={loadingConversation} pushToTalk={voiceMode}
+          interruptible={speech.active !== null}
           onStart={()=>{voiceLookupSeq.current++;speech.stop();if(voiceMode)speech.prepare();}}
           onBusy={setVoiceBusy} onText={acceptVoiceText}>
           {(microphone, feedback, liveText) =>
