@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Generic, TypeVar
 
 import httpx
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from .config import LLMSettings, get_mode, get_settings
 from .errors import LLMError
@@ -43,6 +43,19 @@ def _validate_messages(messages: list[dict[str, Any]]) -> None:
 # 一次回复里的工具调用上限：一个节点最多 12 次业务调用，再加同轮发出的 finish_node。
 # 原先是 4，“给每位联系人建一张卡”这类一次发出多张卡、再同轮收尾的回复会被整体判为无效。
 MAX_TOOL_CALLS_PER_RESPONSE = 13
+
+
+MAX_SCHEMA_ISSUES = 6
+
+
+def _schema_issues(error: ValidationError) -> str:
+    """把结构校验错误写成给模型看的纠正提示：只含字段位置和错误说明，不含模型输出原文。"""
+    issues = []
+    for item in error.errors(include_url=False, include_input=False, include_context=False)[:MAX_SCHEMA_ISSUES]:
+        location = ".".join(str(part) for part in item.get("loc", ())) or "（整体）"
+        issues.append(f"{location}: {item.get('msg', item.get('type', 'invalid'))}")
+    more = error.error_count() - len(issues)
+    return "；".join(issues) + (f"；另有 {more} 处错误" if more > 0 else "")
 
 
 def _validate_tool_calls(calls: Any, code: str) -> None:
@@ -396,6 +409,8 @@ class LLMService:
         try:
             strict_json(result.data)
             data = schema.model_validate_json(result.data)
+        except ValidationError as error:
+            raise LLMError("MODEL_SCHEMA_INVALID", detail=_schema_issues(error)) from None
         except (ValueError, RecursionError):
             raise LLMError("MODEL_SCHEMA_INVALID") from None
         return LLMResult(data, result.evidence)

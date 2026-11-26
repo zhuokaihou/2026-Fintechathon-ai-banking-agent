@@ -3,7 +3,8 @@ from ..audit.spans import audited
 
 import asyncio
 import logging
-from datetime import datetime, timezone
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -22,6 +23,31 @@ from ...domain.time import as_utc
 import hashlib
 
 logger = logging.getLogger(__name__)
+
+# 重试也不可能成功的错误：到期即结束任务并退回锁定资金，不再每轮重试。
+UNRECOVERABLE_TASK_ERRORS = {"OPERATION_MISSING"}
+RETRY_BASE_SECONDS = 2.0
+RETRY_MAX_SECONDS = 300.0
+
+
+@dataclass
+class RetryState:
+    """调度循环内存中的单个任务退避状态；进程重启后从头计。"""
+    failures: int
+    next_attempt_at: datetime
+    code: str
+
+
+def _record_retry(retry_state: dict[str, RetryState] | None, task_id: str, code: str,
+                  now: datetime) -> bool:
+    """登记一次失败并计算下次重试时间；返回是否需要记录日志（首次或错误码变化）。"""
+    if retry_state is None:
+        return True
+    previous = retry_state.get(task_id)
+    failures = previous.failures + 1 if previous else 1
+    delay = min(RETRY_MAX_SECONDS, RETRY_BASE_SECONDS * 2 ** (failures - 1))
+    retry_state[task_id] = RetryState(failures, now + timedelta(seconds=delay), code)
+    return previous is None or previous.code != code
 
 
 def _scheduled_time(plan: TransferPlanORM) -> datetime | None:
@@ -43,8 +69,13 @@ async def execute_due_scheduled_transfers(
     bank: BankApi,
     *,
     now: datetime | None = None,
+    retry_state: dict[str, RetryState] | None = None,
 ) -> int:
-    """Execute due tasks through the existing acceptance and bank pipeline."""
+    """Execute due tasks through the existing acceptance and bank pipeline.
+
+    retry_state 由调度循环持有：执行失败的任务按指数退避重试，同一错误只记一次日志；
+    不可恢复的错误直接结束任务。不传时每轮都重试（单次调用与测试场景）。
+    """
     current_time = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     executed = 0
 
@@ -56,8 +87,14 @@ async def execute_due_scheduled_transfers(
             )
         )
     ).scalars().all()
+    if retry_state is not None:
+        for stale in set(retry_state) - set(task_ids):
+            del retry_state[stale]
 
     for task_id in task_ids:
+        backoff = retry_state.get(task_id) if retry_state is not None else None
+        if backoff is not None and backoff.next_attempt_at > current_time:
+            continue
         # A denied task rolls back its session. Load each subsequent task afresh
         # rather than implicitly reading expired ORM objects after that rollback.
         task = await db.get(TransferTaskORM, task_id, populate_existing=True)
@@ -89,23 +126,46 @@ async def execute_due_scheduled_transfers(
                 execution_time=current_time,
             )
             executed += 1
+            if retry_state is not None:
+                retry_state.pop(task_id, None)
         except TaskError as error:
             await db.rollback()
             if error.code in {"SECURITY_LOCKED", "SECURITY_RECONFIRM_REQUIRED"}:
                 blocked = await db.get(TransferTaskORM, task_id)
                 blocked.error_code = error.code
                 await db.commit()
-            logger.warning(
-                "Scheduled transfer %s was not executed: %s (%s)",
-                task_id,
-                error.message,
-                error.code,
-            )
-        except Exception:
+            elif error.code in UNRECOVERABLE_TASK_ERRORS and await _end_unrecoverable(
+                    db, bank, task_id, error.code, current_time):
+                continue
+            if _record_retry(retry_state, task_id, error.code, current_time):
+                logger.warning(
+                    "Scheduled transfer %s was not executed: %s (%s)",
+                    task_id,
+                    error.message,
+                    error.code,
+                )
+        except Exception as error:
             await db.rollback()
-            logger.exception("Scheduled transfer %s failed unexpectedly", task_id)
+            if _record_retry(retry_state, task_id, type(error).__name__, current_time):
+                logger.exception("Scheduled transfer %s failed unexpectedly", task_id)
 
     return executed
+
+
+async def _end_unrecoverable(db: AsyncSession, bank: BankApi, task_id: str, code: str,
+                             now: datetime) -> bool:
+    """结束重试也无法执行的到期任务（作废授权、退回锁定资金）；结束失败时交回退避重试。"""
+    try:
+        ended = await expire_scheduled_task(db, bank, task_id=task_id, now=now,
+                                            grace=timedelta(0), reason=code)
+    except Exception:
+        await db.rollback()
+        logger.exception("Scheduled transfer %s could not be ended after %s", task_id, code)
+        return False
+    if ended:
+        logger.warning("Scheduled transfer %s cannot be executed (%s); ended as failed and released its hold",
+                       task_id, code)
+    return ended
 
 
 async def expire_overdue_scheduled_transfers(
@@ -147,10 +207,11 @@ async def scheduled_transfer_loop(
     """Scan due transfers while the FastAPI process is running; one failed scan never stops the loop."""
     loop = asyncio.get_running_loop()
     next_expiry = 0.0
+    retry_state: dict[str, RetryState] = {}
     while True:
         try:
             async with session_factory() as db:
-                await execute_due_scheduled_transfers(db, bank)
+                await execute_due_scheduled_transfers(db, bank, retry_state=retry_state)
                 if loop.time() >= next_expiry:
                     next_expiry = loop.time() + expiry_interval_seconds
                     await expire_overdue_scheduled_transfers(db, bank)

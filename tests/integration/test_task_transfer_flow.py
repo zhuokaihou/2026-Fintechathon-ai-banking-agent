@@ -491,6 +491,100 @@ async def test_cancelled_scheduled_transfer_never_executes(db) -> None:
     assert await held_cash(db, "A1") == 0
 
 
+@pytest.mark.asyncio
+async def test_due_scheduled_transfer_without_operation_ends_instead_of_retrying(db) -> None:
+    """操作记录缺失的到期定时转账：调度器立即结束任务并退回锁定资金，不再每轮重试。"""
+    from backend.app.services.bank.available_funds import held_cash
+    bank = InProcessBankApi(db)
+    execute_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+    task = await create_transfer_task(db, bank, user_id="U1", request_id="orphan-create",
+                                      operation_id="orphan-operation", from_account="A1",
+                                      to_account="A2", amount=60.0, scheduled_at=execute_at)
+    waiting = await confirm_task(db, task_id=task["task_id"], user_id="U1", request_id="orphan-confirm",
+                                 state_version=task["state_version"], plan_version=task["plan_version"], bank=bank)
+    assert waiting["phase"] == "WAITING_EXECUTION"
+    assert await held_cash(db, "A1") == 6000
+    for table in ("transfer_authorizations", "risk_reservations", "transfer_outbox", "transfer_operations"):
+        await db.execute(text(f"DELETE FROM {table} WHERE operation_id = 'orphan-operation'"))
+    await db.commit()
+
+    retry_state = {}
+    assert await execute_due_scheduled_transfers(
+        db, bank, now=execute_at + timedelta(seconds=1), retry_state=retry_state) == 0
+
+    from backend.app.models.workflow import TransferTaskORM
+    ended = await db.get(TransferTaskORM, task["task_id"], populate_existing=True)
+    assert (ended.phase, ended.outcome) == ("FINISHED", "FAILED")
+    assert await held_cash(db, "A1") == 0
+    assert (await db.get(AccountORM, "A1", populate_existing=True)).balance == 5000.0
+    assert retry_state == {}
+    event = (await db.execute(text(
+        "SELECT after_state FROM transfer_state_events WHERE task_id = :task_id AND event_type = 'SCHEDULE_EXPIRED'"
+    ), {"task_id": task["task_id"]})).scalar_one()
+    assert "OPERATION_MISSING" in str(event)
+
+    snapshot = await task_snapshot(db, task["task_id"], "U1")
+    assert snapshot["allowed_actions"] == []
+    assert snapshot["operation"]["status"] == "MISSING"
+    assert snapshot["message"].startswith("定时转账已过期，未执行，锁定资金已退回")
+
+
+@pytest.mark.asyncio
+async def test_snapshot_of_task_without_operation_degrades_to_read_only(db) -> None:
+    """操作记录缺失的任务仍能查看：按计划参数展示原信息，不提供任何操作。"""
+    bank = InProcessBankApi(db)
+    task = await create_transfer_task(db, bank, user_id="U1", request_id="orphan-view-create",
+                                      operation_id="orphan-view-operation", from_account="A1",
+                                      to_account="A2", amount=42.5, note="午饭")
+    for table in ("transfer_authorizations", "risk_reservations", "transfer_outbox", "transfer_operations"):
+        await db.execute(text(f"DELETE FROM {table} WHERE operation_id = 'orphan-view-operation'"))
+    await db.commit()
+
+    snapshot = await task_snapshot(db, task["task_id"], "U1")
+
+    assert snapshot["phase"] == "WAITING_CONFIRMATION"
+    assert snapshot["allowed_actions"] == []
+    assert snapshot["confirmation_card"] is None
+    assert "无法继续办理" in snapshot["message"]
+    assert snapshot["operation"]["amount_fen"] == 4250
+    assert (snapshot["operation"]["from_account"], snapshot["operation"]["to_account"]) == ("A1", "A2")
+    assert snapshot["operation"]["note"] == "午饭"
+    assert snapshot["authorization"]["status"] == "MISSING"
+    from backend.app.schemas.tasks import TaskSnapshot
+    TaskSnapshot(**snapshot)
+
+
+@pytest.mark.asyncio
+async def test_scheduled_transfer_failures_back_off_and_log_once(db, monkeypatch, caplog) -> None:
+    """可重试的失败按指数退避，同一错误码只记一次日志。"""
+    from backend.app.services.orchestration import scheduler
+    bank = InProcessBankApi(db)
+    execute_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+    task = await create_transfer_task(db, bank, user_id="U1", request_id="backoff-create",
+                                      operation_id="backoff-operation", from_account="A1",
+                                      to_account="A2", amount=30.0, scheduled_at=execute_at)
+    await confirm_task(db, task_id=task["task_id"], user_id="U1", request_id="backoff-confirm",
+                       state_version=task["state_version"], plan_version=task["plan_version"], bank=bank)
+    calls = []
+
+    async def failing_accept(*args, **kwargs):
+        calls.append(kwargs["execution_time"])
+        raise TaskError("暂时无法执行", 409, "TEMPORARY")
+
+    monkeypatch.setattr(scheduler, "accept_task", failing_accept)
+    retry_state = {}
+    start = execute_at + timedelta(seconds=1)
+    with caplog.at_level("WARNING", logger=scheduler.__name__):
+        for offset in (0, 1, 2, 3, 5, 6, 10):
+            await execute_due_scheduled_transfers(db, bank, now=start + timedelta(seconds=offset),
+                                                  retry_state=retry_state)
+
+    # 间隔 2、4、8 秒：第 0、2、6 秒执行，其余轮次在退避中跳过。
+    assert [(at - start).total_seconds() for at in calls] == [0, 2, 6]
+    assert retry_state[task["task_id"]].failures == 3
+    assert sum("TEMPORARY" in record.getMessage() for record in caplog.records) == 1
+
+
 
 @pytest.mark.asyncio
 async def test_scheduled_transfer_locks_cash_and_fails_when_free_cash_is_short(db) -> None:

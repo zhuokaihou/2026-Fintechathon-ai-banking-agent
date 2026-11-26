@@ -398,6 +398,19 @@ async def test_untrusted_model_response_is_rejected(service, payload, code):
 
 
 @pytest.mark.asyncio
+async def test_schema_violation_detail_names_fields_without_model_output(service):
+    """结构校验失败时给出字段位置和原因，供调用方让模型修正；不回显模型输出的值。"""
+    client, _ = service
+    payload = {"choices": [{"message": {"content": '{"answer": 987654, "execute": "secret-value"}'}}]}
+    client._transport = httpx.MockTransport(lambda _: httpx.Response(200, json=payload))
+    with pytest.raises(LLMError) as error:
+        await client.generate_structured(messages=MESSAGES, schema=Output)
+    assert error.value.code == "MODEL_SCHEMA_INVALID"
+    assert "answer:" in error.value.detail and "execute:" in error.value.detail
+    assert "987654" not in error.value.detail and "secret-value" not in error.value.detail
+
+
+@pytest.mark.asyncio
 async def test_http_network_timeout_are_sanitized_without_retries(service):
     client, _ = service
     calls = []

@@ -80,6 +80,24 @@ def test_formula_with_grounded_operands_allows_derived_number():
     assert kinds('之后单独写 30,367.00 元。', source) == ['money']
 
 
+def test_problems_name_the_category_and_number_without_judging_the_fix():
+    """纠正提示说明哪一类、哪个数字没对上；不给出正确值，也不推断出错原因。"""
+    source = pool(OVERVIEW)
+    [wrong_result] = rn.check_text('三项相减 44,967.00 − 4,600.00 − 10,000.00 = 30,376.00 元。', source)
+    assert (wrong_result.reason, wrong_result.subject) == ('formula_result', '30,376.00 元')
+    [operand] = rn.check_text('剩余 12,345.00 − 4,600.00 = 7,745.00 元。', source)
+    assert (operand.reason, operand.subject) == ('formula_operand', '12,345.00')
+    [plain] = rn.check_text('可投资 31,259.00 元。', source)
+    assert (plain.kind, plain.reason) == ('money', 'unmatched')
+
+    text = rn.correction([wrong_result, operand, plain])
+    assert '算式结果：' in text and '与等号后的 30,376.00 元 不一致' in text
+    assert '算式中的数字：' in text and '12,345.00 未能与' in text
+    assert '金额：' in text and '31,259.00 元 未能与' in text
+    # 不替模型下结论：不写按所写数字算出的值，不猜单位错误，也不说“找不到依据”。
+    assert '30,367' not in text and '单位' not in text and '找不到依据' not in text
+
+
 def test_card_tails_must_come_from_context():
     source = pool(OVERVIEW)
     assert kinds('尾号 8842 的卡可用 44,967.00 元。', source) == []
@@ -158,3 +176,39 @@ async def test_rewrites_exhausted_raise_for_fallback():
     assert len(client.calls) == rn.MAX_REWRITES + 1
     assert raised.value.problems[0].raw == '99,999.00 元'
     assert events[0]['outcome'] == 'fallback' and events[0]['error_code'] == 'REPLY_NUMBERS_UNGROUNDED'
+
+
+LOSS = {'positions': [{'product_name': '华夏成长混合', 'cost': {'fen': 1044872}, 'pnl': {'fen': -44095}}]}
+
+
+def test_markdown_emphasis_does_not_break_a_formula():
+    """加粗、行内代码只是排版：算式照常识别；卡号掩码 ****8842 的尾号仍要核对。"""
+    source = pool(LOSS, user='亏损超过3%就先别动')
+    assert kinds('亏损比例 440.95 ÷ 10,448.72 ≈ **4.22%**，已超过 3%。', source) == []
+    assert kinds('亏损比例 `440.95 ÷ 10,448.72 = 4.22%`。', source) == []
+    assert kinds('亏损比例 440.95 ÷ 10,448.72 ≈ **4.30%**。', source) == ['formula']
+    assert kinds('卡号 ****7777 的卡。', pool(OVERVIEW)) == ['tail']
+    assert kinds('卡号 **8842** 的卡。', pool(OVERVIEW)) == []
+
+
+def test_a_number_may_rest_on_a_formula_later_in_the_same_reply():
+    """先写结论“约 4.22%”、后面再给算式时，前一句以该算式结果为依据；算式本身仍须成立。"""
+    source = pool(LOSS)
+    assert kinds('浮亏 ¥440.95（约4.22%）。亏损比例 440.95 ÷ 10,448.72 ≈ 4.22%。', source) == []
+    assert kinds('浮亏约 4.22%。亏损比例 440.95 ÷ 10,448.72 ≈ 4.30%。', source) == ['percent', 'formula']
+    assert kinds('浮亏约 4.22%。', source) == ['percent']
+
+
+@pytest.mark.asyncio
+async def test_streaming_holds_a_sentence_until_a_later_formula_grounds_it():
+    pushed = []
+
+    async def on_delta(text):
+        pushed.append(text)
+
+    messages = [{'role': 'user', 'content': '华夏成长混合亏了多少？'},
+                {'role': 'system', 'content': '工具返回资料：' + json.dumps(LOSS)}]
+    reply = '浮亏 ¥440.95（约**4.22%**）。计算：440.95 ÷ 10,448.72 ≈ **4.22%**。'
+    client = ScriptedClient(reply)
+    assert await rn.generate_checked(client, messages, max_tokens=100, on_delta=on_delta) == reply
+    assert ''.join(pushed) == reply and len(client.calls) == 1

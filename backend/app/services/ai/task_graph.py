@@ -19,8 +19,12 @@ from . import debug_trace
 from .skill_registry import load_skill
 
 logger = logging.getLogger(__name__)
-MAX_NODES = 8          # nodes one turn may add
 MAX_GRAPH_NODES = 16   # nodes one graph may hold after several turns
+# 一轮可新增或更新的节点数与单图上限一致：一条消息列出七八件事时，模型通常会拆成 10~13 个节点，
+# 原先的 8 会让整轮规划被判为格式无效。
+MAX_NODES = MAX_GRAPH_NODES
+# 16 个节点的规划约需 2500 token 输出；留出余量，避免多节点规划被截断。
+SPACE_MAX_TOKENS = 3000
 
 
 class TaskNode(BaseModel):
@@ -148,7 +152,8 @@ def check(nodes: list[TaskNode], domains: set[str]) -> tuple[list[dict], list[st
             errors.append(f"{node.id} 依赖自身")
         missing = [ref for ref in node.depends_on if ref not in known]
         if missing:
-            errors.append(f"{node.id} 依赖不存在的节点 {missing}")
+            errors.append(f"{node.id} 依赖不存在的节点 {missing}（depends_on 只能引用同一张任务图内的节点；"
+                          "彼此有依赖的节点须放进同一张任务图）")
     if not errors and _topological(nodes) is None:
         errors.append("依赖关系存在环")
     errors.extend(_domain_errors(nodes, domains))
@@ -439,14 +444,18 @@ async def update(client, messages: list[dict], catalog: dict, space: dict,
         try:
             # 调用模型，输出如何修改当前的space
             delta = (await client.generate_structured(messages=prompt, schema=SpaceDelta,
-                                                      max_tokens=1800)).data
+                                                      max_tokens=SPACE_MAX_TOKENS)).data
         except (LLMError, ValidationError, TypeError, ValueError) as error:
             code = getattr(error, "code", type(error).__name__)
-            logger.warning("NOVA task space update unavailable: %s", code)
-            debug_trace.record("task_space_error", {"error": code})
+            detail = getattr(error, "detail", None)
+            logger.warning("NOVA task space update unavailable: %s %s", code, detail or "")
+            debug_trace.record("task_space_error", {"error": code, "detail": detail})
             if code != "MODEL_SCHEMA_INVALID":
                 return None, None, False
-            prompt = [*prompt, {"role": "system", "content": "任务空间更新不符合输出格式，请严格按 schema 重新输出，不要添加额外字段。"}]
+            prompt = [*prompt, {"role": "system", "content": (
+                "任务空间更新不符合输出格式" + (f"：{detail}" if detail else "") + "。"
+                "请按 schema 修正后重新输出，不要添加额外字段；"
+                f"本轮新增节点最多 {MAX_NODES} 个，超出时把同一业务里连续的查询与办理合并为一个节点。")}]
             continue
         if not isinstance(delta, SpaceDelta):
             return None, None, False

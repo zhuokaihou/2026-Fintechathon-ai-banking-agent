@@ -54,6 +54,16 @@ def _normalize(text: str) -> str:
     return text.replace('−', '-').replace('－', '-').replace('—', '-')
 
 
+# Markdown 强调与行内代码标记（**加粗**、__加粗__、`代码`）会把“≈ **4.22%**”这样的算式拆断。
+# 只去掉恰好成对的两个星号/下划线：三个以上的星号是卡号掩码（****3301），尾号识别要用。
+_EMPHASIS = re.compile(r'(?<!\*)\*\*(?!\*)|(?<!_)__(?!_)|`')
+
+
+def _plain(text: str) -> str:
+    """核验用的纯文本：只用于识别数字和算式，不改动发给用户的回复。"""
+    return _EMPHASIS.sub('', _normalize(text))
+
+
 def _decimal(raw: str) -> Decimal | None:
     try:
         value = Decimal(raw.replace(',', ''))
@@ -67,14 +77,28 @@ def _quantum(raw: str) -> Decimal:
     return Decimal(1).scaleb(-len(digits))
 
 
+SOURCES = '本轮工具结果、任务卡或对话'
+
+
 @dataclass(frozen=True)
 class Problem:
+    """一处没能核对一致的数字：只陈述是哪一类、哪个数字没对上，不推断正确值或出错原因。"""
     kind: str       # money / percent / tail / formula
-    raw: str
-    context: str
+    raw: str        # 回复中的数字或整条算式（原样）
+    context: str    # 所在原句片段
+    reason: str = 'unmatched'   # unmatched / formula_operand / formula_result / formula_unparsable
+    subject: str = ''           # 算式里没对上的那个数字（原样）
 
     def line(self) -> str:
-        return f'- “{self.context}”中的 {self.raw}'
+        where = f'“{self.context}”'
+        if self.reason == 'formula_operand':
+            return f'- 算式中的数字：{where}里的算式 {self.raw} 中，{self.subject} 未能与{SOURCES}中的数值对应'
+        if self.reason == 'formula_result':
+            return f'- 算式结果：{where}里的算式 {self.raw} 按其中所写的数字计算，与等号后的 {self.subject} 不一致'
+        if self.reason == 'formula_unparsable':
+            return f'- 算式格式：{where}里的 {self.raw} 无法按“数字 运算符 数字 = 结果”计算'
+        label = {'money': '金额', 'percent': '比例', 'tail': '卡号尾号'}.get(self.kind, '数字')
+        return f'- {label}：{where}中的 {self.raw} 未能与{SOURCES}中的数值对应'
 
 
 @dataclass
@@ -263,15 +287,16 @@ class Checker:
         return self._basis(value, quantum, money) is not None
 
     def check(self, segment: str) -> list[Problem]:
-        text = _normalize(segment)
+        text = _plain(segment)
         problems, covered = [], []
         for match in _FORMULA.finditer(text):
-            if self._formula(match.group(0)):
-                covered.append(match.span())
+            failure = self._formula(match.group(0))
+            covered.append(match.span())
+            if failure is None:
                 self.accepted.append((match.group(0).strip(), 'formula'))
             else:
-                problems.append(Problem('formula', match.group(0).strip(), _context(text, *match.span())))
-                covered.append(match.span())
+                problems.append(Problem('formula', match.group(0).strip(), _context(text, *match.span()),
+                                        reason=failure[0], subject=failure[1]))
         taken = list(covered)
 
         def free(span) -> bool:
@@ -315,8 +340,10 @@ class Checker:
                 problems.append(Problem('tail', match.group(0).strip(), _context(text, *match.span())))
         return problems
 
-    def _formula(self, raw: str) -> bool:
+    def _formula(self, raw: str) -> tuple[str, str] | None:
+        """None when the formula holds; otherwise (reason, the number that did not match)."""
         items, ops, result, after_eq = [], [], None, False
+        unparsable = ('formula_unparsable', '')
         for token in _TOKEN.finditer(raw):
             if token['eq']:
                 after_eq = True
@@ -327,30 +354,30 @@ class Checker:
                 continue
             parsed = _amount(token['num'], token['mag'], token['unit'])
             if parsed is None:
-                return False
+                return unparsable
             value, quantum = parsed
             if token['pct']:
                 value, quantum = value / _HUNDRED, quantum / _HUNDRED
             if after_eq:
-                result = (value, quantum, bool(token['pct']))
+                result = (value, quantum, bool(token['pct']), token['operand'].strip())
                 break
             constant = (not token['unit'] and not token['mag'] and not token['pct'] and '.' not in token['num']
                         and value <= 1000)   # counts and periods such as "÷ 3" or "× 12"
             grounded = (self._grounded(value * _HUNDRED, quantum * _HUNDRED, False) if token['pct']
                         else self._grounded(value, quantum, True))
             if not constant and not grounded:
-                return False
+                return 'formula_operand', token['operand'].strip()
             items.append(value)
         if result is None or len(items) != len(ops) + 1:
-            return False
+            return unparsable
         computed = _evaluate(items, ops)
         if computed is None:
-            return False
-        value, quantum, percent = result
+            return unparsable
+        value, quantum, percent, written = result
         if abs(abs(computed) - abs(value)) > quantum / 2:
-            return False
+            return 'formula_result', written
         self.derived.append(abs(value * _HUNDRED if percent else value))
-        return True
+        return None
 
 
 def _pair(values: list[Decimal], target: Decimal, tolerance: Decimal) -> bool:
@@ -377,8 +404,21 @@ def _evaluate(items: list[Decimal], ops: list[str]) -> Decimal | None:
     return total
 
 
+def _formula_results(text: str, checker: Checker) -> list[Decimal]:
+    """这段文字里能通过核验的算式结果（先写“约 4.22%”、后面才给出算式时，前一句也以此为依据）。
+
+    在副本上试算，不改动 checker；算式本身仍须数字有依据、结果算对。
+    """
+    scout = Checker(checker.pool)
+    scout.derived, scout.mentioned = list(checker.derived), list(checker.mentioned)
+    for segment in segments(text):
+        scout.check(segment)
+    return scout.derived[len(checker.derived):]
+
+
 def check_text(text: str, pool: Pool, checker: Checker | None = None) -> list[Problem]:
     checker, problems = checker or Checker(pool), []
+    checker.derived.extend(_formula_results(text, checker))
     for segment in segments(text):
         problems.extend(checker.check(segment))
     return problems
@@ -396,46 +436,50 @@ def segments(text: str) -> list[str]:
 
 def correction(problems: list[Problem]) -> str:
     lines = '\n'.join(problem.line() for problem in problems[:12])
-    return ('回复核验未通过：以下数字在本轮工具结果和任务卡中找不到依据，不能发给用户：\n' + lines +
-            '\n请逐一改为工具结果中的原值（注意金额单位是分还是元）；由多个数计算得出的数字，在该数字前写出算式；'
+    return ('回复核验未通过：以下数字没能核对一致，不能发给用户：\n' + lines +
+            '\n请自行核对这些数字的来源和计算后修正；由多个数计算得出的数字，在该数字前写出算式；'
             '工具结果里没有、也算不出的数字不要写。请重新输出完整回复，不要提及这次核验。')
 
 
 class SentenceGate:
-    """Streams a reply sentence by sentence; a sentence is pushed only after its numbers pass."""
+    """Streams a reply sentence by sentence; a sentence is pushed only after its numbers pass.
+
+    A sentence that does not pass yet holds the stream instead of failing at once: its number may
+    rest on a formula written later in the reply. finish() checks the held rest as a whole.
+    """
 
     def __init__(self, pool: Pool, on_delta):
         self.checker = Checker(pool)
         self.on_delta = on_delta
         self.total, self.pos = '', 0
-        self.problems: list[Problem] = []
+        self.held = False
 
     async def feed(self, text: str) -> None:
         self.total += text
-        while not self.problems:
+        while not self.held:
             match = _BOUNDARY.search(self.total, self.pos)
             if not match:
                 return
             segment = self.total[self.pos:match.end()]
-            found = self.checker.check(segment)
-            if found:
-                self.problems = found
+            # Check on a copy: a held sentence is re-checked in finish() together with the rest.
+            trial = Checker(self.checker.pool)
+            trial.derived, trial.mentioned = list(self.checker.derived), list(self.checker.mentioned)
+            if trial.check(segment):
+                self.held = True
                 return
+            self.checker.check(segment)
             await self.on_delta(segment)
             self.pos = match.end()
 
     async def finish(self, text: str) -> list[Problem]:
-        if self.problems:
-            return self.problems
         if text[:self.pos] != self.total[:self.pos]:
             # The final text differs from what streamed; check it whole. The caller's final-reply
             # reconciliation resets the client to the accepted text.
             return check_text(text, self.checker.pool)
         rest = text[self.pos:]
-        for segment in segments(rest):
-            found = self.checker.check(segment)
-            if found:
-                return found
+        found = check_text(rest, self.checker.pool, self.checker)
+        if found:
+            return found
         if rest:
             await self.on_delta(rest)
         return []
@@ -454,7 +498,8 @@ def _audit(stage: str, attempts: int, problems: list[Problem], outcome: str) -> 
          error_code='REPLY_NUMBERS_UNGROUNDED' if outcome == 'fallback' else None,
          # Audit facts are allowlisted: counts and kinds only, never the numbers or reply text.
          facts={'rule_id': RULE_ID, 'mode': stage, 'attempts': attempts, 'count': len(problems),
-                'checks': sorted({problem.kind for problem in problems})})
+                'checks': sorted({problem.kind for problem in problems}),
+                'reason_codes': sorted({problem.reason for problem in problems})})
 
 
 async def generate_checked(client, messages: list[dict], *, max_tokens: int, on_delta=None,

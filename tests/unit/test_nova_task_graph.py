@@ -395,6 +395,13 @@ async def test_invalid_graph_gets_one_repair_round_and_failure_stops_execution(c
     result = await nova_runtime.chat("规划", [], model=model, context=replace(context, request_id="r4"))
     assert "不要添加额外字段" in model.graph_prompts[1] and len(only(result)["nodes"]) == 4
 
+    # 修正轮带上具体的校验错误，模型才知道该改哪里（例如节点过多要合并）。
+    issue = "new_nodes: List should have at most 16 items after validation, not 18"
+    model = GraphModel([LLMError("MODEL_SCHEMA_INVALID", detail=issue), BUDGET_PLAN])
+    result = await nova_runtime.chat("规划", [], model=model, context=replace(context, request_id="r7"))
+    assert issue in model.graph_prompts[1] and f"最多 {task_graph.MAX_NODES} 个" in model.graph_prompts[1]
+    assert len(only(result)["nodes"]) == 4
+
     model = GraphModel([LLMError("MODEL_UNAVAILABLE")])
     result = await nova_runtime.chat("规划", [], model=model, context=replace(context, request_id="r3"))
     assert 'task_graphs' not in result and '尚未执行任何业务操作' in result['reply']
@@ -1714,3 +1721,11 @@ async def test_a_failed_node_does_not_stop_the_rest_and_the_reply_explains_it(co
     reply = result['reply']
     assert reply.startswith('智能服务额度不足') and '汇总本月支出：未能完成（模型服务暂时繁忙或网络不稳定）' in reply
     assert '查看现有预算：已完成' in reply and '重试' in reply
+
+
+def test_one_turn_may_add_up_to_graph_capacity():
+    """一条消息列出很多件事时，一轮可新增到单图上限的节点，超出才判为格式无效。"""
+    nodes = [node(f"n{i}", f"第{i}件事") for i in range(1, task_graph.MAX_GRAPH_NODES + 1)]
+    assert len(draft(*nodes).new_nodes) == task_graph.MAX_GRAPH_NODES
+    with pytest.raises(ValidationError):
+        draft(*nodes, node("n99", "多出的一件事"))
