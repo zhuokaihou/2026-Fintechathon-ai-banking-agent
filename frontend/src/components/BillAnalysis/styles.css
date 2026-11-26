@@ -17,6 +17,64 @@
 .bill-metrics > div:first-child { background: #1769e0; color: white; }
 .bill-metrics span { font-size: 13px; }
 .bill-metrics strong { font-size: clamp(17px, 2.2vw, 26px); overflow-wrap: anywhere; }
+.bill-conclusions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.bill-conclusion {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 7px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid #e2e7f0;
+  border-radius: 12px;
+  background: #f7f9fc;
+  overflow-wrap: anywhere;
+}
+.bill-conclusion--primary { border-color: #e2d8f9; background: #f5f0ff; }
+.bill-conclusion--attention { border-color: #efdbc9; background: #fff7ef; }
+.bills .bill-conclusion h3 { margin: 0; font-size: 13px; }
+.bill-conclusion > strong { color: #171b30; font-size: clamp(18px, 2vw, 26px); font-variant-numeric: tabular-nums; }
+.bills .bill-conclusion p { margin: 0; font-size: 13px; color: #475467; }
+.bill-conclusion .text-button { margin-top: auto; padding-inline: 0; }
+.bill-overview-details { margin-bottom: 16px; color: #475467; font-size: 13px; }
+.bill-overview-details summary { cursor: pointer; }
+.bill-comparison-key, .bill-comparison-categories, .bill-driver-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.bill-comparison-key { color: #475467; font-size: 13px; }
+.bill-comparison-key span + span::before {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 5px;
+  border-radius: 2px;
+  background: #6652bc;
+  content: '';
+}
+.bill-comparison-key span:last-child::before { opacity: .32; }
+.bill-comparison-categories button[aria-pressed="true"] { border-color: #6652bc; background: #f5f0ff; color: #433286; }
+.bill-category-list i, .bill-comparison-categories i {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 6px;
+  border-radius: 50%;
+}
+.bill-driver-heading { justify-content: space-between; margin-top: 16px; }
+.bill-driver-heading h4 { margin-block: 4px; }
+.bill-anomaly-group { margin-block: 16px; }
+.bill-anomaly-group h3 small { margin-left: 5px; color: #667085; font-weight: 400; }
+.bill-anomaly-group--check_first h3 { color: #9c401e; }
+.bill-anomaly-group--check_first .bill-review { border-inline-start: 3px solid #c86a43; }
+.bill-review:focus-visible { outline: 2px solid #6652bc; outline-offset: 2px; }
 .bill-submetrics { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; color: #536176; margin: 16px 0; }
 .bill-comparison { font-size: 14px; padding-bottom: 20px; border-bottom: 1px solid #e8edf4; }
 .bill-comparison small { display: block; margin-top: 7px; }

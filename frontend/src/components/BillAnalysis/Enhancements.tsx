@@ -3,35 +3,98 @@ import { FormEvent, useEffect, useRef, useState } from 'react';
 import ReactECharts from './Chart';
 import {cashflowLineStyles} from './cashflowChartStyle';
 import * as echarts from 'echarts/core';
+import { BarChart } from 'echarts/charts';
+import { categoryColor, labels, money, signedMoney } from './presentation';
 import {ForecastHistory} from './Decisions';
 import {fromBeijingInput} from '../../utils/time';
 import * as bills from '../../services/bills';
 
-const money = (fen: number) => (fen / 100).toLocaleString('zh-CN', { style: 'currency', currency: 'CNY' });
-const labels: Record<string, string> = { dining: '餐饮', shopping: '购物', transport: '交通', entertainment: '娱乐', subscription: '订阅', education: '学习', other: '其他' };
+echarts.use([BarChart]);
 const time = (s: string) => new Date(s).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
 const errorText = (e: unknown) => (e as { response?: { data?: { detail?: { message?: string } } } })?.response?.data?.detail?.message || '读取失败，请重试。';
 
-function Evidence({ current, previous }: { current: bills.Evidence[]; previous: bills.Evidence[] }) {
-  return <details className="insight-evidence"><summary>查看本期与上期流水依据</summary>{([['本期', current], ['上期', previous]] as [string, bills.Evidence[]][]).map(([label, rows]) => <div key={label}><strong>{label}</strong>{rows.length === 0 ? <p className="hint">当前对比范围没有对应流水</p> : rows.map(tx => <div className="insight-evidence-row" key={tx.tx_id}><span>{time(tx.timestamp)} · {money(tx.amount_fen)}<small>本人账户流水</small></span></div>)}</div>)}</details>;
+function Evidence({ current, previous, onOpen }: {
+  current: bills.Evidence[]; previous: bills.Evidence[]; onOpen?: (tx: bills.Evidence) => void;
+}) {
+  return <details className="insight-evidence">
+    <summary>查看本期与上期流水依据</summary>
+    {[{label: '本期', rows: current, action: onOpen}, {label: '上期', rows: previous}].map(({label, rows, action}) =>
+      <div key={label}><strong>{label}</strong>
+        {rows.length === 0 ? <p className="hint">当前对比范围没有对应流水</p> : rows.map(tx =>
+          <div className="insight-evidence-row" key={tx.tx_id}>
+            <span>{time(tx.timestamp)} · {money(tx.amount_fen)}</span>
+            {action && <button type="button" className="text-button" onClick={() => action(tx)}>查看本期交易详情</button>}
+          </div>)}
+      </div>)}
+  </details>;
 }
 
 type EvidenceProps = { result: bills.BillAnalysis; onManage?: (id: string) => void; revision?: number };
 
-export function ChangeExplanationPanel({result}: EvidenceProps) {
+export function ChangeExplanationPanel({result, onCategory, onTransaction}: {
+  result: bills.BillAnalysis; onCategory: (category: string) => void;
+  onTransaction: (category: string, txId: string) => void;
+}) {
+  const [category, setCategory] = useState<string>();
+  const [expanded, setExpanded] = useState(false);
   const explanation = result.change_explanation;
-  return <>
-    <section className="bill-enhancement" aria-labelledby="bill-drivers"><h3 id="bill-drivers">消费变化追溯</h3>
-      <p>总差额 <strong>{money(explanation.total_change_fen)}</strong>：次数变化 {money(explanation.frequency_effect_fen)} · 平均单笔金额变化 {money(explanation.unit_amount_effect_fen)} · 本期出现／未出现 {money(explanation.entry_exit_effect_fen)}</p>
-      {!explanation.drivers.length && <p className="hint">同商户同分类金额没有变化，暂无差额需要追溯。</p>}
-      {explanation.drivers.map((driver, i) => <details className="bill-driver" key={`${driver.category}-${driver.merchant}`} open={i === 0}>
-        <summary>{driver.merchant} · {labels[driver.category]} <strong>{money(driver.change_fen)}</strong>{driver.new_large_single && <span className="bill-badge">本期新出现单笔大额</span>}</summary>
+  const categories = [...result.categories].filter(item => item.amount_fen || item.previous_fen)
+    .sort((a, b) => Math.abs(b.change_fen) - Math.abs(a.change_fen));
+  const previous = result.partial ? '上期同期' : '上期';
+  const drivers = category ? explanation.drivers.filter(item => item.category === category) : explanation.drivers;
+  const visible = expanded ? drivers : drivers.slice(0, 3);
+  const selectedCategory = categories.find(item => item.category === category);
+  const selectCategory = (value?: string) => { setCategory(value); setExpanded(false); };
+  const option = {
+    animation: false,
+    aria: {enabled: true, description: `各消费分类本期与${previous}原额对比。${categories.map(item =>
+      `${item.label}本期 ${money(item.amount_fen)}，${previous} ${money(item.previous_fen)}`).join('；')}。`},
+    tooltip: {trigger: 'axis', renderMode: 'richText', confine: true, valueFormatter: (value: number) => money(value)},
+    grid: {left: 47, right: 30, top: 8, bottom: 33},
+    xAxis: {type: 'value', axisLabel: {formatter: (value: number) => `${value / 100}元`, hideOverlap: true}},
+    yAxis: {type: 'category', inverse: true, data: categories.map(item => item.label)},
+    series: [
+      {name: '本期', field: 'amount_fen', opacity: 1},
+      {name: previous, field: 'previous_fen', opacity: .32},
+    ].map(({name, field, opacity}) => ({
+      name, type: 'bar', barMaxWidth: 15,
+      data: categories.map(item => ({
+        value: field === 'amount_fen' ? item.amount_fen : item.previous_fen,
+        itemStyle: {color: categoryColor(item.category), opacity, borderRadius: [0, 4, 4, 0]},
+      })),
+    })),
+  };
+  return <section className="bill-enhancement" aria-labelledby="bill-drivers">
+      <h3 id="bill-drivers">消费变化追溯</h3>
+      {categories.length > 0 && <>
+        <div className="bill-comparison-key"><span>消费原额</span><span>深色 本期</span><span>浅色 {previous}</span></div>
+        <ReactECharts option={option} style={{height: Math.max(105, categories.length * 39 + 42)}}
+          onEvents={{click: ({dataIndex}) => selectCategory(categories[dataIndex]?.category)}} />
+        <div className="bill-comparison-categories" aria-label="按分类查看变化依据">
+          <button type="button" className="secondary" aria-pressed={!category} onClick={() => selectCategory()}>全部分类</button>
+          {categories.map(item => <button type="button" className="secondary" key={item.category}
+            aria-pressed={category === item.category} onClick={() => selectCategory(item.category)}>
+            <i aria-hidden="true" style={{backgroundColor: categoryColor(item.category)}} />
+            {item.label} {signedMoney(item.change_fen)}
+          </button>)}
+        </div>
+      </>}
+      <div className="bill-driver-heading">
+        <h4>{category ? `${labels[category]}的主要变化` : '主要商户变化'}</h4>
+        {category && <button type="button" className="text-button" onClick={() => onCategory(category)}>查看本期{labels[category]}流水</button>}
+      </div>
+      {selectedCategory && <p>消费原额：本期 {money(selectedCategory.amount_fen)} · {previous} {money(selectedCategory.previous_fen)}</p>}
+      {!category && <p>总差额 <strong>{signedMoney(explanation.total_change_fen)}</strong> · 次数变化 {signedMoney(explanation.frequency_effect_fen)} · 平均单笔金额变化 {signedMoney(explanation.unit_amount_effect_fen)} · 本期出现／未出现 {signedMoney(explanation.entry_exit_effect_fen)}</p>}
+      {!drivers.length && <p className="hint">同商户同分类金额没有变化，暂无差额需要追溯。</p>}
+      {visible.map((driver, i) => <details className="bill-driver" key={JSON.stringify([category, driver.category, driver.merchant])} open={i === 0}>
+        <summary>{driver.merchant} · {labels[driver.category]} <strong>{signedMoney(driver.change_fen)}</strong>{driver.new_large_single && <span className="bill-badge">本期新出现单笔大额</span>}</summary>
         <p>本期 {money(driver.current_fen)}／{driver.current_count} 笔；上期 {money(driver.previous_fen)}／{driver.previous_count} 笔。</p><p>{driver.explanation}</p>
-        <Evidence current={driver.current_evidence} previous={driver.previous_evidence} />
+        <Evidence current={driver.current_evidence} previous={driver.previous_evidence} onOpen={tx => onTransaction(driver.category, tx.tx_id)} />
       </details>)}
+      {drivers.length > 3 && <button type="button" className="text-button" aria-expanded={expanded}
+        onClick={() => setExpanded(value => !value)}>{expanded ? '收起其余商户' : `查看其余 ${drivers.length - 3} 个商户变化`}</button>}
       {explanation.notices.length > 0 && <ExplanationPopover label="变化分解说明" wide><ul>{explanation.notices.map(n => <li key={n}>{n}</li>)}</ul></ExplanationPopover>}
-    </section>
-  </>;
+  </section>;
 }
 
 export function SubscriptionInsightsPanel({result,onManage,revision}: EvidenceProps) {

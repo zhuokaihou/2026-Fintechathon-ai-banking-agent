@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import case, func, not_, and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
-from ...models.bill_foundation import BillTransactionMetaORM as Meta, BillTransactionTagORM as TxTag, BillUserTagORM as Tag, BillTransferPairORM as Pair
+from ...models.bill_foundation import BillTransactionMetaORM as Meta, BillTransactionTagORM as TxTag, BillUserTagORM as Tag, BillTransferPairORM as Pair, BillRecurringStreamORM as Stream
 from .bill_foundation import metadata_views
 
 from ...models.account import AccountORM
@@ -211,7 +211,37 @@ async def analyze(db: AsyncSession, user_id: str, query: BillQuery, *, now=None,
                                   reason=f"本期 {money(cat['amount_fen'])}，上期 {money(cat['previous_fen'])}，增加 {money(cat['change_fen'])}（{cat['change_percent']}%）。"))
     from .bill_reviews import decorate
     anomalies = await decorate(db,user_id,BillQuery(**b["query"]),anomalies)
-    anomalies.sort(key=lambda item:item['review_status']!='pending')
+    purchases_by_id = {tx.tx_id: tx for tx in purchases}
+    stream_ids = {
+        tx_metadata.get(item["tx_ids"][0], {}).get("recurring_stream_id")
+        for item in anomalies if item["kind"] == "large"
+    } - {None}
+    recurring_amounts = {}
+    if stream_ids:
+        recurring_amounts = dict((await db.execute(select(Stream.stream_id, Stream.amount_fen).where(
+            Stream.stream_id.in_(stream_ids), Stream.user_id == user_id, Stream.kind == "expense",
+            Stream.source == "detected", Stream.status == "ACTIVE",
+        ))).all())
+    # Presentation metadata must not invalidate existing review fingerprints.
+    category_changes = {category["category"]: category["change_fen"] for category in categories}
+    amounts = {}
+    for item in anomalies:
+        kind = item["kind"]
+        item["priority"] = "check_first" if kind == "duplicate" else "attention"
+        if kind == "increase":
+            amounts[item["anomaly_id"]] = category_changes[item["category"]]
+            continue
+        tx = purchases_by_id[item["tx_ids"][0]]
+        meta = tx_metadata.get(tx.tx_id, {})
+        item["merchant_name"] = meta.get("merchant_name") or tx.counterparty
+        amounts[item["anomaly_id"]] = tx.amount_fen
+        recurring_amount = recurring_amounts.get(meta.get("recurring_stream_id"))
+        if kind == "large" and recurring_amount and abs(tx.amount_fen - recurring_amount) <= recurring_amount // 5:
+            item["priority"] = "recurring"
+    priority_rank = {"check_first": 0, "attention": 1, "recurring": 2}
+    anomalies.sort(key=lambda item: (
+        item["review_status"] != "pending", priority_rank[item["priority"]], -amounts[item["anomaly_id"]],
+    ))
     pending_count=sum(a['review_status']=='pending' for a in anomalies)
     points = []
     cursor = b["start"]

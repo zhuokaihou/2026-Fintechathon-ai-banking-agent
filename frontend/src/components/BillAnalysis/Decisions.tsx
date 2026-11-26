@@ -2,8 +2,8 @@ import {useEffect,useState} from 'react';
 import type {Account} from '../../services/bank';
 import * as bills from '../../services/bills';
 import { accountLabel } from '../../utils/customerLabels';
-export const labels:Record<string,string>={dining:'餐饮',shopping:'购物',transport:'交通',entertainment:'娱乐',subscription:'订阅',education:'学习',other:'其他'};
-export const money=(fen:number)=>(fen/100).toLocaleString('zh-CN',{style:'currency',currency:'CNY'});
+import {anomalyGroups, anomalyPriority, labels, money} from './presentation';
+export {labels, money} from './presentation';
 export const errorText=(error:unknown)=>(error as {response?:{data?:{detail?:{message?:string}}}})?.response?.data?.detail?.message||'操作失败，请刷新后重试。';
 const options=Object.entries(labels).map(([id,name])=><option key={id} value={id}>{name}</option>);
 
@@ -51,19 +51,27 @@ export function AnomalyPanel({result,onChanged,onDrill,onSelect,selectedId}:{res
      <button type="button" className="secondary" aria-pressed={!showReviewed} onClick={()=>selectGroup(false)}>待核对（{pending.length}）</button>
      <button type="button" className="secondary" aria-pressed={showReviewed} onClick={()=>selectGroup(true)}>已核对（{checked.length}）</button>
    </div>
-   {[{items:pending,reviewed:false,empty:'暂无待核对提示。'},{items:checked,reviewed:true,empty:'暂无已核对记录。'}].map(group=>
-     <div key={String(group.reviewed)} hidden={group.reviewed!==showReviewed}>
-       {group.items.length===0&&<p className="bill-empty">{group.empty}</p>}
-       {group.items.map(item=><AnomalyCard key={item.anomaly_id} item={item} result={result} onChanged={onChanged}
-         onDrill={()=>onDrill(item)} onSelect={()=>onSelect(item)}/>)}
-     </div>
-   )}
+   {[{items:pending,reviewed:false,empty:'暂无待核对提示。'},{items:checked,reviewed:true,empty:'暂无已核对记录。'}].map(group => {
+     const renderCard = (item: bills.Anomaly) => <AnomalyCard key={item.anomaly_id} item={item} result={result}
+       onChanged={onChanged} onDrill={() => onDrill(item)} onSelect={() => onSelect(item)} />;
+     return <div key={String(group.reviewed)} hidden={group.reviewed!==showReviewed}>
+       {group.items.length===0 && <p className="bill-empty">{group.empty}</p>}
+       {group.reviewed ? group.items.map(renderCard) : anomalyGroups.map(([priority, title]) => {
+         const items = group.items.filter(item => anomalyPriority(item) === priority);
+         return items.length > 0 && <section className={`bill-anomaly-group bill-anomaly-group--${priority}`}
+           key={priority} aria-label={title}><h3>{title} <small>{items.length} 项</small></h3>
+           {priority === 'recurring' && <p className="hint">金额与已识别的周期支出接近，仍可查看交易并记录核对结果。</p>}
+           {items.map(renderCard)}
+         </section>;
+       })}
+     </div>;
+   })}
  </section>;
 }
 function AnomalyCard({item,result,onChanged,onDrill,onSelect}:{item:bills.Anomaly;result:bills.BillAnalysis;onChanged:()=>void;onDrill:()=>void;onSelect:()=>void}) {
  const [base,setBase]=useState({item,result});
  const [status,setStatus]=useState<bills.Anomaly['review_status']>(item.review_status),[note,setNote]=useState(item.review_note),[busy,setBusy]=useState(false),[error,setError]=useState('');
- return <article className="bill-review" onFocusCapture={onSelect}><div><strong>{item.title}</strong><p>{item.reason}</p>{item.evidence_changed&&<p>依据发生变化，需要重新核对。</p>}<button type="button" className="secondary" onClick={onDrill}>查看依据</button>
+ return <article id={`bill-anomaly-${item.anomaly_id}`} tabIndex={-1} className="bill-review" onFocusCapture={onSelect}><div><strong>{item.title}{item.merchant_name && ` · ${item.merchant_name}`}</strong><p>{item.reason}</p>{item.evidence_changed&&<p>依据发生变化，需要重新核对。</p>}<button type="button" className="secondary" onClick={onDrill}>{item.kind === 'duplicate' ? '查看两笔流水' : '查看依据'}</button>
  <p hidden={item.review_version===base.item.review_version&&item.fingerprint===base.item.fingerprint} className="hint">核对记录已更新，保存前请重新读取。<button type="button" className="text-button" onClick={()=>{setBase({item,result});setStatus(item.review_status);setNote(item.review_note);}}>重新读取核对记录</button></p>
  <form onSubmit={e=>{e.preventDefault();setBusy(true);setError('');bills.reviewAnomaly(base.item,base.result,status,note).then(response=>{setBase(current=>({...current,item:{...current.item,review_version:response.data.version,review_status:status,review_note:note}}));onChanged();}).catch(e=>setError(errorText(e))).finally(()=>setBusy(false));}}><label>核对状态<select value={status} onChange={e=>setStatus(e.target.value as bills.Anomaly['review_status'])}><option value="pending">待处理</option><option value="normal">已核实正常</option><option value="resolved">已解决</option></select></label><label>核对备注<input maxLength={256} value={note} onChange={e=>setNote(e.target.value)} placeholder="例如：本人分两次购买"/></label><button disabled={busy}>保存核对结果</button></form>{error&&<p role="alert" className="error">{error}</p>}</div></article>;
 }

@@ -9,7 +9,7 @@ export interface Totals {
   investment_purchase_fen: 0; investment_redemption_fen: 0;
   count: number; consumption_count: number; unknown_count: number;
 }
-export interface Anomaly { anomaly_id:string;fingerprint:string;review_status:'pending'|'normal'|'resolved';review_note:string;review_version:number;evidence_changed:boolean; kind: 'large' | 'duplicate' | 'increase'; title: string; reason: string; tx_ids: string[]; category?: string | null; }
+export interface Anomaly { anomaly_id:string;fingerprint:string;review_status:'pending'|'normal'|'resolved';review_note:string;review_version:number;evidence_changed:boolean; kind: 'large' | 'duplicate' | 'increase'; title: string; reason: string; tx_ids: string[]; category?: string | null; priority?: 'check_first' | 'attention' | 'recurring' | null; merchant_name?: string | null; }
 export interface BillAnalysis {
   query: BillQuery; excluded_transaction_types: string[]; start: string; end_exclusive: string; previous_start: string;
   previous_end_exclusive: string; as_of: string; partial: boolean; totals: Totals; previous_totals: Totals;

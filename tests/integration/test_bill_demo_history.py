@@ -88,8 +88,21 @@ async def test_reports_refunds_transfers_and_ownership(store):
         assert (await db.get(AccountORM, RESERVE)).balance_fen == 200000
         assert (await db.get(AccountORM, SHOP_ACCOUNT)).balance_fen == 49800
         assert result["opening_balance_fen"]+result["demo_net_change_fen"] == result["closing_balance_fen"]
-        assert any(a["kind"] == "duplicate" and "BD1-11-sub-duplicate" in a["tx_ids"] for a in report["anomalies"])
-        assert any(a["kind"] == "large" and "BD1-11-headphones" in a["tx_ids"] for a in report["anomalies"])
+        first = report["anomalies"][0]
+        assert first["priority"] == "check_first" and first["merchant_name"] == "腾讯视频"
+        assert "BD1-11-sub-duplicate" in first["tx_ids"]
+        ranks = {"check_first": 0, "attention": 1, "recurring": 2}
+        priorities = [ranks[item["priority"]] for item in report["anomalies"]]
+        assert priorities == sorted(priorities)
+        large = {a["tx_ids"][0]: a for a in report["anomalies"] if a["kind"] == "large"}
+        assert large["BD1-11-headphones"]["priority"] == "attention"
+        assert large["BD1-11-rent"]["priority"] == "recurring"
+
+        from backend.app.services.bank.bill_reviews import fingerprint
+        rent = large["BD1-11-rent"]
+        assert rent["fingerprint"] == fingerprint({
+            field: rent[field] for field in ("kind", "title", "reason", "tx_ids")
+        })
 
 
 @pytest.mark.asyncio
