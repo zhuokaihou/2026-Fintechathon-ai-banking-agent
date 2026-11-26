@@ -214,7 +214,7 @@ export type NovaReply = {
   };
   wealth_cards?: NovaWealthCard[];
   reply: string;
-  mode: 'model' | 'offline';
+  mode: 'model' | 'offline' | 'replay';
   tool_calls: { name: string; result: Record<string, unknown> & { error?: string; local_time?: string; timezone?: string } }[];
   session_id?: string;
   session_version?: number;

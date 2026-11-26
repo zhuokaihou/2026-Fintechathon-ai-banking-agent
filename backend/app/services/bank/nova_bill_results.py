@@ -239,9 +239,11 @@ async def save(db,user_id,session_id,request_id,reply):
     return cards
 
 
-async def cards(db,user_id,session_id):
-    await owned(db,user_id,session_id)
-    rows=(await db.scalars(select(Snapshot).where(Snapshot.user_id==user_id,Snapshot.session_id==session_id)
-        .order_by(Snapshot.created_at,Snapshot.result_id))).all()
+async def cards(db, user_id, session_id, request_id=None):
+    await owned(db, user_id, session_id)
+    query = select(Snapshot).where(Snapshot.user_id == user_id, Snapshot.session_id == session_id)
+    if request_id is not None:
+        query = query.where(Snapshot.request_id == request_id)
+    rows = (await db.scalars(query.order_by(Snapshot.created_at, Snapshot.result_id))).all()
     decoded=[(row.created_at,BillResultCard.model_validate_json(conversations._decrypt(row.payload_ciphertext)).model_dump(mode='json')) for row in rows]
     return [_without_drivers(card) for _,card in sorted(decoded,key=lambda pair:(pair[0],pair[1]['position'],pair[1]['result_id']))]

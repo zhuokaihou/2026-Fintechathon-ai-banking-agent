@@ -6,6 +6,7 @@ import pytest
 from fastapi import FastAPI
 
 from backend.app.middleware.auth import create_access_token
+from backend.app.routers.bank_conversations import router as conversation_router
 from backend.app.routers.nova import router
 from backend.app.services.ai import nova
 from backend.app.services.ai.llm import LLMError, LLMService
@@ -91,6 +92,7 @@ async def test_malformed_stream_and_http_errors(monkeypatch):
 def app_client():
     app = FastAPI()
     app.include_router(router)
+    app.include_router(conversation_router)
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test')
 
 
@@ -129,6 +131,50 @@ async def test_stream_endpoint_auth_validation_and_events(monkeypatch):
         assert events[-1]['bill_result_cards'] == events[-1]['wealth_product_views'] == []
         assert len(events) > 2 and all(event['type'] == 'delta' for event in events[1:-1])
         assert ''.join(event['text'] for event in events[1:-1]) == events[-1]['reply']
+
+
+@pytest.mark.asyncio
+async def test_saved_turn_replays_across_rest_and_sse_without_model_or_second_message(monkeypatch):
+    calls = []
+
+    async def reply_once(message, history, *, context, on_event=None):
+        calls.append((context.session_id, context.request_id))
+        assert len(calls) == 1
+        return nova.ground_reply({
+            'mode': 'model',
+            'tool_calls': [{'name': 'get_current_time', 'result': {
+                'local_time': '2026-11-27T09:00:00+08:00', 'timezone': 'Asia/Shanghai',
+            }}],
+        }, message)
+
+    monkeypatch.setattr(nova, 'chat', reply_once)
+    async with app_client() as client:
+        client.headers['Authorization'] = 'Bearer ' + create_access_token({'sub': 'U001'})
+        payload = {'message': '现在几点？', 'request_id': 'saved-turn-test', 'voice_output': False}
+        initial = await client.post('/api/v1/nova/chat', json=payload)
+        assert initial.status_code == 200
+        payload['session_id'] = initial.json()['session_id']
+
+        replay = await client.post('/api/v1/nova/chat/stream', json=payload)
+        assert replay.status_code == 200
+        events = parse_events(replay.text)
+        assert [event['type'] for event in events] == ['done']
+        assert events[0]['reply'] == initial.json()['reply']
+        assert events[0]['mode'] == 'replay' and events[0]['tool_calls'] == []
+        assert events[0]['session_id'] == payload['session_id']
+        repeat = await client.post('/api/v1/nova/chat', json=payload)
+        assert repeat.json() == {key: value for key, value in events[0].items() if key != 'type'}
+
+        different = await client.post('/api/v1/nova/chat/stream', json={**payload, 'message': '今天星期几？'})
+        assert different.status_code == 409
+        history = await client.get('/api/v1/bank/nova/conversations/' + payload['session_id'])
+        assert [(item['request_id'], item['role']) for item in history.json()['messages']] == [
+            (payload['request_id'], 'user'), (payload['request_id'], 'assistant'),
+        ]
+        stranger = {'Authorization': 'Bearer ' + create_access_token({'sub': 'U002'})}
+        forbidden = await client.post('/api/v1/nova/chat', headers=stranger, json=payload)
+        assert forbidden.status_code == 404 and events[0]['reply'] not in forbidden.text
+        assert len(calls) == 1
 
 
 @pytest.mark.asyncio

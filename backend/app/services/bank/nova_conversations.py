@@ -115,6 +115,28 @@ async def get(db: AsyncSession, user_id: str, session_id: str) -> dict:
          "request_id": item.request_id} for item in messages]}
 
 
+async def saved_turn(db: AsyncSession, user_id: str, session_id: str, request_id: str, message: str) -> str | None:
+    row = await db.get(NovaConversationORM, session_id)
+    if row is None or row.user_id != user_id:
+        raise ConversationError()
+    messages = await db.scalars(select(NovaConversationMessageORM).where(
+        NovaConversationMessageORM.conversation_id == session_id,
+        NovaConversationMessageORM.request_id == request_id,
+    ))
+    by_role = {item.role: item for item in messages}
+    if not by_role:
+        return None
+    user_message = by_role.get('user')
+    try:
+        original = _decrypt(user_message.content_ciphertext) if user_message else None
+    except (binascii.Error, InvalidTag, UnicodeDecodeError):
+        raise ConversationUnreadable() from None
+    if original != message:
+        raise ConversationError("请求编号已用于其他消息", 409)
+    assistant = by_role.get('assistant')
+    return _read_text(assistant.content_ciphertext) if assistant else None
+
+
 def turn_audit_reference(session_id: str, request_id: str) -> str:
     digest = hashlib.sha256(f"{session_id}:{request_id}".encode()).hexdigest()
     return "nova-turn:" + digest

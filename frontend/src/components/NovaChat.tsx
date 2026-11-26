@@ -976,7 +976,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
               onRevealCard={key=>presentation.revealCard(activeConversationId??'',key)}/>:null}
             {showNovaMessage(entry)&&<div className={`nova-message nova-${entry.role}`}>
             <small>{entry.role === 'user' ? '你' : 'NOVA'}</small>
-            {entry.role === 'assistant' ? (entry.content ? (billResults.some(card=>card.request_id===entry.request_id)&&billResults.filter(card=>card.request_id===entry.request_id).every(card=>card.compact_reply)&&(!entry.details||entry.details.grounding?.status==='grounded')&&!entry.streaming
+            {entry.role === 'assistant' ? (entry.content ? (billResults.some(card=>card.request_id===entry.request_id)&&billResults.filter(card=>card.request_id===entry.request_id).every(card=>card.compact_reply)&&(!entry.details||entry.details.mode==='replay'||entry.details.grounding?.status==='grounded')&&!entry.streaming
               ? <details className="nova-result-evidence"><summary>查看完整分析与依据</summary><NovaMarkdown content={entry.content}/></details>
               : <NovaMarkdown content={entry.content} disabled={busy||loadingConversation||!!entry.streaming}
                   hasVerifiedTransactions={billResults.some(card=>card.request_id===entry.request_id && card.rows.length > 0 && ['transaction','transactions'].includes(card.kind))}
@@ -991,7 +991,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
             {entry.role === 'assistant' && entry.content && !entry.streaming && activeConversationId && entry.request_id &&
               <NovaTurnAudit key={activeConversationId+':'+entry.request_id} sessionId={activeConversationId} requestId={entry.request_id} />}
             {entry.streaming && <p className="hint" role="status">{entry.status ? `${entry.status}…` : entry.content ? '▍' : '正在理解你的需求…'}</p>}
-            {entry.details && <small>{entry.details.mode === 'offline' ? '离线规则' : '模型回答'}{visibleToolCalls(entry.details).length > 0 && ` · 处理记录 ${visibleToolCalls(entry.details).length} 项`}</small>}
+            {entry.details && <small>{entry.details.mode === 'replay' ? '已保存的回复' : entry.details.mode === 'offline' ? '离线模式' : '模型回答'}{visibleToolCalls(entry.details).length > 0 && ` · 处理记录 ${visibleToolCalls(entry.details).length} 项`}</small>}
             {entry.details?.grounding && <small className="hint">{({
               grounded: '依据后端结果生成',
               partial: entry.details.grounding.reason_codes.some(code => code === 'TASK_STEP_FAILED' || code === 'TASK_STEP_SKIPPED')

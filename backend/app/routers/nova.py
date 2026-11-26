@@ -115,8 +115,14 @@ def _error_detail(error: LLMError) -> dict:
 
 async def _prepare(
     request: ChatRequest, user_id: str, db: AsyncSession,
-) -> tuple[ChatRequest, list[dict], list[dict]]:
+) -> tuple[ChatRequest, list[dict], list[dict], str | None]:
     request = request.model_copy(update={'message':bank_conversations.redact_proof(request.message)})
+    if request.session_id and request.request_id:
+        recorded = await bank_conversations.saved_turn(
+            db, user_id, request.session_id, request.request_id, request.message,
+        )
+        if recorded is not None:
+            return request, [], [], recorded
     from ..services.ai.scheduled_funding import validate_dispatch_session
     await validate_dispatch_session(db, user_id, request.request_id, request.session_id)
     if request.session_id:
@@ -131,7 +137,7 @@ async def _prepare(
     ]
     history = [{"role": item["role"], "content": item["content"]} for item in full_history[-12:]]
     return request.model_copy(update={"session_id": conversation["session_id"],
-                                      "request_id": request.request_id or uuid4().hex}), history, full_history
+                                      "request_id": request.request_id or uuid4().hex}), history, full_history, None
 
 
 async def _finish(request: ChatRequest, user_id: str, db: AsyncSession, reply: dict) -> dict:
@@ -146,21 +152,43 @@ async def _finish(request: ChatRequest, user_id: str, db: AsyncSession, reply: d
     return {**reply, "session_id": request.session_id}
 
 
+async def _live_turn_state(user_id: str, db: AsyncSession, session_id: str, page_context: PageContext) -> dict:
+    from ..services.ai import execution_queue
+    from ..services.ai.wealth_cards import cards
+    state = await get_session(db, user_id, session_id) if await db.get(NovaSessionORM, session_id) else {}
+    queue = await execution_queue.load(ToolContext(user_id, db, page_context, session_id=session_id))
+    if queue:
+        state['execution_queue'] = execution_queue.public(queue)
+    wealth_cards = await cards(db, user_id, session_id)
+    if wealth_cards:
+        state['wealth_cards'] = wealth_cards
+    return state
+
+
+async def _replay_turn(request: ChatRequest, user_id: str, db: AsyncSession, recorded: str) -> dict:
+    from ..services.ai import task_graph, task_graph_status
+    from ..services.bank import nova_bill_results, nova_task_graphs, nova_wealth_views
+    session_id, request_id = request.session_id, request.request_id
+    state = await _live_turn_state(user_id, db, session_id, request.page_context)
+    snapshot = await nova_task_graphs.for_request(db, user_id, session_id, request_id)
+    graphs = []
+    if snapshot is not None:
+        touched = task_graph.turn_graphs(snapshot)
+        if touched:
+            cards = await task_graph_status.card_states(ToolContext(user_id, db, request.page_context, session_id=session_id))
+            graphs = [task_graph_status.for_client(task_graph_status.derive(graph, cards)) for graph in touched]
+    return {**state, 'session_id': session_id, 'request_id': request_id, 'reply': recorded, 'mode': 'replay',
+            'tool_calls': [], 'task_graphs': graphs,
+            'bill_result_cards': await nova_bill_results.cards(db, user_id, session_id, request_id),
+            'wealth_product_views': await nova_wealth_views.views(db, user_id, session_id, request_id)}
+
+
 async def _attach_state(user_id: str, db: AsyncSession, session_id: str, request_id: str,
                         page_context: PageContext, reply: dict) -> dict:
     """Merge the conversation's live task state into a reply and persist its references and charts."""
-    if await db.get(NovaSessionORM,session_id):
-        reply={**reply,**await get_session(db,user_id,session_id)}
-    from ..services.ai import execution_queue
-    queue=await execution_queue.load(ToolContext(user_id,db,page_context,session_id=session_id))
-    if queue:reply={**reply,'execution_queue':execution_queue.public(queue)}
-    from ..services.bank import nova_reference_context
+    reply = {**reply, **await _live_turn_state(user_id, db, session_id, page_context)}
     tool_calls = reply.get('tool_calls', [])
     await nova_reference_context.save(db, user_id, session_id, tool_calls, request_id)
-    from ..services.ai.wealth_cards import cards
-    wealth_cards = await cards(db, user_id, session_id)
-    if wealth_cards:
-        reply = {**reply, "wealth_cards": wealth_cards}
     from ..services.bank import nova_bill_results, nova_wealth_views
     if 'task_graphs' in reply:
         from ..services.ai import task_graph_status
@@ -404,7 +432,9 @@ async def cancel_task_card(session_id: str, card_type: str, card_id: str, reques
 async def chat(request: ChatRequest, current_user: dict = Depends(get_current_user),
                db: AsyncSession = Depends(get_db)) -> dict:
     try:
-        request, history, full_history = await _prepare(request, current_user["user_id"], db)
+        request, history, full_history, recorded = await _prepare(request, current_user["user_id"], db)
+        if recorded is not None:
+            return await _replay_turn(request, current_user["user_id"], db, recorded)
         with debug_trace.capture(current_user['user_id'], request.request_id, request.debug, request.session_id):
             debug_trace.record('user_request', {'message': request.message, 'page_context': request.page_context.model_dump(), 'history': history})
             context = ToolContext(
@@ -449,12 +479,21 @@ async def chat_stream(request: ChatRequest, current_user: dict = Depends(get_cur
     try:
         #取出历史对话，request验证码信息脱敏
         with perf_timing.span("准备会话与历史 _prepare"):
-            request, history, full_history = await _prepare(request, current_user["user_id"], db)
+            request, history, full_history, recorded = await _prepare(request, current_user["user_id"], db)
     except (ManagerError, TaskError, BankApiError, BankError,
             bank_conversations.ConversationError) as error:
         perf_timing.deactivate(timing_tokens)
         await db.rollback()
         raise _transfer_error(error) from error
+    if recorded is not None:
+        perf_timing.deactivate(timing_tokens)
+        reply = await _replay_turn(request, current_user["user_id"], db, recorded)
+
+        async def saved_events():
+            yield _sse({'type': 'done', **jsonable_encoder(reply)})
+
+        return StreamingResponse(saved_events(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
     timing["request_id"] = request.request_id
     queue: asyncio.Queue[dict | None] = asyncio.Queue()
     with perf_timing.span("读取引用上下文 reference_context"):
