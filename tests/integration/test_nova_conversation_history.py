@@ -13,6 +13,7 @@ from backend.app.routers import nova as nova_router
 from backend.app.routers.bank_conversations import router as bank_router
 from backend.app.services.bank.nova_conversations import redact
 from tests.integration.test_task_transfer_flow import db
+from tests.integration.test_wealth_bank import store
 
 
 @pytest.mark.asyncio
@@ -137,3 +138,65 @@ async def test_unreadable_history_does_not_block_other_conversations(db, monkeyp
     assert blocked.value.status_code == 409
     assert (await db.get(NovaConversationORM, old)).title_ciphertext == saved_ciphertext
     assert not await nova_conversations.list_conversations(db, 'U2')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('first_endpoint', 'second_endpoint'), [('chat', 'chat/stream'), ('chat/stream', 'chat')])
+@pytest.mark.parametrize('disconnect', [False, True])
+async def test_simultaneous_chat_retries_share_one_running_turn(store, monkeypatch, first_endpoint, second_endpoint, disconnect):
+    import asyncio
+
+    from backend.app.services.bank import nova_conversations
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+
+    async def fake_chat(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            started.set()
+            await release.wait()
+        return {'reply': '同一请求的已保存回复', 'mode': 'offline', 'tool_calls': [],
+                'grounding': {'status': 'grounded'}}
+
+    monkeypatch.setattr(nova_router.nova, 'chat', fake_chat)
+    app = FastAPI()
+    app.include_router(nova_router.router)
+
+    async def current_db():
+        async with store() as db:
+            yield db
+
+    app.dependency_overrides[get_current_user] = lambda: {'user_id': 'U1'}
+    app.dependency_overrides[get_db] = current_db
+    async with store() as db:
+        session_id = (await nova_conversations.create(db, 'U1'))['session_id']
+    body = {'message': '查看我的余额', 'session_id': session_id, 'request_id': uuid4().hex}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+        first = asyncio.create_task(client.post('/api/v1/nova/' + first_endpoint, json=body))
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            duplicate = await client.post('/api/v1/nova/' + second_endpoint, json=body)
+        finally:
+            if disconnect:
+                first.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await first
+            else:
+                release.set()
+                original = await first
+        if not disconnect:
+            assert original.status_code == 200, original.text
+        assert duplicate.status_code == 409, duplicate.text
+        assert duplicate.json()['detail']['code'] == 'NOVA_TURN_IN_PROGRESS'
+        assert calls == 1
+        saved = await client.post('/api/v1/nova/chat', json=body)
+        assert saved.status_code == 200 and saved.json()['mode'] == ('offline' if disconnect else 'replay')
+        assert saved.json()['reply'] == '同一请求的已保存回复'
+        assert calls == (2 if disconnect else 1)
+
+    async with store() as db:
+        detail = await nova_conversations.get(db, 'U1', session_id)
+        assert [row['role'] for row in detail['messages']] == ['user', 'assistant']
