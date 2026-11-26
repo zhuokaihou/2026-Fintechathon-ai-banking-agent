@@ -9,6 +9,7 @@ import json
 import logging
 import os
 from copy import deepcopy
+from functools import lru_cache
 from typing import Literal
 from uuid import uuid4
 
@@ -26,7 +27,8 @@ MAX_GRAPH_NODES = 16   # nodes one graph may hold after several turns
 class PlannedTool(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     name: str = Field(min_length=1, max_length=64)
-    arguments: dict = Field(default_factory=dict)
+    arguments: dict = Field(default_factory=dict, description=(
+        "精确使用对应工具的参数名、嵌套结构和单位；省略未知字段，不使用描述性别名。"))
 
 
 class TaskNode(BaseModel):
@@ -436,13 +438,52 @@ def space_context(space: dict) -> list[dict]:
     return [_graph_context(graph) for graph in reversed(space['graphs']) if resumable(graph)]
 
 
+def _argument_shape(schema: dict) -> dict:
+    """Keep wire types and nesting without duplicating tool prompts in the planner."""
+    shape = {key: schema[key] for key in (
+        'type', 'required', 'enum', 'const', '$ref', 'format',
+    ) if key in schema}
+    for key in ('properties', '$defs'):
+        if key in schema:
+            shape[key] = {name: _argument_shape(value) for name, value in schema[key].items()}
+    for key in ('anyOf', 'oneOf', 'allOf'):
+        if key in schema:
+            shape[key] = [_argument_shape(value) for value in schema[key]]
+    if isinstance(schema.get('items'), dict):
+        shape['items'] = _argument_shape(schema['items'])
+    return shape
+
+
+@lru_cache(maxsize=8)
+def _planner_wire_shapes(names: tuple[str, ...]) -> str:
+    from .nova import TOOL_REGISTRY
+    from .task_cards import READ_ONLY_SCHEMA, TOOL_NAME
+    definitions = {
+        name: _argument_shape(TOOL_REGISTRY[name]['schema']['function']['parameters'])
+        for name in names if name in TOOL_REGISTRY
+    }
+    if TOOL_NAME not in definitions:
+        definitions[TOOL_NAME] = _argument_shape(READ_ONLY_SCHEMA['function']['parameters'])
+    return json.dumps(definitions, ensure_ascii=False, separators=(',', ':'))
+
+
 async def update(client, messages: list[dict], catalog: dict, space: dict,
                  request_id: str | None) -> tuple[dict | None, str | None, bool]:
     """One structured delta call plus one repair round.
 
     Returns (space, clarification, direct_reply); direct_reply means the model judged the turn
     unrelated to any task, so the space stays as it is and NOVA answers directly."""
+    names = {item['tool'] for business in catalog['businesses']
+             for field in ('queries', 'operations') for item in business.get(field, ())}
+    names.add('read_task_history')
     prompt = [*messages, {"role": "system", "content": "任务规划规则：" + load_skill("planning")},
+              {"role": "system", "content": (
+                  "工具参数定义。tools[].arguments 必须使用对应工具的真实 JSON 字段与值类型。"
+                  "已知业务字段应在此固定，未知对象 ID 省略，由后续可信查询补入。"
+                  "manage_task_card 必须填 action 和 card_type；写卡字段放在与 card_type 同名的对象内。"
+                  "有 set 的卡片将明确要填写的字段放在 set 内，amount_fen 表示整数分。"
+                  "本人填写的敏感字段缺失时照样规划草稿，将该字段留空。\n"
+                  + _planner_wire_shapes(tuple(sorted(names))))},
               {"role": "system", "content": SPACE_PROMPT + (
         "未结束的任务图（可信执行状态，最近的在前）：" + json.dumps(open_graphs, ensure_ascii=False)
         if (open_graphs := space_context(space)) else

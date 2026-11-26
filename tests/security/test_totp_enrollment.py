@@ -11,7 +11,7 @@ from backend.app.services.bank import BankError, data_service
 from tests.integration.test_bank_readiness import bank_store
 
 
-TEST_SECRET = "JBSWY3DPEHPK3PXP"
+TEST_SECRET = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
 
 
 @pytest.mark.asyncio

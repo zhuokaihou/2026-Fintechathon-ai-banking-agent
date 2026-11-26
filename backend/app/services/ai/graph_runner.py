@@ -250,8 +250,12 @@ def _node_marker(graph: dict, node: dict) -> dict:
     scope = {'graph_id': graph['graph_id'], 'current_node_id': node['id'], 'kind': node['kind'],
              'goal': node['goal'], 'done_when': node['done_when'],
              'depends_on': node['depends_on'], 'rule': NODE_RULES.get(node['kind'], '')}
+    if node.get('tools'):
+        scope['planned_tools'] = node['tools']
     return {'role': 'system', 'content': '当前节点：' + json.dumps(scope, ensure_ascii=False) +
             '。只执行当前节点，本次只开放该节点的工具；前置节点等待或失败不代表其目标已达成。'
+            '有 planned_tools 时，沿用其中的工具、动作与参数，保持字段名、嵌套和值；'
+            '只可依据可信结果补入计划未填写的对象 ID。'
             '只依据已获得的可信事实填写字段，不要用文字向用户提问。'
             'finish_node(complete) 与本节点的业务工具调用放在同一次回复里发出（需要先看结果再挑选时除外）。'}
 

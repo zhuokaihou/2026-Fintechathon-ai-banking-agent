@@ -158,6 +158,42 @@ class GraphModel:
         return SimpleNamespace(data="已按计划处理。")
 
 
+@pytest.mark.asyncio
+async def test_planner_uses_wire_shape_and_runner_receives_frozen_call(context, monkeypatch):
+    arguments = {
+        'action': 'create',
+        'card_type': 'transfer',
+        'transfer': {'set': {'amount_fen': 1000, 'note': '午餐'}},
+    }
+    call = {'name': 'manage_task_card', 'arguments': arguments}
+    transfer = node('n1', '准备转账草稿', kind='prepare', domains=['transfer'])
+    plan = draft(transfer.model_copy(update={'tools': [task_graph.PlannedTool(**call)]}))
+    executed = []
+
+    async def execute(args, _context):
+        executed.append(args.model_dump(mode='json', exclude_unset=True))
+        return {'card': {'card_id': 'test-card', 'card_type': 'transfer', 'status': 'DRAFT'}}
+
+    class ContractModel(GraphModel):
+        async def generate_with_tools(self, **kwargs):
+            marker = next(message['content'] for message in reversed(kwargs['messages'])
+                          if message['content'].startswith('当前节点：'))
+            scope, _ = json.JSONDecoder().raw_decode(marker.split('当前节点：', 1)[1])
+            assert scope['planned_tools'] == [call]
+            return await super().generate_with_tools(**kwargs)
+
+    monkeypatch.setitem(nova.TOOL_REGISTRY['manage_task_card'], 'execute', execute)
+    model = ContractModel([plan], calls=[PlannedCall(**call)])
+    await nova_runtime.chat('准备一笔10元的转账草稿，备注午餐', [], model=model, context=context)
+    assert executed == [arguments]
+    definitions = next(message['content'] for message in model.graph_contexts[0]
+                       if message['content'].startswith('工具参数定义。'))
+    shape = json.loads(definitions.split('\n', 1)[1])['manage_task_card']
+    assert {'action', 'card_type'} <= set(shape['required'])
+    assert shape['$defs']['TransferFieldValues']['properties']['amount_fen']['anyOf'][0]['type'] == 'integer'
+    assert 'recipient_phone' not in shape['$defs']['TransferFieldValues']['properties']
+
+
 def test_check_rejects_invalid_graphs_and_keeps_valid_domains():
     nodes, errors = task_graph.check(list(BUDGET_NODES), DOMAINS)
     assert errors == []
