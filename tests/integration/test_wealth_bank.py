@@ -91,7 +91,9 @@ async def authorize(db, cmd: InvestmentCommand) -> str:
     row = await new_preview_authorization(db, "U1", cmd)
     aid, digest = row.authorization_id, row.param_digest
     await db.commit()
-    await record_confirmation(db, "U1", aid, PersonalConfirmation(digest=digest, disclosure_version=1, accepted=True))
+    await record_confirmation(db, "U1", aid, PersonalConfirmation(
+        digest=digest, disclosure_version=cmd.disclosure_version, accepted=True,
+    ))
     row = await db.get(WealthAuthorizationORM, aid)
     row.verified_at = datetime.now(timezone.utc)
     row.status = "VALID"
