@@ -8,6 +8,7 @@ import { WorkbenchVerification } from '../SecondFactor/VerificationDialog';
 import { useTaskCompletion } from '../NovaTaskPresentation';
 import TradeConfirmation from './TradeConfirmation';
 import {wealthRequestFailure} from '../../utils/wealthFeedback';
+import { captureActiveSession } from '../../utils/sessionAuthentication';
 
 interface Props { plan:w.Plan; initialPreview?:w.PlanPreview|null; onActivity:()=>void; onCompleted?:(message:string)=>void }
 /** Existing plan endpoints and shared second factor; no alternative authority. */
@@ -28,24 +29,36 @@ export default function PlanExecution({plan:initial,initialPreview=null,onActivi
   const firstReview=useRef<Promise<w.PlanPreview>|null>(null);
   useEffect(()=>{
     if(preview||initialPreview||initial.status!=='AWAITING_CONFIRMATION'||!initial.items.length)return;
+    const isCurrent = captureActiveSession();
+    if (!isCurrent()) return;
     let active=true;setBusy(true);
     firstReview.current??=w.post<w.PlanPreview>(`/plans/${initial.plan_id}/preview`,{version:initial.version});
-    void firstReview.current.then(value=>{if(active){setPreview(value);setReviewFailed(false);}}).catch(e=>{if(active){setNotice(wealthRequestFailure(e));setReviewFailed(true);}}).finally(()=>{if(active)setBusy(false);});
+    void firstReview.current.then(value=>{if(active&&isCurrent()){setPreview(value);setReviewFailed(false);}}).catch(e=>{if(active&&isCurrent()){setNotice(wealthRequestFailure(e));setReviewFailed(true);}}).finally(()=>{if(active)setBusy(false);});
     return ()=>{active=false;};
   },[initial,initialPreview]);
-  const act=async(work:()=>Promise<void>,refreshAllowed=false)=>{setBusy(true);setNotice('');try{await work();}catch(e){
+  const act=async(work:(isCurrent:()=>boolean)=>Promise<void>,refreshAllowed=false)=>{
+    const isCurrent = captureActiveSession();
+    if (!isCurrent()) return;
+    setBusy(true);setNotice('');try{await work(isCurrent);}catch(e){
+    if (!isCurrent()) return;
     const code=(e as {response?:{data?:{detail?:{code?:string}}}})?.response?.data?.detail?.code;
     if(refreshAllowed&&plan.stage==='BUY'&&['QUOTE_CHANGED','AUTHORIZATION_EXPIRED','PREVIEW_REQUIRED'].includes(code??'')){
       try{const updated=await w.post<{plan:w.Plan;preview:w.PlanPreview}>(`/plans/${plan.plan_id}/refresh-review`,{version:plan.version});
+        if (!isCurrent()) return;
         setPlan(updated.plan);setPreview(updated.preview);setConsent(false);setStage('PREVIEW');setCode('');setFactor({method:'totp'});
         setNotice('交易明细已更新，请重新核对并确认。');
-      }catch(reason){setNotice(wealthRequestFailure(reason));}
+      }catch(reason){if(isCurrent())setNotice(wealthRequestFailure(reason));}
     }else setNotice(wealthRequestFailure(e));
   }finally{setBusy(false);}};
-  const execute=async()=>{const current=await w.post<w.Plan>(`/plans/${plan.plan_id}/execute`,{version:plan.version});setPlan(current);setPreview(null);setCode('');onActivity();
+  const execute=async(isCurrent:()=>boolean)=>{
+    if (!isCurrent()) return;
+    const current=await w.post<w.Plan>(`/plans/${plan.plan_id}/execute`,{version:plan.version});
+    if (!isCurrent()) return;
+    setPlan(current);setPreview(null);setCode('');onActivity();
     const message=current.items.every(i=>i.status==='SETTLED')?'模拟即时成交成功，资金与持仓已刷新。':current.last_error?wealthRequestFailure({response:{data:{detail:current.last_error}}}):'部分交易结果待核对，请刷新成交结果。';setNotice(message);if(current.items.every(i=>i.status==='SETTLED'))onCompleted?.(message);};
-  const refreshProgress=()=>act(async()=>{
+  const refreshProgress=()=>act(async isCurrent=>{
     const current=await w.get<w.Plan>(`/plans/${plan.plan_id}/progress`);
+    if (!isCurrent()) return;
     setPlan(current);onActivity();
     const versionChanged=current.version!==plan.version;
     if(versionChanged||current.items.some(item=>item.status!=='AWAITING_CONFIRMATION')){
@@ -58,11 +71,12 @@ export default function PlanExecution({plan:initial,initialPreview=null,onActivi
   const refreshButton=<button className="secondary" disabled={busy} onClick={refreshProgress}>刷新成交结果</button>;
   const verify = () => {
     if (!preview || !factor) return;
-    return act(async () => {
+    return act(async isCurrent => {
       await w.post(`/plans/${preview.plan_id}/verify`, {
         version:preview.version,proof:code,method:factor.method,challenge_id:factor.method==='sms'?factor.challengeId:undefined,
       });
-      setCode('');setStage('VERIFIED');await execute();
+      if (!isCurrent()) return;
+      setCode('');setStage('VERIFIED');await execute(isCurrent);
     },true);
   };
   return <AgentStepCard stage="trade" title="本人确认与验证"><section className="plan-execution" aria-label="银行交易方案">

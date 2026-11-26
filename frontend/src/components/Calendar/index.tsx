@@ -1,4 +1,5 @@
 import {focusWorkspaceTarget} from '../../utils/workspaceFocus';
+import { captureActiveSession } from '../../utils/sessionAuthentication';
 import Modal from '../Modal';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as calendar from '../../services/calendar';
@@ -269,21 +270,28 @@ export default function Calendar({ revision, onContextChange, accounts, onFundsC
     }
     // 取消、撤销和完成先请本人在确认窗口中再次确认。
     if ((action === 'cancel' || action === 'finish') && ending?.item !== item) { setEnding({ item, action }); return; }
+    const isCurrent = captureActiveSession();
+    if (!isCurrent()) return;
     setBusy(true); setNotice('');
     try {
       if (item.kind === 'custom_task') {
         if (action === 'start' || action === 'resume') {
           const started = await bank.startScheduledTask(item.task_id);
+          if (!isCurrent()) return;
           onDispatch(started); changed('请在任务的 NOVA 对话中查看进度。');
         } else {
           const ended = action === 'finish' ? await bank.finishScheduledTask(item.task_id) : await bank.cancelScheduledTask(item.task_id);
+          if (!isCurrent()) return;
           changed(`${action === 'finish' ? '任务已完成' : '任务已取消'}${ended.lock?.returned_fen ? `，${yuanText(ended.lock.returned_fen)} 已退回活期` : ''}。`, !!ended.lock);
         }
       } else if (action === 'cancel') {
-        const result = await cancelTransfer(await latestTransfer(item, 'cancel'));
+        const latest = await latestTransfer(item, 'cancel');
+        if (!isCurrent()) return;
+        const result = await cancelTransfer(latest);
+        if (!isCurrent()) return;
         changed(result.outcome === 'CANCELLED' ? '定时转账已撤销' : '撤销请求已提交，请稍后查看结果', true);
       }
-    } catch (error) { setNotice(errorMessage(error, '操作失败，请刷新后重试')); }
+    } catch (error) { if (isCurrent()) setNotice(errorMessage(error, '操作失败，请刷新后重试')); }
     finally { setBusy(false); setEnding(null); }
   };
   // NOVA 交给本页的定时任务：已创建的定位到对应日期，草稿则打开添加定时任务窗口。
