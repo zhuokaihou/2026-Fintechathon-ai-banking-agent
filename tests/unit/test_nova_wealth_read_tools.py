@@ -12,8 +12,9 @@ from backend.app.models.wealth import WealthConversationORM
 from backend.app.schemas.nova import PageContext
 from backend.app.services.ai import nova, wealth_read_tools
 from backend.app.services.ai.capability_catalog import describe_capabilities
-from backend.app.services.ai.graph_runner import _tools_for
+from backend.app.services.ai.graph_runner import _card_writable, _tools_for
 from backend.app.services.ai.nova_tools import ToolContext
+from backend.app.services.ai.task_cards import READ_ONLY_SCHEMA
 
 
 FACTS = {
@@ -68,14 +69,16 @@ class FakeProvider:
 
     async def recommend(self, *, db, user_id, context_id, bank, params):
         self.params = (context_id, params)
+        offset = 3 if params.get('cursor') == 'next-candidate-batch' else 0
         items = [{'family_id': f'F{index}', 'name': f'债券基金{index}', 'bucket': 'stable', 'reason': '符合条件',
                   'evidence': {'large': 'x' * 500},
                   'share_classes': [{'product_id': f'P{index}', 'product_version': 1, 'product_risk_level': 2,
                                      'status': 'on_sale', 'tradable': True, 'min_amount_fen': 10000,
                                      'performance': {'one_year': {'value_percent': '3.10'},
                                                      'latest_day': {'value_percent': None}}}]}
-                 for index in range(12)]
-        return {'filter': params['filter'], 'status': 'ok', 'items': items}
+                 for index in range(offset, offset + 3)]
+        return {'filter': params['filter'], 'status': 'ok', 'items': items,
+                'next_cursor': 'next-candidate-batch' if offset == 0 else None}
 
 
 @pytest_asyncio.fixture
@@ -107,12 +110,36 @@ async def test_search_uses_category_filter_and_returns_compact_candidates(contex
     ctx, _, provider = context
     result = await call(ctx, 'search_wealth_products', {'mode': 'category', 'category': 'bond_fund'})
     assert provider.params == ('CTX1', {'filter': {'mode': 'category', 'category': 'bond_fund'}})
-    assert result['status'] == 'ok' and result['total'] == 12 and result['truncated']
-    assert len(result['products']) == wealth_read_tools.MAX_PRODUCTS
+    assert result['status'] == 'ok' and result['has_more']
+    assert result['batch_count'] == len(result['products']) == wealth_read_tools.MAX_PRODUCTS
+    assert 'total' not in result
     share = result['products'][0]['share_classes'][0]
     assert share['product_id'] == 'P0' and share['one_year_return_percent'] == '3.10'
     assert 'evidence' not in result['products'][0]
     assert result['risk_assessment']['status'] == 'missing'
+    more = await call(ctx, 'search_wealth_products', {
+        'mode': 'category', 'category': 'bond_fund', 'next_batch_cursor': result['next_batch_cursor'],
+    })
+    assert provider.params[1] == {'filter': {'mode': 'category', 'category': 'bond_fund'},
+                                  'cursor': 'next-candidate-batch'}
+    assert more['products'][0]['share_classes'][0]['product_id'] == 'P3'
+    assert not more['has_more'] and more['next_batch_cursor'] is None
+    assert await no_cards(ctx.db)
+
+
+@pytest.mark.asyncio
+async def test_oversized_candidate_batch_never_claims_that_all_results_are_visible(context, monkeypatch):
+    ctx, _, provider = context
+    recommend = provider.recommend
+
+    async def oversized(**params):
+        group = await recommend(**params)
+        return {**group, 'items': [*group['items'], group['items'][0]], 'next_cursor': None}
+
+    monkeypatch.setattr(provider, 'recommend', oversized)
+    result = await call(ctx, 'search_wealth_products', {'mode': 'category', 'category': 'bond_fund'})
+    assert result['error'] == 'PRODUCT_SEARCH_UNAVAILABLE'
+    assert 'products' not in result
     assert await no_cards(ctx.db)
 
 
@@ -168,11 +195,13 @@ async def test_positions_assets_returns_and_assessment_are_read_only(context):
     assert await no_cards(ctx.db)
 
 
-def test_wealth_query_nodes_get_read_tools_but_not_card_tools():
+def test_wealth_query_nodes_only_receive_read_access_to_cards():
     catalog = describe_capabilities(set(nova.TOOL_REGISTRY))
     allowed = set(nova.TOOL_REGISTRY)
-    query = _tools_for({'kind': 'query', 'domains': ['wealth']}, catalog, allowed)
-    assert set(wealth_read_tools.READ_TOOLS) <= query
-    assert 'manage_task_card' not in query
-    prepare = _tools_for({'kind': 'prepare', 'domains': ['wealth']}, catalog, allowed)
-    assert 'manage_task_card' in prepare
+    query = {'kind': 'query', 'domains': ['wealth']}
+    assert {*wealth_read_tools.READ_TOOLS, 'manage_task_card'} <= _tools_for(query, catalog, allowed)
+    assert not _card_writable(query, catalog)
+    assert READ_ONLY_SCHEMA['function']['parameters']['properties']['action']['const'] == 'read'
+    prepare = {'kind': 'prepare', 'domains': ['wealth']}
+    assert 'manage_task_card' in _tools_for(prepare, catalog, allowed)
+    assert _card_writable(prepare, catalog)
