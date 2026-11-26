@@ -83,7 +83,7 @@ CARD_TYPES: dict[str, CardType] = {
     "scheduled": CardType("scheduled", "定时任务", scheduled_card, scheduled_card.ScheduledChanges, (
         "让 NOVA 到某个时间再办理一件事的自定义定时任务（到时自动转账用 transfer 的定时模式，只在日历记安排用 calendar）。"
         "按语义填写任务内容、执行日期和时间（按当前时间换算），用户要求锁定资金时填 lock_amount_fen（整数分）和 "
-        "options.lock_accounts 中的账户 option_id。只有本人明确要求创建或提交时才 submit=true（本人只说要办什么时只写入卡片），锁定金额会立刻从活期锁定，"
+        "options.lock_accounts 中的账户 option_id。只有本人明确要求创建或提交时才 submit=true（本人只说要办什么时只写入卡片），涉及锁定资金时只准备草稿，须本人在卡片上确认后才锁定，"
         "余额不足时不创建、原因写在卡片 notice 上。要处理已有任务时 create 并填 task_id 在聊天中打开它的卡片；"
         "开始执行、完成、取消须本人在卡片上点击。")),
     "subscription": CardType("subscription", "取消订阅", subscription_card, subscription_card.SubscriptionChanges, (

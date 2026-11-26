@@ -11,11 +11,13 @@ from .bill_foundation import AnnotationUpdate, RecurringUpdate, MerchantAliasCre
 
 class TagsChange(AnnotationUpdate):
     action: Literal['tags']
+    expected_version: int | None = Field(default=None, ge=0, description='省略时由银行读取并绑定当前版本')
     tx_id: str | None = Field(default=None, min_length=1, max_length=32)
 
 
 class ClassificationChange(ClassificationUpdate):
     action: Literal['classification']
+    expected_version: int | None = Field(default=None, ge=0, description='省略时由银行读取并绑定当前版本')
     tx_id: str | None = Field(default=None, min_length=1, max_length=32)
 
 

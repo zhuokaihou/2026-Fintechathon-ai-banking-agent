@@ -16,7 +16,7 @@ export default function NovaMarkdown({ content,onConversation,onStartPlanning,di
         ?<button type="button" className="secondary" disabled={disabled} onClick={onStartPlanning}>一键进入理财规划</button>
         :href?.match(/^#nova-conversation=(NOVA-[A-Za-z0-9-]+)$/)&&onConversation
         ?<button type="button" className="secondary" onClick={()=>onConversation(href.slice('#nova-conversation='.length))}>{children}</button>
-        :<a href={href} target="_blank" rel="noopener noreferrer">{children}</a>,
+        :<span>{children}</span>,
       img: ({ alt }) => <span>{alt || '图片'}</span>,
     }}>{content}</Markdown>
   </div>;

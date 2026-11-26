@@ -188,7 +188,8 @@ async def test_nova_creates_scheduled_task_directly_or_opens_prefilled_form(db):
     day = tomorrow.date().isoformat()
 
     def call(payload, request_id, action="create", card_id=None):
-        ctx = ToolContext("U1", db, PageContext(), session_id=session_id, request_id=request_id, original_message="x")
+        from tests.integration.test_task_transfer_flow import InProcessBankApi
+        ctx = ToolContext("U1", db, PageContext(), session_id=session_id, request_id=request_id, original_message="x", bank_api=InProcessBankApi(db))
         args = {"card_type": "scheduled", "action": action, "scheduled": payload}
         if card_id:
             args["card_id"] = card_id
@@ -196,6 +197,13 @@ async def test_nova_creates_scheduled_task_directly_or_opens_prefilled_form(db):
 
     created = await call({"set": {"description": "查询本月支出并帮我制定预算", "run_date": day, "run_time": "09:00",
                                   "lock_amount_fen": 30000}, "submit": True}, "R1")
+    from backend.app.services.ai import task_cards
+    assert created["card"]["task"] is None
+    assert created["submit_error"]["code"] == "USER_CONFIRMATION_REQUIRED"
+    assert await held_cash(db, "A1") == 0
+    created = await task_cards.user_change(task_cards.CardContext(
+        db=db, bank=None, user_id="U1", session_id=session_id, request_id="user-confirm-1", actor="user"),
+        "scheduled", created["card_id"], created["card"]["version"], {"submit": True})
     assert created["card"]["task"]["lock"]["amount_fen"] == 30000, created
     assert await held_cash(db, "A1") == 30000
 
@@ -205,7 +213,11 @@ async def test_nova_creates_scheduled_task_directly_or_opens_prefilled_form(db):
     assert past["card"]["task"] is None and "晚于当前时间" in past["card"]["notice"]
     short = await call({"set": {"description": "买理财", "run_date": day, "run_time": "10:00", "lock_amount_fen": 90000},
                         "submit": True}, "R4")
-    # 余额不足：任务不创建，卡上字段保留，拒绝原因写在卡片提示上。
+    assert short["submit_error"]["code"] == "USER_CONFIRMATION_REQUIRED"
+    short = await task_cards.user_change(task_cards.CardContext(
+        db=db, bank=None, user_id="U1", session_id=session_id, request_id="user-short-1", actor="user"),
+        "scheduled", short["card_id"], short["card"]["version"], {"submit": True})
+    # 本人确认时核验可用余额；拒绝不创建任务，草稿字段保留。
     assert short["card"]["task"] is None and "余额不足" in short["card"]["notice"]
     assert short["card"]["fields"]["lock_amount_fen"] == 90000 and short["submit_error"]
     assert await held_cash(db, "A1") == 30000

@@ -265,6 +265,16 @@ def _with_selection(arguments, selected_tx_id):
     return arguments
 
 
+async def _with_current_version(db, user_id, arguments):
+    change = arguments.change
+    if change.action in {'tags', 'classification'} and change.expected_version is None:
+        detail = await nova_reads.transaction_detail(db, user_id, change.tx_id)
+        field = 'annotation_version' if change.action == 'tags' else 'classification_version'
+        change = change.model_copy(update={'expected_version': detail.get(field, 0)})
+        return arguments.model_copy(update={'change': change})
+    return arguments
+
+
 async def _validated(db, user_id, change):
     """Describe the change and run the shared validators in a rolled-back savepoint."""
     lines, fields = await describe(db, user_id, change)
@@ -279,6 +289,8 @@ async def _validated(db, user_id, change):
 async def prepare(db, user_id, session_id, request_id, arguments, selected_tx_id=None):
     await owned_session(db, user_id, session_id)
     arguments = _with_selection(arguments, selected_tx_id)
+    await foundation.lock_users(db, [user_id])
+    arguments = await _with_current_version(db, user_id, arguments)
     change = arguments.change
     encoded = arguments.model_dump_json()
     action_id = 'NB-' + hashlib.sha256((user_id + ':' + session_id + ':' + request_id + ':' + encoded).encode()).hexdigest()[:32]
@@ -321,6 +333,7 @@ async def revise(db, user_id, session_id, action_id, arguments, selected_tx_id=N
         raise BankError('该确认卡已处理或已过期，请重新生成', 'BILL_ACTION_FINISHED', 409)
     _check_version(row, card_version)
     arguments = _with_selection(arguments, selected_tx_id)
+    arguments = await _with_current_version(db, user_id, arguments)
     payload = unpack(row)
     if arguments.model_dump(mode='json') == payload['arguments']:
         return public(row), False

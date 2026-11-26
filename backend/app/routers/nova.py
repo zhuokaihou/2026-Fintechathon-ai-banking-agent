@@ -134,6 +134,9 @@ async def _prepare(
 
 
 async def _finish(request: ChatRequest, user_id: str, db: AsyncSession, reply: dict) -> dict:
+    from ..services.ai.grounding import ground_reply
+    if 'grounding' not in reply:
+        reply = ground_reply(reply, request.message, request.request_id)
     reply = await _attach_state(user_id, db, request.session_id, request.request_id, request.page_context, reply)
     await bank_conversations.append_turn(db, user_id, request.session_id,
                                          request.request_id, request.message, reply["reply"])

@@ -70,7 +70,7 @@ const TOOL_LABELS: Record<string, string> = {
   list_scheduled_tasks: '定时任务查询',
   describe_bank_capabilities: '业务能力介绍',
   list_cards: '卡片列表', get_card: '卡片详情', list_subscriptions: '订阅列表与预计月费', get_subscription: '订阅详情',
-  get_current_time: '时间查询', get_financial_overview: '账户概览', get_bill_analysis: '账单分析', list_transactions: '流水列表',
+  get_current_time: '时间查询', get_financial_overview: '账户概览', verify_outgoing_transfer: '转账核验', get_bill_analysis: '账单分析', list_transactions: '流水列表',
   list_contacts: '联系人列表', search_contacts: '联系人搜索',
   get_transaction: '流水详情', list_calendar_events: '日程查询', search_calendar_events: '活动搜索', get_calendar_event: '活动详情',
   list_shop_products: '店铺商品', get_shop_product: '商品详情与报价', list_shop_orders: '本人店铺订单', get_shop_order: '订单付款状态',

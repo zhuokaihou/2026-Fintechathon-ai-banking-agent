@@ -241,7 +241,7 @@ async def test_runtime_executes_ready_graph_nodes_and_persists_before_tools(cont
         executed.append(call["function"]["name"])
         saved = await latest_snapshot(context.db, 'u1', 'graph-session')
         assert saved and saved['kind'] == 'space' and saved['graphs'][0]['execution_mode'] == 'bound'
-        return {"data": {"total_fen": 120000}}
+        return {"data": {"totals": {"consumption_fen": 12345}}}
 
     monkeypatch.setattr(nova, "execute_tool", execute)
     events = []
@@ -729,7 +729,7 @@ async def test_node_uses_each_tool_result_and_done_when_before_finishing(context
             self.native_counts['n1'] = count + 1
             if count == 1:
                 last_tool = next(item for item in reversed(kwargs['messages']) if item['role'] == 'tool')
-                assert 'get_bill_analysis' in last_tool['content']
+                assert last_tool['content'] == '{}'  # Free-form returned text cannot reach the planner
             if count < 2:
                 name = ['get_bill_analysis', 'list_transactions'][count]
                 return SimpleNamespace(data={'role': 'assistant', 'content': None,
@@ -1066,7 +1066,7 @@ async def test_resumed_node_receives_private_prior_tool_results(context):
 
     class EvidenceModel(GraphModel):
         async def generate_text(self, **kwargs):
-            assert any('"available_fen": 12345' in item['content'] for item in kwargs['messages'])
+            assert not any('"available_fen": 12345' in (item.get('content') or '') for item in kwargs['messages'])
             return SimpleNamespace(data='可用资金已查明。')
 
     model = EvidenceModel([delta(continue_graphs=['TG-evidence'])])
@@ -1074,7 +1074,8 @@ async def test_resumed_node_receives_private_prior_tool_results(context):
     assert only(result)['nodes'][1]['status'] == 'done'
     assert 'node_results' not in only(result)
     saved = await latest_snapshot(context.db, 'u1', 'graph-session')
-    assert task_graph.graph_of(saved, 'TG-evidence')['node_results'] == stored['node_results']
+    assert task_graph.graph_of(saved, 'TG-evidence')['node_results'][0]['result'] == {}
+    assert stored['node_results'][0]['result']['data']['available_fen'] == 12345
 
 
 @pytest.mark.asyncio
@@ -1253,7 +1254,8 @@ async def test_prepare_node_creates_every_draft_in_one_step_of_the_shared_conver
                 calls = [tool_message('contacts', 'list_contacts', {})]
             else:
                 # n2 sees n1's contact list as a native tool result in the same conversation.
-                assert any(item['role'] == 'tool' and '赵六' in item['content'] for item in kwargs['messages'])
+                assert any(item['role'] == 'tool' and '"total": 3' in item['content'] for item in kwargs['messages'])
+                assert not any('赵六' in (item.get('content') or '') for item in kwargs['messages'])
                 calls = [tool_message(f'draft-{name}', 'manage_task_card', {'action': 'create', 'recipient': name})
                          for name in ('李四', '王五', '赵六')]
             return SimpleNamespace(data={'role': 'assistant', 'content': None, 'tool_calls': calls})
@@ -1561,15 +1563,15 @@ async def test_node_sees_live_results_of_cards_linked_to_its_prerequisites(monke
         {'id': 'n1', 'kind': 'prepare', 'depends_on': [], 'task_ids': ['T1']},
         {'id': 'n3', 'kind': 'answer', 'depends_on': ['n1'], 'task_ids': []}]}
     message = await graph_runner._related_cards_message(None, graph, graph['nodes'][1])
-    assert seen == [['T1']] and 'SUCCEEDED' in message['content'] and '以此为准' in message['content']
+    assert seen == [['T1']] and 'SUCCEEDED' in message['content'] and message['role'] == 'user'
     assert await graph_runner._related_cards_message(None, graph, graph['nodes'][0]) is None
 
 
 
 @pytest.mark.asyncio
-async def test_summary_and_answer_text_stream_as_the_model_writes_them(context, monkeypatch):
+async def test_summary_and_answer_tokens_are_buffered_until_grounded(context, monkeypatch):
     async def execute(call, _context):
-        return {"data": {"total_fen": 120000}}
+        return {"data": {"totals": {"consumption_fen": 12345}}}
 
     monkeypatch.setattr(nova, "execute_tool", execute)
 
@@ -1591,20 +1593,23 @@ async def test_summary_and_answer_text_stream_as_the_model_writes_them(context, 
                                                    'n2': [PlannedCall(name='get_budget_status', arguments={})]})
         result = await nova_runtime.chat('看本月支出', [], model=model,
                                          context=replace(context, request_id=request_id), on_event=on_event)
-        await nova._stream_reply(on_event, result)  # what nova.chat does after the runtime
+        from backend.app.services.ai.grounding import ground_reply
+        assert not any(e['type'] == 'delta' for e in events)
+        result = ground_reply(result, '看本月支出', request_id)
+        await nova._stream_reply(on_event, result)
         return result, [event for event in events if event['type'] in {'delta', 'reset'}]
 
     # Two queries end in the summary reply, streamed piece by piece and not resent afterwards.
     result, events = await run(draft(node('n1', '汇总本月支出', domains=['bills']),
                                      node('n2', '查看现有预算', domains=['planning'])), 'r-stream-1')
-    assert result['reply'] == '本月支出1200元。' and '_streamed' not in result
-    assert events == [{'type': 'delta', 'text': '本月支出'}, {'type': 'delta', 'text': '1200元。'}]
+    assert '123.45 CNY' in result['reply'] and '1200' not in result['reply']
+    assert ''.join(event['text'] for event in events) == result['reply']
 
     # An answer node streams its own text; the summary is then not generated.
     result, events = await run(draft(node('n1', '汇总本月支出', domains=['bills']),
                                      node('n2', '说明支出', kind='answer', depends_on=['n1'])), 'r-stream-2')
-    assert result['reply'] == '本月支出1200元。'
-    assert [event['text'] for event in events] == ['本月支出', '1200元。']
+    assert '123.45 CNY' in result['reply'] and '1200' not in result['reply']
+    assert ''.join(event['text'] for event in events) == result['reply']
 
 
 def test_model_sees_the_card_view_not_the_frontend_card_payload():
@@ -1615,9 +1620,9 @@ def test_model_sees_the_card_view_not_the_frontend_card_payload():
     content = graph_runner._tool_content(value)
     assert '"card": {"card_id": "W1"' in content and 'candidate_groups' not in content
     assert len(content) < 1000 and value['wealth_cards'] is huge  # 原结果不被修改
-    # 没有统一卡片视图的结果照旧（只按长度截断）
+    # Arbitrary frontend fields and free text never enter the planner.
     plain = graph_runner._tool_content({'wealth_cards': huge})
-    assert 'candidate_groups' in plain and len(plain) <= graph_runner.MAX_TOOL_CONTENT + 40
+    assert plain == '{}'
 
 
 def test_prior_results_keep_only_the_latest_state_of_each_card():

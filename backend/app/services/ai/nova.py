@@ -33,6 +33,8 @@ from ...security.agent_guard import safe_history, strict_json, MAX_ARGUMENT_BYTE
 from .semantic_bindings import bind_tool_reference
 from .capability_catalog import describe_capabilities
 from .tool_argument_errors import describe_invalid_arguments
+from .grounding import ground_reply
+from .tool_policy import deny_tool, permits_call
 
 EventCallback = Callable[[dict], Awaitable[None]]
 logger = logging.getLogger(__name__)
@@ -75,6 +77,12 @@ class TimeArguments(BaseModel):
         return value
 
 
+class GoalTool(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    name: str = Field(min_length=1, max_length=64)
+    arguments: dict = Field(default_factory=dict)
+
+
 class GoalStep(BaseModel):
     """多目标请求中的一个可验证目标。"""
 
@@ -84,6 +92,7 @@ class GoalStep(BaseModel):
     depends_on: list[str] = Field(default_factory=list, max_length=8)
     completion_condition: str = Field(min_length=1, max_length=200)
     completion: Literal['result', 'selection', 'settled'] = 'result'
+    tools: list[GoalTool] = Field(default_factory=list, max_length=12)
 
 
 class GoalPlanArguments(BaseModel):
@@ -219,6 +228,10 @@ async def _execute_tool(call: dict, context: ToolContext | None = None) -> dict:
         return {"error": "INVALID_ARGUMENTS", "message": describe_invalid_arguments(tool["arguments"], error)}
     if tool.get("requires_identity") and (context is None or not context.user_id):
         return {"error": "AUTH_CONTEXT_REQUIRED"}
+    if context and context.tool_scope:
+        scope = context.tool_scope
+        if not permits_call(scope, name, arguments, context.current_tool_results or []):
+            return deny_tool()
     try:
         if context:
             original=arguments.model_dump(mode='json')
@@ -233,6 +246,10 @@ async def _execute_tool(call: dict, context: ToolContext | None = None) -> dict:
         if str(error).startswith('REFERENCE_'):
             return {'error':'MISSING_SELECTION','message':'所指对象不唯一、已过期或与当前列表不一致，请重新查看列表并选择具体对象。'}
         return {'error': 'PARAMETER_NOT_GROUNDED', 'message': '参数缺少本轮原文依据，请明确金额或情景假设。'}
+    # Resolve references first, then check again so a binding cannot widen the approved call.
+    if context and context.tool_scope and not permits_call(
+            context.tool_scope, name, arguments, context.current_tool_results or []):
+        return deny_tool()
     try:
         if context and is_card_call(name, arguments.model_dump(mode="json"), "transfer") and arguments.action != "read":
             from ...security.circuit_breaker import check_trade
@@ -346,6 +363,8 @@ async def chat(message: str, history: list[dict], *, model=None, context: ToolCo
                                         card_edits=edits, scope_gate=lambda: guard)
     except ScopeBlocked as stop:
         # 本人改卡记录保持未消费，留到下一轮。
+        stop.reply.setdefault('grounding', {'version': 'grounding-v1', 'status': 'abstained',
+                                           'reason_codes': ['SCOPE_RESTRICTED'], 'sources': []})
         await _stream_reply(on_event, stop.reply)
         return stop.reply
     finally:
@@ -355,6 +374,7 @@ async def chat(message: str, history: list[dict], *, model=None, context: ToolCo
         await asyncio.gather(guard, return_exceptions=True)
     # 本人改卡记录已在这一轮交给模型；之后再改的会在下一轮出现。
     await card_edits.consume(context, edits)
+    result = ground_reply(result, message, context.request_id)
     # 模型实时推送过的正文不会重复发送；没推送过或与最终回复不一致时在这里补发。
     with perf_timing.span("补发正文"):
         await _stream_reply(on_event, result)

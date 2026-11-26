@@ -12,9 +12,50 @@ from decimal import Decimal
 
 MAX_ROWS = 10
 
+WEALTH_SOURCES = {
+    'get_wealth_assets': 'wealth_assets', 'get_wealth_returns': 'wealth_returns',
+    'get_wealth_positions': 'wealth_positions', 'get_wealth_risk_assessment': 'wealth_risk_assessment',
+    'search_wealth_products': 'wealth_product_candidates', 'get_wealth_product': 'wealth_product_detail',
+    'compare_wealth_products': 'wealth_product_comparison',
+}
+
+
+def wealth_body(name: str, result: dict) -> list[str]:
+    if result.get('data_kind') != WEALTH_SOURCES[name]:
+        raise ValueError('INVALID_WEALTH_EVIDENCE')
+    labels = {'available_cash': '可投资现金', 'positions_market_value': '持仓市值',
+              'redemption_receivable': '在途赎回', 'total_assets': '总资产', 'market_value': '市值',
+              'cost': '成本', 'unrealized_pnl': '浮动盈亏', 'period_pnl': '本期收益',
+              'cumulative_pnl': '累计收益', 'realized_pnl': '已实现收益',
+              'min_purchase': '起购金额', 'max_purchase': '申购上限'}
+    def cash(row):
+        return [label + '：' + money(row[key].get('fen')) + '。'
+                for key, label in labels.items() if isinstance(row.get(key), dict)]
+    lines = cash(result)
+    for key, label in (('status', '银行状态'), ('risk_level', '风险等级'), ('expires_on', '有效期'),
+                       ('period', '统计周期'), ('start_date', '开始日期'), ('end_date', '结束日期')):
+        if result.get(key) is not None:
+            lines.append(label + '：' + literal(result[key]) + '。')
+    rows = result.get('positions', result.get('products', []))
+    if isinstance(result.get('product'), dict):
+        rows = [result['product']]
+    for row in rows[:MAX_ROWS]:
+        lines.append('产品：' + literal(row.get('product_name') or row.get('name') or row.get('product_id')) + '。')
+        lines.extend(cash(row))
+        lines.extend(cash(row.get('rules') or {}))
+        for key, label in (('risk_level', '风险等级'), ('units', '持有份额'),
+                           ('redeemable_units', '可赎回份额'), ('nav_date', '净值日期')):
+            if row.get(key) is not None:
+                lines.append(label + '：' + literal(row[key]) + '。')
+    if result.get('has_more') or len(rows) > MAX_ROWS:
+        lines.append('当前仅展示本批结果，可继续查询。')
+    if result.get('valuation_complete') is False:
+        lines.append('估值尚不完整，未知金额不能当作零。')
+    return lines + ['数据来自模拟银行；历史表现不代表未来收益，交易须本人在卡片上核对。']
+
 TOOL_LABELS = {
     'describe_bank_capabilities': 'BankAgent 业务能力',
-    'get_current_time': '当前时间', 'get_financial_overview': '账户概览',
+    'get_current_time': '当前时间', 'get_financial_overview': '账户概览', 'verify_outgoing_transfer': '转账核验',
     'get_bill_analysis': '账单分析', 'list_transactions': '流水查询', 'get_transaction': '流水详情',
     'list_contacts': '联系人查询', 'search_contacts': '联系人查询',
     'list_cards': '卡片查询', 'get_card': '卡片详情', 'list_card_transactions': '用卡记录',
@@ -242,6 +283,13 @@ def report_rows(data: dict) -> list[str]:
 def body(name: str, result: dict) -> list[str]:
     """按工具语义生成不可由模型改写的证据块。"""
     d = result.get('data', {})
+    if name in WEALTH_SOURCES:
+        return wealth_body(name, result)
+    if name == 'list_payment_requests':
+        return [page_notice(result, min(len(result['items']), MAX_ROWS)), *[
+            '交易对方：' + literal(row.get('requester_name') or row.get('payer_name') or '未提供')
+            + '；金额：' + money(row.get('amount_fen')) + '；状态：' + literal(row.get('status')) + '。'
+            for row in result['items'][:MAX_ROWS]]]
     if name == 'describe_bank_capabilities':
         businesses = result.get('businesses')
         if result.get('data_kind') != 'service_catalog' or not isinstance(businesses, list):
@@ -256,6 +304,10 @@ def body(name: str, result: dict) -> list[str]:
         raise ValueError('INVALID_EVIDENCE_SHAPE')
     if name == 'get_current_time':
         return [f'当前时间 {literal(result["local_time"])}，时区 {literal(result["timezone"])}。']
+    if name == 'discuss_wealth_planning':
+        if not result.get('trusted_reply'):
+            raise ValueError('KNOWLEDGE_EVIDENCE_UNAVAILABLE')
+        return [result['trusted_reply']]
     if name == 'get_financial_overview':
         lines = ['普通储蓄账户现金小计：' + amounts(d.get('totals', {}), {
             'balance_fen': '余额', 'available_fen': '可用现金', 'held_fen': '冻结金额'}) + '。']
@@ -301,6 +353,31 @@ def body(name: str, result: dict) -> list[str]:
             lines.append('本期尚未结束，当前仅为截至查询时间的数据。')
         lines.append('分类和异常明细可能截断；异常提示需核对，不认定欺诈或永久一次性支出。')
         return lines
+    if name == 'verify_outgoing_transfer':
+        from .nova_tools import TransferVerificationEvidence
+        d = TransferVerificationEvidence.model_validate(d).model_dump(mode='json')
+        recipient = literal(d['recipient'])
+        amount = money(d['amount_fen'])
+        scope = '指定付款账户' if d['account_scope'] == 'selected' else '本人可查询付款账户'
+        period = (f'北京时间 {d["start"] or "现有记录起"} 至 {d["end"] or "查询时点"}'
+                  if d['start'] or d['end'] else '截至查询时点的可查询历史')
+        lines = [f'{scope}，{period}。核验向 {recipient} 转出 {amount} 的记录。']
+        if d['recipient_card_last4']:
+            lines.append(f'收款卡尾号 {literal(d["recipient_card_last4"])}。')
+        if d['ambiguous']:
+            tails = '、'.join(literal(tail) for tail in d['candidate_card_tails'])
+            if tails:
+                lines.append(f'匹配记录的收款卡尾号：{tails}。')
+            return lines + ['匹配记录无法归为同一收款人，请补充收款卡尾号、日期或付款账户后再查。']
+        if d['legacy_name_only']:
+            lines.append('匹配的早期流水仅记录收款人姓名，无法核实具体收款账户。')
+        counts = d['counts']
+        for key, label in (('completed', '已完成'), ('pending', '银行处理中'), ('failed', '失败'), ('cancelled', '已取消')):
+            if key in counts:
+                if type(counts[key]) is not int or counts[key] < 1:
+                    raise ValueError('INVALID_TRANSFER_COUNT')
+                lines.append(f'{label} {counts[key]} 笔。')
+        return lines if counts else lines + ['在以上范围内未查到匹配记录。']
     if name in {'list_transactions', 'get_transaction'}:
         rows = d.get('items', []) if name == 'list_transactions' else [d]
         return ([page_notice(d, min(len(rows), MAX_ROWS))] if name == 'list_transactions' else []) + [
@@ -396,7 +473,9 @@ def body(name: str, result: dict) -> list[str]:
                      *[transaction_text(r) for r in d.get('items', [])[:MAX_ROWS]], page_notice(d, min(len(d.get('items', [])),MAX_ROWS))]
         return lines + ['允许继续生成确认卡。' if d['allowed'] else '当前范围不允许此变更。', '此为只读预览，尚未修改。']
     if name in {'manage_task_card'}:
-        return [result.get('reply') or '请核对可信任务卡；聊天不代为确认、验证或执行交易。']
+        text = result.get('trusted_reply') or result.get('reply')
+        return [literal(line, 1500)[1:-1] for line in text.splitlines() if line.strip()] if text else [
+            '请核对当前任务卡。交易确认与验证由本人完成。']
     raise ValueError('UNSUPPORTED_EVIDENCE_SOURCE')
 
 
@@ -486,5 +565,34 @@ def collect(trace: list[dict]) -> list[Evidence]:
     return [e for i, item in enumerate(trace)
             if last.get((item['name'], item.get('arguments')), i) == i
             and (e := evidence_for(i, item)) is not None]
+
+
+def ground_reply(reply: dict, message: str, request_id: str | None = None) -> dict:
+    """Render fresh server evidence before any HTTP/SSE output or history persistence."""
+    try:
+        evidence = collect(reply.get('tool_calls', []))
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return {**reply, 'reply': '返回资料不完整，请在任务卡核对当前状态，避免重复提交。',
+                'grounding': {'version': 'grounding-v1', 'status': 'partial',
+                              'reason_codes': ['EVIDENCE_UNAVAILABLE'], 'sources': []}}
+    text = '\n\n'.join(item.text for item in evidence)
+    status = 'grounded' if evidence and all(item.outcome == 'success' for item in evidence) else 'partial'
+    reasons = sorted({'TOOL_FAILED' if item.outcome == 'failed' else 'EVIDENCE_UNAVAILABLE'
+                      for item in evidence if item.outcome != 'success'})
+    labels = {'done': '已完成', 'waiting_user': '等待本人补填或确认', 'failed': '未能完成',
+              'skipped': '前置步骤未完成，未执行', 'blocked': '等待前置步骤',
+              'planned': '尚未执行', 'cancelled': '已取消'}
+    lines = [f'步骤 {index}：{labels.get(node.get("status"), "状态待核对")}。'
+             for graph in reply.get('task_graphs') or []
+             for index, node in enumerate(graph.get('nodes') or [], 1)]
+    if lines:
+        text += ('\n\n' if text else '') + '\n'.join(lines)
+    if not text:
+        status = 'abstained'
+        reasons.append('NO_BUSINESS_EVIDENCE')
+        text = ('当前为离线模式，请启用模型后重试此业务请求。' if reply.get('mode') == 'offline' else
+                '我是 NOVA，可以查询账户、账单、卡片、订阅和日历，或准备待本人核对的任务卡。请说明具体需求或查询范围。')
+    return {**reply, 'reply': text, 'grounding': {'version': 'grounding-v1', 'status': status,
+            'reason_codes': reasons, 'sources': [item.public() for item in evidence]}}
 
 

@@ -55,6 +55,7 @@ _CAPABILITIES = (
     {
         "domain": "transfer", "name": "转账",
         "queries": [
+            {"tool": "verify_outgoing_transfer", "description": "精确核实本人向指定收款人、金额、日期范围的转出及银行处理状态", "skill": "transfer"},
             {"tool": "list_transactions", "description": "查询本人已完成的转出流水和历史转账记录"},
         ],
         "operations": [

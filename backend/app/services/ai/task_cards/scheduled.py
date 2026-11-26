@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+import hashlib
+from copy import deepcopy
 from datetime import date, datetime, time
 from typing import Literal
 from uuid import uuid4
@@ -53,7 +55,7 @@ class ScheduledChanges(BaseModel):
     set: ScheduledFieldValues = Field(default_factory=ScheduledFieldValues, description="要写入卡片的字段")
     clear: list[ClearableField] = Field(default_factory=list, max_length=5, description="要清空的字段")
     submit: bool = Field(default=False, description=(
-        "true 表示按卡上内容创建定时任务（有锁定金额时立即从活期锁定）。任务内容、日期、时间齐全且用户要建任务时填 true"))
+        "true 表示按卡上内容创建定时任务；有锁定金额时只准备草稿，由本人在卡片确认后锁定"))
 
     @field_validator("timezone")
     @classmethod
@@ -162,9 +164,11 @@ def _apply(entry: dict, changes: ScheduledChanges) -> None:
     entry["notice"] = None
 
 
-async def _submit(cc: CardContext, entry: dict) -> None:
+async def _submit(cc: CardContext, entry: dict, row, state: dict) -> None:
     """按卡上内容创建任务；有锁定金额时立即锁定。业务拒绝（如余额不足）时任务不保存，卡片保留供调整。"""
     from ... import scheduled_tasks as tasks
+    if cc.actor == 'agent' and entry.get('prefill', {}).get('lock_amount_fen'):
+        raise TaskCardError('锁定资金须本人在任务卡核对并确认。', 'USER_CONFIRMATION_REQUIRED', 403)
     missing = _missing(entry)
     if missing:
         raise TaskCardError("保存定时任务前还需填写：" + "、".join(missing), "SCHEDULED_TASK_INCOMPLETE", 422)
@@ -180,9 +184,15 @@ async def _submit(cc: CardContext, entry: dict) -> None:
         if account is None:
             raise TaskCardError("请选择锁定资金的活期账户", "LOCK_ACCOUNT_REQUIRED", 422)
     try:
+        # Bank creation may commit the hold. Flush the card's deterministic link in
+        # that same transaction, so a crash cannot leave an unlinked funded task.
+        task_id = 'SCT' + hashlib.sha256(f'{cc.user_id}:{cc.session_id}:{entry[ID]}'.encode()).hexdigest()[:32]
+        entry['task_id'] = task_id
+        row.state = deepcopy(state)
         view = await tasks.create_custom_task(
             cc.db, user_id=cc.user_id, description=prefill["description"], scheduled_at=run_at,
-            lock_amount_fen=prefill.get("lock_amount_fen"), lock_account_id=account if prefill.get("lock_amount_fen") else None)
+            lock_amount_fen=prefill.get("lock_amount_fen"), lock_account_id=account if prefill.get("lock_amount_fen") else None,
+            task_id=task_id)
     except tasks.ScheduledTaskError as error:
         raise TaskCardError(error.message, getattr(error, "code", "SCHEDULED_TASK_REJECTED"), 422) from error
     entry["task_id"] = view["task_id"]
@@ -248,7 +258,7 @@ async def apply_changes(context: CardContext, *, card_id: str | None, expected_v
         state = copy_state(row)
         entry = find_entry(state, GROUP, ID, entry[ID], LABEL)
         try:
-            await _submit(cc, entry)
+            await _submit(cc, entry, row, state)
             changed.append("创建定时任务")
         except TaskCardError as error:
             await cc.db.rollback()

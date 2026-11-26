@@ -182,17 +182,17 @@ def build(item, evidence, request_id):
 
 
 def build_cards(reply, request_id):
-    from ..ai.grounding import collect, evidence_for
+    from ..ai.grounding import evidence_for
     trace=reply.get('tool_calls',[])
-    try:
-        selected={e.evidence_id for e in collect(trace)}
-    except (KeyError,TypeError,ValueError):
+    selected = {item['content_hash'] for item in reply.get('grounding', {}).get('sources', [])
+                if item.get('outcome') == 'success' and 'content_hash' in item}
+    if not selected:
         return []
     cards=[]
     for index,item in enumerate(trace):
         if item.get('name') not in TOOLS:continue
         evidence=evidence_for(index,item)
-        if not evidence or evidence.evidence_id not in selected or evidence.outcome!='success':continue
+        if not evidence or evidence.content_hash not in selected or evidence.outcome!='success':continue
         try:
             card=build(item,evidence,request_id)
             card['position']=index
@@ -200,7 +200,7 @@ def build_cards(reply, request_id):
             cards.append(BillResultCard.model_validate(card).model_dump(mode='json'))
         except (KeyError,TypeError,ValueError,ValidationError):
             logger.warning('Bill result presentation unavailable tool=%s',item.get('name'))
-    compact=bool(cards) and len(cards)==len(selected) and all(item.get('name') in TOOLS for item in trace) and reply.get('grounding',{}).get('status')=='grounded' and not reply.get('execution_queue') and not reply.get('goal_plan')
+    compact=bool(cards) and len(cards)==len(selected) and all(item.get('name') in TOOLS or item.get('internal') for item in trace) and reply.get('grounding',{}).get('status')=='grounded' and not reply.get('execution_queue') and not reply.get('goal_plan')
     for card in cards:card['compact_reply']=compact
     return cards
 

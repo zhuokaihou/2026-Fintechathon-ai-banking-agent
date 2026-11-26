@@ -328,6 +328,8 @@ def make_handler(card_type: str, label: str, changes_model: type[BaseModel], cal
     async def apply_changes(context: CardContext, *, card_id: str | None, expected_version: int | None,
                             changes: BaseModel) -> dict:
         from .. import wealth_form
+        if context.actor == 'agent' and card_type == 'wealth_risk' and changes.step in {'submit', 'confirm'}:
+            raise TaskCardError('请本人在风险评估卡片核对并提交、确认结果。', 'USER_CONFIRMATION_REQUIRED', 403)
         if card_id is not None and (card_type == "wealth_redemption"
                                     or context.actor == "user" and card_type in {"wealth_purchase", "wealth_planning"}):
             # 赎回卡的勾选与逐只输入，本人与模型都直接改卡片表单。

@@ -61,7 +61,8 @@ async def owned_view(db: AsyncSession, user_id: str, task_id: str) -> dict | Non
 
 
 async def create_custom_task(db: AsyncSession, *, user_id: str, description: str, scheduled_at: datetime,
-                             lock_amount_fen: int | None = None, lock_account_id: str | None = None) -> dict:
+                             lock_amount_fen: int | None = None, lock_account_id: str | None = None,
+                             task_id: str | None = None) -> dict:
     now = datetime.now(timezone.utc)
     description = description.strip()
     if not description:
@@ -73,7 +74,7 @@ async def create_custom_task(db: AsyncSession, *, user_id: str, description: str
         raise ScheduledTaskError("执行时间必须晚于当前时间", "SCHEDULE_TIME_IN_PAST", 422)
     if (lock_amount_fen is None) != (lock_account_id is None):
         raise ScheduledTaskError("锁定金额和锁定账户需同时填写", "LOCK_INCOMPLETE", 422)
-    task = ScheduledTaskORM(task_id="SCT" + uuid4().hex[:32], user_id=user_id,
+    task = ScheduledTaskORM(task_id=task_id or "SCT" + uuid4().hex, user_id=user_id,
                             description_ciphertext=chats._encrypt(description), scheduled_at=scheduled_at,
                             status="SCHEDULED", dispatch_request_id=str(uuid4()))
     db.add(task)

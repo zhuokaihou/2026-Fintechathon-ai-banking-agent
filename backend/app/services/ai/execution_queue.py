@@ -14,6 +14,26 @@ from ...models.wealth import WealthConversationORM, WealthPlanORM
 from ...models.card import CardOperationORM
 from ...models.nova_conversation import NovaConversationORM
 from ..bank import nova_conversations as conversations, nova_reference_context as references
+from .tool_policy import ToolScope
+
+
+def step_scope(step: dict) -> ToolScope:
+    from .nova import TOOL_REGISTRY
+    from .nova_runtime import _phase_tools
+    from .capability_catalog import describe_capabilities
+    tools = _phase_tools(TOOL_REGISTRY)
+    reads = frozenset(entry['tool'] for business in describe_capabilities(tools)['businesses']
+                      for entry in business['queries'])
+    if not step.get('tools'):
+        return ToolScope(reads, reads, read_only=True)
+    plans = {}
+    for call in step['tools']:
+        name = call['name']
+        if name not in tools:
+            raise ValueError('队列工具未开放')
+        args = TOOL_REGISTRY[name]['arguments'].model_validate_json(json.dumps(call['arguments'], allow_nan=False))
+        plans.setdefault(name, []).append(args)
+    return ToolScope(frozenset(plans), reads, plans=plans)
 
 TERMINAL = {'completed', 'stopped'}
 FAILED = {'FAILED', 'CANCELLED', 'PARTIALLY_COMPLETED', 'UNKNOWN', 'REJECTED', 'EXPIRED'}
@@ -228,8 +248,8 @@ async def advance(context, *, model=None):
                 row=await store(context,row,data)
                 from . import nova
                 from ...schemas.nova import PageContext
-                refs=await references.load(context.db,context.user_id,context.session_id)
-                previous=[t for s in data['steps'] for t in s.get('trace',[])]
+                # Prior summaries cannot establish current bank facts or authorize another step.
+                refs=[]
                 from ...models.nova_task import NovaSessionORM
                 session=await context.db.get(NovaSessionORM,context.session_id,populate_existing=True)
                 selection=next((r['id'] for s in data['steps'] if s['goal_id'] in step['depends_on']
@@ -247,7 +267,7 @@ async def advance(context, *, model=None):
                     request_id=step['request_id'],page=PageContext.model_validate(data['page']),
                     session_version=session.version if session else 0,
                     active_entry_type='wealth' if selection else None,active_entry_id=selection,
-                    reference_results=refs,current_tool_results=previous)
+                    reference_results=refs,current_tool_results=None, tool_scope=step_scope(step))
                 result=await nova.chat(conversations.redact(step['objective']),
                     [{'role':'user','content':conversations.redact(data['original'])}],model=model,context=ctx)
                 results.append(result)

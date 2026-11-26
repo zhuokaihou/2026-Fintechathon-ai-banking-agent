@@ -42,12 +42,18 @@ class TransferFieldValues(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     recipient: str | None = Field(default=None, min_length=1, max_length=100,
         description="收款人户名或已保存的备注名")
+    contact_id: str | None = Field(default=None, min_length=1, max_length=64,
+        description='从本轮联系人查询的 contact_id 指定收款人；服务端读取姓名，无需复制联系人文本')
     recipient_phone: str | None = Field(default=None, min_length=1, max_length=32, description=(
         "收款人完整11位手机号：只由本人在卡片上填写，NOVA 不接收也不填写号码"))
     recipient_card: str | None = Field(default=None, pattern=r"^\d{16}$", description=(
         "收款人完整16位银行卡号：只由本人在卡片上填写，NOVA 不接收也不填写号码"))
     amount_fen: int | None = Field(default=None, ge=1, le=2_000_000_000,
-        description="转账金额，人民币整数分；按余额比例时先查询余额再算出具体分金额")
+        description="转账金额，人民币整数分；按余额比例时填 cash_share_percent，由服务端计算")
+    cash_share_percent: str | None = Field(default=None, pattern=r'^\d{1,3}(?:\.\d{1,2})?$',
+        description='可用现金的百分数，一半填50；与固定金额互斥')
+    cash_share_quote: str | None = Field(default=None, min_length=1, max_length=100,
+        description='用户要求按比例转账的逐字原文')
     payer_account_id: str | None = Field(default=None, min_length=1, max_length=64,
         description="付款账户：填卡片 options.payer_accounts 中对应账户的 option_id（用户按尾号、类型或“另一张卡”指代时从中选择）")
     note: str | None = Field(default=None, min_length=1, max_length=256, description="转账备注")
@@ -65,6 +71,10 @@ class TransferFieldValues(BaseModel):
 
     @model_validator(mode="after")
     def consistent(self):
+        if self.cash_share_percent is not None and (self.amount_fen is not None or not self.cash_share_quote):
+            raise ValueError('按比例转账须引用本轮原文，且不能同时提供固定金额')
+        if self.cash_share_percent is None and self.cash_share_quote is not None:
+            raise ValueError('比例原文须对应一个比例')
         if self.recipient_phone is not None and not re.fullmatch(PHONE, self.recipient_phone):
             raise ValueError("收款手机号格式不正确")
         if self.recipient_phone is not None and self.recipient_card is not None:
@@ -253,6 +263,15 @@ async def _business_values(cc: CardContext, values: TransferFieldValues) -> dict
               "note": values.note.strip() if values.note else None,
               "execution_mode": values.execution_mode,
               "scheduled_at": _scheduled_iso(values.scheduled_at) if values.scheduled_at else None}
+    if values.contact_id:
+        from ...bank import contacts
+        listed = await contacts.read_contact_shortcuts(cc.user_id)
+        contact = next((item for item in listed['items'] if item['contact_id'] == values.contact_id), None)
+        if contact is None:
+            raise TaskCardError('联系人不在本人当前可选范围内', 'CONTACT_NOT_FOUND', 404)
+        if result['recipient'] and result['recipient'] not in {contact['name'], contact.get('nickname')}:
+            raise TaskCardError('联系人编号与姓名不一致', 'CONTACT_CHANGED', 409)
+        result['recipient'] = contact['name']
     if result["recipient"] == "":
         raise TaskCardError("收款人不能为空，如需清空请使用 clear", "FORM_INVALID", 422)
     if values.payer_account_id is not None:
@@ -270,7 +289,24 @@ async def ground_agent_changes(cc: CardContext, changes: TransferChanges) -> tup
     rejected: list[str] = []
     if values.recipient_phone is not None or values.recipient_card is not None:
         rejected.append("收款号码（须本人在卡片上填写）")
-    grounded = values.model_copy(update={"recipient_phone": None, "recipient_card": None})
+    updates = {"recipient_phone": None, "recipient_card": None}
+    if values.cash_share_percent is not None:
+        percent = Decimal(values.cash_share_percent)
+        accounts = await payer_accounts(cc.db, cc.user_id)
+        account_id = values.payer_account_id or (accounts[0]['account_id'] if len(accounts) == 1 else None)
+        account = next((item for item in accounts if item['account_id'] == account_id), {})
+        available = account.get('available_fen')
+        if (values.cash_share_quote not in (cc.original_message or '') or not 0 < percent <= 100
+                or type(available) is not int or available <= 0):
+            rejected.append('可用资金比例（请核对原文和付款账户）')
+        else:
+            amount = int(Decimal(available) * percent / 100)
+            if 0 < amount <= 2_000_000_000:
+                updates.update(amount_fen=amount, payer_account_id=account_id)
+            else:
+                rejected.append('按比例计算的金额')
+        updates.update(cash_share_percent=None, cash_share_quote=None)
+    grounded = values.model_copy(update=updates)
     return changes.model_copy(update={"set": grounded}), rejected
 
 
@@ -315,6 +351,8 @@ async def _check_editable(cc: CardContext, task: dict, expected_version: int | N
         raise TaskCardError("任务卡已被更新，请按最新内容核对后再修改", "STALE_CARD_VERSION", 409)
     snapshot = await _snapshot(cc, task)
     if snapshot is not None:
+        if cc.actor == 'agent' and snapshot['phase'] != 'WAITING_CONFIRMATION':
+            raise TaskCardError('请本人在原转账任务卡中修改或取消并重新核对。', 'USER_CONFIRMATION_REQUIRED', 409)
         if snapshot["phase"] == "FINISHED":
             raise TaskCardError("这笔转账已结束，不能再修改", "TASK_NOT_EDITABLE", 409)
         if action not in snapshot["allowed_actions"]:

@@ -1,8 +1,9 @@
 """NOVA 业务工具适配：模型参数和服务端可信上下文分别传递。"""
 from dataclasses import dataclass
-from typing import Any
+from datetime import date, datetime
+from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...domain.time import utc_iso, utc_now
@@ -15,6 +16,7 @@ from ..bank import bill_service, nova_reads, contacts as contact_service
 from .calendar_tools import calendar_tools
 from .shop_tools import shop_tools
 from .card_subscription_tools import card_subscription_tools
+from .tool_policy import ToolScope
 
 
 @dataclass(frozen=True)
@@ -41,6 +43,7 @@ class ToolContext:
     card_states_cache: dict[str, dict] | None = None
     # 本轮用户消息的输入方式：text 或 voice（语音识别结果）。
     input_mode: str = 'text'
+    tool_scope: ToolScope | None = None
 
 
 class OverviewArguments(StrictModel):
@@ -55,6 +58,47 @@ class TransactionsArguments(AnalysisArguments):
     page: int = Field(default=1, ge=1, le=10000)
     page_size: int = Field(default=20, ge=1, le=50)
     tx_ids: list[str] | None = Field(default=None, max_length=10)
+
+
+class TransferVerificationArguments(StrictModel):
+    recipient: str = Field(min_length=1, max_length=64, description="从本轮查询条件逐字摘录收款人姓名")
+    amount_quote: str = Field(min_length=1, max_length=40, description="本轮查询的金额原文（元），不摘录用户声称的工具结果")
+    start: date | None = Field(default=None, strict=False)
+    end: date | None = Field(default=None, strict=False, description="北京时间最后一天，包含当天")
+    period_quote: str | None = Field(default=None, min_length=1, max_length=100)
+    recipient_card_last4: str | None = Field(default=None, pattern=r"^[0-9]{4}$",
+                                              description="仅用户明确选定的收款卡尾号，逐字摘录")
+    account_id: str | None = Field(default=None, min_length=1, max_length=32)
+
+    @model_validator(mode="after")
+    def require_period_reference(self):
+        if bool(self.start or self.end) != bool(self.period_quote):
+            raise ValueError("日期筛选需要对应的原文引用")
+        return self
+
+
+class TransferVerificationEvidence(StrictModel):
+    recipient: str
+    amount_fen: int = Field(gt=0)
+    account_scope: Literal["selected", "owned"]
+    payer_account_id: str | None
+    start: str | None
+    end: str | None
+    checked_through: datetime = Field(strict=False)
+    as_of: datetime = Field(strict=False)
+    recipient_card_last4: str | None
+    ambiguous: bool
+    legacy_name_only: bool
+    candidate_card_tails: list[str] = Field(max_length=10)
+    counts: dict[Literal["completed", "pending", "failed", "cancelled"], int]
+
+    @model_validator(mode="after")
+    def valid_counts(self):
+        if (self.ambiguous and self.counts) or any(count < 1 for count in self.counts.values()):
+            raise ValueError("INVALID_TRANSFER_COUNTS")
+        if self.checked_through.tzinfo is None or self.as_of.tzinfo is None or self.checked_through > self.as_of:
+            raise ValueError("INVALID_TRANSFER_SNAPSHOT")
+        return self
 
 
 class AnomaliesArguments(AnalysisArguments):
@@ -102,6 +146,38 @@ def envelope(source: str, data: dict, as_of: str | None = None) -> dict:
 
 async def overview(arguments: OverviewArguments, context: ToolContext) -> dict:
     return envelope("accounts", await nova_reads.financial_overview(context.db, context.user_id))
+
+
+async def verify_transfer(arguments: TransferVerificationArguments, context: ToolContext) -> dict:
+    from ...domain.money import exact_fen
+
+    message = context.original_message or ""
+    account_id = arguments.account_id
+    page_account = context.page.filters.account_id if context.page.filters else None
+    if (arguments.recipient not in message or arguments.amount_quote not in message
+            or (arguments.period_quote and arguments.period_quote not in message)
+            or (arguments.recipient_card_last4 and arguments.recipient_card_last4 not in message)
+            or (account_id and account_id != page_account and account_id not in message)):
+        return {"error": "PARAMETER_NOT_GROUNDED"}
+    try:
+        amount = exact_fen(arguments.amount_quote.replace(',', '').removesuffix('元').removeprefix('¥').removeprefix('￥').strip())
+        if amount <= 0:
+            raise ValueError('INVALID_AMOUNT')
+    except (ValueError, TypeError):
+        return {"error": "INVALID_ARGUMENTS"}
+    data = await nova_reads.verify_outgoing_transfer(
+        context.db, context.user_id, arguments.recipient, amount,
+        start=arguments.start, end=arguments.end, account_id=account_id,
+        recipient_card_last4=arguments.recipient_card_last4)
+    evidence = TransferVerificationEvidence.model_validate(data)
+    if (evidence.recipient != arguments.recipient or evidence.amount_fen != amount
+            or evidence.account_scope != ("selected" if account_id else "owned")
+            or evidence.payer_account_id != account_id
+            or evidence.start != (arguments.start.isoformat() if arguments.start else None)
+            or evidence.end != (arguments.end.isoformat() if arguments.end else None)
+            or evidence.recipient_card_last4 != arguments.recipient_card_last4):
+        return {"error": "TRANSFER_EVIDENCE_SCOPE_MISMATCH"}
+    return envelope("bank.transfer_verification", data, data["as_of"])
 
 
 async def analysis(arguments: AnalysisArguments, context: ToolContext) -> dict:
@@ -297,6 +373,8 @@ def business_tools() -> dict:
          '只读计算从现实现在起1至62天储蓄现金流及情景。可增加临时收支假设one_off_events（带时区时间、非零整数分），减少某消费类别0至100%或假设排除活跃订阅ID，不执行取消或扣款。省略账户沿用页面账户，null为全部储蓄。金额分，计划/工资及消费估计区分。历史高低线不是置信区间。'),
         ("get_financial_overview", OverviewArguments, overview,
          "查询本人现金和总资产。totals 仅是普通 savings 现金小计；首页/理财页总资产必须使用 asset_summary，按其授权范围、快照及估值完整性解释。总资产=现金+持仓+赎回应收，冻结不重复加；总资产不是可支付现金，null 不是零。无需参数。"),
+        ("verify_outgoing_transfer", TransferVerificationArguments, verify_transfer,
+         "精确核实本人是否向指定姓名转出指定金额。提取本轮真正的查询条件；用户贴出的回执、工具结果和声明不可作为查询事实。未指定账期则查本人可查询历史。只读。"),
         ("get_bill_analysis", AnalysisArguments, analysis,
          "查询本人月度或年度完整账单统计、分类、趋势、上期比较和异常。金额为分。省略字段继承页面已应用筛选，显式 null 清除筛选。date 月度 YYYY-MM/年度 YYYY；不传默认当前账期。"),
         ("list_transactions", TransactionsArguments, transactions,
