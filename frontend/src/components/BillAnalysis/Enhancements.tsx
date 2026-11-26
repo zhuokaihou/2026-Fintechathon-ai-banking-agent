@@ -5,7 +5,7 @@ import {cashflowLineStyles} from './cashflowChartStyle';
 import * as echarts from 'echarts/core';
 import { BarChart } from 'echarts/charts';
 import { categoryColor, labels, money, signedMoney } from './presentation';
-import {ForecastHistory} from './Decisions';
+import {SaveForecast} from './Decisions';
 import {fromBeijingInput} from '../../utils/time';
 import * as bills from '../../services/bills';
 import type { Account } from '../../services/bank';
@@ -209,7 +209,12 @@ export function CashflowPanel({ accountId, revision, onSaved }: { accountId: str
     {error && <p role="alert" className="error">{error} <button type="button" disabled={busy} onClick={retryLatest}>重试</button></p>}{busy && !visibleData && <p role="status">正在读取计划与历史样本…</p>}
     {visibleData && data && <>
       <p>{(busy||error||dirty)&&'上次预测 · '}截止 {time(data.as_of)}，预测至 {time(data.end_exclusive)}（不含终点）；{data.account_id ? '所选储蓄账户' : '全部有效储蓄账户'}。</p>
-      <div className="bill-metrics">{[['当前可用现金', data.opening_available_fen], ['基准期末估计', data.baseline_end_fen], ['情景期末估计', data.scenario_end_fen], ['假设改善金额', data.scenario_saving_fen]].map(([label, value]) => <div key={label}><span>{label}</span><strong>{money(Number(value))}</strong></div>)}</div>
+      <div className="bill-metrics">{[
+        ['当前可用现金', money(data.opening_available_fen)],
+        ['基准期末估计', money(data.baseline_end_fen)],
+        ['情景期末估计', money(data.scenario_end_fen)],
+        ['情景期末差额', signedMoney(data.scenario_saving_fen)],
+      ].map(([label, value]) => <div key={label}><span>{label}</span><strong>{value}</strong></div>)}</div>
       <p className="hint">{data.calibration?.reason} · 消费校准系数 {data.calibration?.factor||1}</p>
       <p>当前占款 {money(data.held_fen)} · 计划流出 {money(data.planned_outflow_fen)} · 历史收入估计 {money(data.estimated_income_fen)} · 周期支出估计 {money(data.estimated_recurring_spending_fen)} · 日常消费估计 {money(data.estimated_variable_spending_fen)}</p>
       <p className={data.first_negative_date ? 'notice' : 'hint'}>{data.first_negative_date ? `基准路径在 ${data.first_negative_date} 首次低于零，建议核对计划和估计。` : '基准预测中的日末余额均不低于零。'}</p>
@@ -223,7 +228,7 @@ export function CashflowPanel({ accountId, revision, onSaved }: { accountId: str
         showSymbol: false, itemStyle: { color: cashflowLineStyles[name].color }, lineStyle: cashflowLineStyles[name],
       })) }} /></div>
       <details className="insight-evidence"><summary>计划与估计依据 · {data.events.length} 项</summary>{data.events.map((e, i) => <p key={`${e.reference_id}-${i}`}>{time(e.at)} · {e.label} · {money(e.amount_fen)}{e.excluded_in_scenario && ' · 本次假设排除'}<small>{['salary_estimate', 'recurring_estimate'].includes(e.source) ? `历史周期估计，依据 ${e.evidence_tx_ids.length} 笔流水` : e.source==='scenario'?'本次预测假设':'当前已保存计划，尚未执行'}</small></p>)}{data.spending_baselines.map(b => <p key={b.category}>{labels[b.category]}：{b.sample_count} 笔／{b.observed_months} 个月样本，日均约 {money(b.daily_fen)}；本期基准 {money(b.estimated_total_fen)}，假设 {money(b.scenario_total_fen)}。</p>)}</details>
-      <ForecastHistory scenario={data.scenario} dirty={!!error||!!dirty} refreshing={busy} mode="save" onSaved={onSaved}/>
+      <SaveForecast scenario={data.scenario} dirty={!!error||!!dirty} refreshing={busy} onSaved={onSaved}/>
       {data.notices.length > 0 && <ExplanationPopover label="预测方法与数据说明" wide><ul>{data.notices.map(n => <li key={n}>{n}</li>)}</ul></ExplanationPopover>}
     </>}
   </section>;

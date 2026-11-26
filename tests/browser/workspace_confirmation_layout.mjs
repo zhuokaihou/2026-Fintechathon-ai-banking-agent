@@ -121,6 +121,7 @@ try{
   let paymentSends=0;
   const cashflowRequests=[];
   let cashflowFailure=false;
+  let forecastSaves=0, forecastReads=0, forecastReadFailure=true;
   let billGate,assetGate,auditGate,returnsGate,calendarGate,cancellationPreviewGate,billFailure=false,spend=0,assets=assetSummary;
   const calendarItems=[{
     event_id:'calendar-before',title:'已加载日程',description:'布局验证',location:'',
@@ -174,6 +175,15 @@ try{
        estimated_recurring_spending_fen:0,estimated_variable_spending_fen:323400,
        baseline_end_fen:92600,scenario_end_fen:191300,scenario_saving_fen:98700,
        calibration:{factor:1,reason:'隔离预测样例'},first_negative_date:null,events:[],spending_baselines:[],notices:[],timeline});
+   }
+   if(p.endsWith('/bills/forecasts')){
+     if(r.method()==='POST'){
+       if(++forecastSaves===1)return route.fulfill({status:503,json:{detail:{message:'模拟保存中断'}}});
+       return json({snapshot_id:'forecast-saved'});
+     }
+     forecastReads+=1;
+     if(forecastReadFailure)return route.fulfill({status:503,json:{detail:{message:'模拟复盘中断'}}});
+     return json({items:[],notices:[]});
    }
    if(p.includes('/bills/'))return route.fulfill({status:503,contentType:'application/json',body:'{}'});
    if(p.endsWith('/payment-requests'))return json([payment]);
@@ -785,6 +795,28 @@ try{
     assert.deepEqual(cashflowRequests.at(-1),cashflowRequests.at(-2));
     assert.equal(cashflowRequests.at(-1).days,7);
     assert.deepEqual(cashflowRequests.at(-1).reductions,[{category:'shopping',percent:5}]);
+    const saveForecast=page.getByRole('region',{name:'保存基准预测'});
+    const saveButton=saveForecast.getByRole('button',{name:'保存当前基准预测'});
+    assert.equal(await saveButton.isEnabled(),false);
+    await cashflow.getByRole('button',{name:'恢复基准'}).click();
+    await saveButton.click();
+    await saveForecast.getByRole('alert').getByText('模拟保存中断').waitFor();
+    assert.equal(await saveForecast.getByRole('status').count(),0);
+    assert.equal(await saveForecast.getByRole('button',{name:'重新加载'}).count(),0);
+    await saveButton.click();
+    await saveForecast.getByRole('status').getByText('基准已保存，可展开预测复盘查看。').waitFor();
+    assert.equal(forecastSaves,2);
+    await page.locator('#bill-feature-history > summary').click();
+    const history=page.getByRole('region',{name:'预测复盘记录'});
+    await history.getByRole('alert').getByText('模拟复盘中断').waitFor();
+    const emptyHistory=history.getByText('暂无保存的基准预测。',{exact:true});
+    assert.equal(await emptyHistory.count(),0);
+    const failedForecastReads=forecastReads;
+    assert.ok(failedForecastReads>=1);
+    forecastReadFailure=false;
+    await history.getByRole('button',{name:'重新加载'}).click();
+    await emptyHistory.waitFor();
+    assert.equal(forecastReads,failedForecastReads+1);
     await nav('services').click();
     const calendarTab=page.getByRole('tab',{name:'日历',exact:true});
     assert.equal(await calendarTab.getAttribute('aria-selected'),'true');

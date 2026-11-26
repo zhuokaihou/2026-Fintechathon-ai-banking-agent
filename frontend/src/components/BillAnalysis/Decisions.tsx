@@ -76,13 +76,77 @@ function AnomalyCard({item,result,onChanged,onDrill,onSelect}:{item:bills.Anomal
  <form onSubmit={e=>{e.preventDefault();setBusy(true);setError('');bills.reviewAnomaly(base.item,base.result,status,note).then(response=>{setBase(current=>({...current,item:{...current.item,review_version:response.data.version,review_status:status,review_note:note}}));onChanged();}).catch(e=>setError(errorText(e))).finally(()=>setBusy(false));}}><label>核对状态<select value={status} onChange={e=>setStatus(e.target.value as bills.Anomaly['review_status'])}><option value="pending">待处理</option><option value="normal">已核实正常</option><option value="resolved">已解决</option></select></label><label>核对备注<input maxLength={256} value={note} onChange={e=>setNote(e.target.value)} placeholder="例如：本人分两次购买"/></label><button disabled={busy}>保存核对结果</button></form>{error&&<p role="alert" className="error">{error}</p>}</div></article>;
 }
 
-export function ForecastHistory({scenario,dirty,refreshing=false,mode='history',revision=0,onSaved}:{scenario?:bills.CashflowScenario;dirty?:boolean;refreshing?:boolean;mode?:'save'|'history';revision?:number;onSaved?:()=>void}) {
- const [data,setData]=useState<{items:bills.ForecastComparison[];notices:string[]}|null>(null),[retry,setRetry]=useState(0),[busy,setBusy]=useState(false),[error,setError]=useState('');
- useEffect(()=>{if(mode==='save')return;let live=true;setError('');bills.forecasts().then(d=>{if(live)setData(d);}).catch(e=>{if(live)setError(errorText(e));});return()=>{live=false;};},[retry,revision,mode]);
- const hypothetical=!scenario||dirty||scenario.reductions.some(r=>r.percent>0)||scenario.excluded_subscription_ids.length>0||!!scenario.one_off_events?.length;
- return <section className="bill-forecast-history" aria-label={mode==='save'?'保存基准预测':'预测复盘记录'}>
- {mode==='save'?<><h3>保存基准预测</h3><p className="hint">保存当前基准，预测结束后可在“预测复盘”核对实际收支。</p><button type="button" disabled={busy||refreshing||hypothetical} onClick={()=>{if(!scenario)return;setBusy(true);setError('');bills.saveForecast(scenario).then(()=>{setRetry(n=>n+1);onSaved?.();}).catch(e=>setError(errorText(e))).finally(()=>setBusy(false));}}>保存当前基准预测</button>{hypothetical&&<p className="hint">请先恢复并计算基准，再保存。</p>}{retry>0&&<p role="status">基准已保存，可展开预测复盘查看。</p>}</>:<><h3>预测复盘</h3><p className="hint">按保存时的账户和预测区间比较；至少3个独立预测期后可校准消费估计。</p>{!data?.items.length&&<p className="bill-empty">暂无保存的基准预测。</p>}
- {data?.items.map(item=><article className="bill-record" key={item.snapshot_id}>{item.scope_changed?<p>预测账户范围已变化，无法直接比较。</p>:<><strong>{new Date(item.start_at!).toLocaleDateString('zh-CN')} — {new Date(item.end_at!).toLocaleDateString('zh-CN')} · {item.complete?'已结束':'观察中'}</strong><p>预计净变化 {money(item.predicted_net_flow_fen!)} · 已发生净变化 {money(item.actual_net_flow_fen!)}{item.error_fen!==null&&item.error_fen!==undefined&&` · 偏差 ${money(item.error_fen)}`}</p></>}</article>)}{data?.notices.map(n=><p className="hint" key={n}>{n}</p>)}</>}
- {error&&<p className="error" role="alert">{error} <button onClick={()=>setRetry(n=>n+1)}>重新加载</button></p>}
- </section>;
+export function SaveForecast({scenario, dirty, refreshing, onSaved}: {
+  scenario: bills.CashflowScenario;
+  dirty: boolean;
+  refreshing: boolean;
+  onSaved?: () => void;
+}) {
+  const [status, setStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [error, setError] = useState('');
+  const hypothetical = dirty || scenario.reductions.some(r => r.percent > 0)
+    || scenario.excluded_subscription_ids.length > 0 || !!scenario.one_off_events?.length;
+
+  const save = async () => {
+    setStatus('saving');
+    setError('');
+    try {
+      await bills.saveForecast(scenario);
+    } catch (error) {
+      setError(errorText(error));
+      setStatus('idle');
+      return;
+    }
+    setStatus('saved');
+    onSaved?.();
+  };
+
+  return <section className="bill-forecast-history" aria-label="保存基准预测">
+    <h3>保存基准预测</h3>
+    <p className="hint">保存当前基准，预测结束后可在“预测复盘”核对实际收支。</p>
+    <button type="button" disabled={status === 'saving' || refreshing || hypothetical} onClick={save}>
+      {status === 'saving' ? '正在保存…' : '保存当前基准预测'}
+    </button>
+    {hypothetical && <p className="hint">请先恢复并计算基准，再保存。</p>}
+    {status === 'saved' && <p role="status">基准已保存，可展开预测复盘查看。</p>}
+    {error && <p className="error" role="alert">{error}</p>}
+  </section>;
+}
+
+const forecastDate = (value: string) =>
+  new Date(value).toLocaleDateString('zh-CN', {timeZone: 'Asia/Shanghai'});
+
+export function ForecastHistory({revision}: {revision: number}) {
+  const [data, setData] = useState<Awaited<ReturnType<typeof bills.forecasts>> | null>(null);
+  const [retry, setRetry] = useState(0);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let live = true;
+    setData(null);
+    setError('');
+    bills.forecasts().then(result => {
+      if (live) setData(result);
+    }).catch(error => {
+      if (live) setError(errorText(error));
+    });
+    return () => { live = false; };
+  }, [retry, revision]);
+
+  return <section className="bill-forecast-history" aria-label="预测复盘记录">
+    <h3>预测复盘</h3>
+    <p className="hint">按保存时的账户和预测区间比较，至少累计三个独立预测期后可校准消费估计。</p>
+    {!data && !error && <p role="status">正在读取预测复盘…</p>}
+    {data?.items.length === 0 && <p className="bill-empty">暂无保存的基准预测。</p>}
+    {data?.items.map(item => <article className="bill-record" key={item.snapshot_id}>
+      {item.scope_changed ? <p>预测账户范围已变化，无法直接比较。</p> : <>
+        <strong>{forecastDate(item.start_at!)} — {forecastDate(item.end_at!)} · {item.complete ? '已结束' : '观察中'}</strong>
+        <p>预计净变化 {money(item.predicted_net_flow_fen!)} · 已发生净变化 {money(item.actual_net_flow_fen!)}
+          {item.error_fen != null && ' · 偏差 ' + money(item.error_fen)}
+        </p>
+      </>}
+    </article>)}
+    {data?.notices.map(notice => <p className="hint" key={notice}>{notice}</p>)}
+    {error && <p className="error" role="alert">{error} <button type="button" onClick={() => setRetry(n => n + 1)}>重新加载</button></p>}
+  </section>;
 }
