@@ -795,6 +795,15 @@ try{
     assert.deepEqual(cashflowRequests.at(-1),cashflowRequests.at(-2));
     assert.equal(cashflowRequests.at(-1).days,7);
     assert.deepEqual(cashflowRequests.at(-1).reductions,[{category:'shopping',percent:5}]);
+    await cashflow.getByLabel('预测天数').selectOption('62');
+    cashflowFailure=true;
+    await cashflow.getByRole('button',{name:'计算情景',exact:true}).click();
+    await cashflow.getByRole('alert').getByText('模拟预测失败').waitFor();
+    const refreshedForecast=page.waitForResponse(response=>response.url().endsWith('/bills/cashflow')&&response.ok());
+    await page.evaluate(()=>window.dispatchEvent(new Event('nova-contacts-changed')));
+    await refreshedForecast;
+    assert.deepEqual(cashflowRequests.at(-1),cashflowRequests.at(-2));
+    assert.equal(cashflowRequests.at(-1).days,62);
     const saveForecast=page.getByRole('region',{name:'保存基准预测'});
     const saveButton=saveForecast.getByRole('button',{name:'保存当前基准预测'});
     assert.equal(await saveButton.isEnabled(),false);

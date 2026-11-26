@@ -172,21 +172,20 @@ export function CashflowPanel({ accountId, revision, onSaved }: { accountId: str
   const [error, setError] = useState('');
   const [oneOff,setOneOff]=useState({label:'',at:'',amount:'',direction:'expense'});
   const generation = useRef(0);
-  const appliedScenario=useRef<bills.CashflowScenario|null>(null);
   const requestedScenario=useRef<bills.CashflowScenario|null>(null);
   const lastAccount=useRef(accountId);
   const load = async (scenario: bills.CashflowScenario) => {
     const id = ++generation.current;
     requestedScenario.current = scenario;
     setError(''); setBusy(true);
-    try { const result = await bills.cashflow(scenario); if (id === generation.current) {setData(result);appliedScenario.current=scenario;} }
+    try { const result = await bills.cashflow(scenario); if (id === generation.current) setData(result); }
     catch (e) { if (id === generation.current) setError(errorText(e)); }
     finally { if (id === generation.current) setBusy(false); }
   };
   useEffect(() => {
     const accountChanged=lastAccount.current!==accountId;lastAccount.current=accountId;
-    const scenario=accountChanged||!appliedScenario.current?initial():appliedScenario.current;
-    if(accountChanged){appliedScenario.current=null;setDraft(scenario);setData(null);}
+    const scenario = accountChanged ? initial() : requestedScenario.current ?? initial();
+    if (accountChanged) { setDraft(scenario); setData(null); }
     void load(scenario);
     return () => { generation.current++; };
   }, [accountId, revision]);
