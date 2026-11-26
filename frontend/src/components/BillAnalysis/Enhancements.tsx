@@ -170,13 +170,14 @@ export function CashflowPanel({ accountId, revision, onSaved }: { accountId: str
   const [data, setData] = useState<bills.CashflowProjection | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [retry, setRetry] = useState(0);
   const [oneOff,setOneOff]=useState({label:'',at:'',amount:'',direction:'expense'});
   const generation = useRef(0);
   const appliedScenario=useRef<bills.CashflowScenario|null>(null);
+  const requestedScenario=useRef<bills.CashflowScenario|null>(null);
   const lastAccount=useRef(accountId);
   const load = async (scenario: bills.CashflowScenario) => {
     const id = ++generation.current;
+    requestedScenario.current = scenario;
     setError(''); setBusy(true);
     try { const result = await bills.cashflow(scenario); if (id === generation.current) {setData(result);appliedScenario.current=scenario;} }
     catch (e) { if (id === generation.current) setError(errorText(e)); }
@@ -185,23 +186,27 @@ export function CashflowPanel({ accountId, revision, onSaved }: { accountId: str
   useEffect(() => {
     const accountChanged=lastAccount.current!==accountId;lastAccount.current=accountId;
     const scenario=accountChanged||!appliedScenario.current?initial():appliedScenario.current;
-    if(accountChanged){setDraft(scenario);setData(null);}
+    if(accountChanged){appliedScenario.current=null;setDraft(scenario);setData(null);}
     void load(scenario);
     return () => { generation.current++; };
-  }, [accountId, revision, retry]);
+  }, [accountId, revision]);
+  const retryLatest = () => {
+    const requested = requestedScenario.current;
+    void load(requested?.account_id === accountId ? requested : initial());
+  };
   const updateReduction = (category: string, percent: number) => setDraft(s => ({ ...s, reductions: [...s.reductions.filter(r => r.category !== category), { category, percent }] }));
   const submit = (e: FormEvent) => { e.preventDefault(); void load(draft); };
   const scenarioKey=(s:bills.CashflowScenario)=>JSON.stringify([s.days,s.account_id,s.reductions.filter(r=>r.percent>0).sort((a,b)=>a.category.localeCompare(b.category)),[...s.excluded_subscription_ids].sort(),(s.one_off_events||[]).map(e=>({...e,at:new Date(e.at).toISOString()}))]);
   const visibleData=data?.account_id===accountId?data:null;
   const dirty = visibleData && scenarioKey(draft)!==scenarioKey(visibleData.scenario);
-  const subscriptionEvents = Array.from(new Map((data?.events || []).filter(e => e.source === 'subscription_plan' && e.reference_id).map(e => [e.reference_id!, e])).values());
+  const subscriptionEvents = Array.from(new Map((visibleData?.events || []).filter(e => e.source === 'subscription_plan' && e.reference_id).map(e => [e.reference_id!, e])).values());
   return <section className="bill-enhancement cashflow-panel" aria-labelledby="cashflow-title"><h3 id="cashflow-title">未来现金流与情景模拟</h3><p className="hint">从今天起估算储蓄账户的可用现金。</p>
     <form onSubmit={submit}><div className="cashflow-controls"><label>预测天数<select value={draft.days} onChange={e => setDraft(s => ({ ...s, days: Number(e.target.value) }))}><option value={7}>未来7天</option><option value={30}>未来30天</option><option value={62}>未来62天</option></select></label><button disabled={busy}>{busy ? '正在计算…' : '计算情景'}</button><button type="button" className="secondary" disabled={busy} onClick={() => { const s = initial(); setDraft(s); void load(s); }}>恢复基准</button></div>
       <div className="cashflow-reductions">{Object.entries(labels).filter(([c]) => c !== 'subscription').map(([category, label]) => <label key={category}>{label}减少 {draft.reductions.find(r => r.category === category)?.percent || 0}%<input type="range" aria-label={`${label}减少比例`} min={0} max={100} step={5} value={draft.reductions.find(r => r.category === category)?.percent || 0} onChange={e => updateReduction(category, Number(e.target.value))} /></label>)}</div>
       {subscriptionEvents.length > 0 && <fieldset><legend>在预测中排除订阅扣费</legend>{subscriptionEvents.map(e => <label className="cashflow-check" key={e.reference_id}><input type="checkbox" checked={draft.excluded_subscription_ids.includes(e.reference_id!)} onChange={event => setDraft(s => ({ ...s, excluded_subscription_ids: event.target.checked ? [...s.excluded_subscription_ids, e.reference_id!] : s.excluded_subscription_ids.filter(id => id !== e.reference_id) }))} />{e.label} · 单次 {money(-e.amount_fen)}</label>)}</fieldset>}
       <fieldset><legend>临时收支假设</legend><div className="bill-plan-form"><label>用途<input value={oneOff.label} maxLength={64} onChange={e=>setOneOff({...oneOff,label:e.target.value})}/></label><label>时间（北京时间）<input type="datetime-local" value={oneOff.at} onChange={e=>setOneOff({...oneOff,at:e.target.value})}/></label><label>金额（元）<input type="number" min="0.01" step="0.01" value={oneOff.amount} onChange={e=>setOneOff({...oneOff,amount:e.target.value})}/></label><label>方向<select value={oneOff.direction} onChange={e=>setOneOff({...oneOff,direction:e.target.value})}><option value="expense">支出</option><option value="income">收入</option></select></label><button type="button" disabled={!oneOff.label.trim()||!oneOff.at||Number(oneOff.amount)<=0||!oneOff.amount} onClick={()=>{setDraft(s=>({...s,one_off_events:[...(s.one_off_events||[]),{at:fromBeijingInput(oneOff.at),label:oneOff.label,amount_fen:Math.round(Number(oneOff.amount)*100)*(oneOff.direction==='expense'?-1:1)}]}));setOneOff({label:'',at:'',amount:'',direction:'expense'});}}>添加临时假设</button></div>{draft.one_off_events?.map((event,i)=><p key={i}>{event.label} · {time(event.at)} · {money(event.amount_fen)} <button type="button" className="text-button" onClick={()=>setDraft(s=>({...s,one_off_events:s.one_off_events?.filter((_,k)=>k!==i)}))}>移除此假设</button></p>)}</fieldset>
     </form>
-    {error && <p role="alert" className="error">{error} <button onClick={() => setRetry(n => n + 1)}>重试</button></p>}{busy && !visibleData && <p role="status">正在读取计划与历史样本…</p>}
+    {error && <p role="alert" className="error">{error} <button type="button" disabled={busy} onClick={retryLatest}>重试</button></p>}{busy && !visibleData && <p role="status">正在读取计划与历史样本…</p>}
     {visibleData && data && <>
       <p>{(busy||error||dirty)&&'上次预测 · '}截止 {time(data.as_of)}，预测至 {time(data.end_exclusive)}（不含终点）；{data.account_id ? '所选储蓄账户' : '全部有效储蓄账户'}。</p>
       <div className="bill-metrics">{[['当前可用现金', data.opening_available_fen], ['基准期末估计', data.baseline_end_fen], ['情景期末估计', data.scenario_end_fen], ['假设改善金额', data.scenario_saving_fen]].map(([label, value]) => <div key={label}><span>{label}</span><strong>{money(Number(value))}</strong></div>)}</div>

@@ -119,6 +119,8 @@ try{
   let riskAssessment=null;
   let payerTask=paymentTask;
   let paymentSends=0;
+  const cashflowRequests=[];
+  let cashflowFailure=false;
   let billGate,assetGate,auditGate,returnsGate,calendarGate,cancellationPreviewGate,billFailure=false,spend=0,assets=assetSummary;
   const calendarItems=[{
     event_id:'calendar-before',title:'已加载日程',description:'布局验证',location:'',
@@ -159,6 +161,11 @@ try{
    if(p.endsWith('/asset-summary')){await assetGate;return json(assets);}
    if(p.endsWith('/bills/cashflow')){
      const scenario=r.postDataJSON();
+     cashflowRequests.push(scenario);
+     if(cashflowFailure){
+       cashflowFailure=false;
+       return route.fulfill({status:503,json:{detail:{message:'模拟预测失败'}}});
+     }
      const timeline=Array.from({length:8},(_,i)=>({date:`2026-11-${19+i}`,baseline_balance_fen:500000-i*58200,
        scenario_balance_fen:500000-i*44100,planned_balance_fen:500000-i*12000,
        historical_low_balance_fen:500000-i*79000,historical_high_balance_fen:500000-i*32800}));
@@ -766,6 +773,18 @@ try{
     const forecast=page.locator('.cashflow-chart');
     await forecast.locator('canvas').waitFor();
     await forecast.screenshot({path:'.deps/workspace-redesign/bill-forecast.png'});
+    const cashflow=page.getByRole('region',{name:'未来现金流与情景模拟',exact:true});
+    await cashflow.getByLabel('预测天数').selectOption('7');
+    await cashflow.getByRole('slider',{name:'购物减少比例'}).press('ArrowRight');
+    cashflowFailure=true;
+    await cashflow.getByRole('button',{name:'计算情景',exact:true}).click();
+    await cashflow.getByRole('alert').getByText('模拟预测失败').waitFor();
+    const recoveredForecast=page.waitForResponse(response=>response.url().endsWith('/bills/cashflow')&&response.ok());
+    await cashflow.getByRole('button',{name:'重试',exact:true}).click();
+    await recoveredForecast;
+    assert.deepEqual(cashflowRequests.at(-1),cashflowRequests.at(-2));
+    assert.equal(cashflowRequests.at(-1).days,7);
+    assert.deepEqual(cashflowRequests.at(-1).reductions,[{category:'shopping',percent:5}]);
     await nav('services').click();
     const calendarTab=page.getByRole('tab',{name:'日历',exact:true});
     assert.equal(await calendarTab.getAttribute('aria-selected'),'true');
