@@ -427,7 +427,7 @@ async def test_verification_failed_attempts_are_limited_without_storing_code(sto
     import pyotp
     from backend.app.models.audit_log import AuditLogORM
     from backend.app.services.bank import data_service
-    monkeypatch.setattr(data_service, "verify_code", lambda secret, proof: False)
+    monkeypatch.setattr(data_service, "matching_timestep", lambda secret, proof: None)
     async with store() as db:
         await assess(db)
         user = await db.get(UserORM, "U1")

@@ -407,7 +407,7 @@ function App() {
   const [enrollOpen, setEnrollOpen] = useState(false);
   const [enrollData, setEnrollData] = useState<bank.TotpEnroll | null>(null);
   const [enrollCode, setEnrollCode] = useState('');
-  const [rebindConfirmOpen, setRebindConfirmOpen] = useState(false);
+  const [authenticatorInfoOpen, setAuthenticatorInfoOpen] = useState(false);
   const assetSummary=useAssetSummary(user&&!['U007','U008'].includes(user.user_id)?user.user_id:null,bankRevision,
     appView==='banking'&&['home','wealth'].includes(bankingSection)?bankingSection:null);
   const bankShellRef = useRef<HTMLDivElement>(null);
@@ -787,20 +787,20 @@ function App() {
   };
 
   // 打开绑定弹窗：向后端申请新密钥与二维码。
-  // 后端每次 enroll 都会重置密钥并作废已绑定的验证器，所以已绑定时先请本人确认，确认后才申请新密钥。
   const openEnroll = () => {
     if (isActing) return;
     setStatus('');
-    if (totpEnabled) { setRebindConfirmOpen(true); return; }
+    if (totpEnabled) { setAuthenticatorInfoOpen(true); return; }
     void startEnroll();
   };
   const startEnroll = async () => {
-    setRebindConfirmOpen(false);
     try {
       const data = await bank.totpEnroll();
-      setTotpEnabled(false); // 新密钥确认前不生效，旧验证器已作废
       setEnrollData(data); setEnrollCode(''); setEnrollOpen(true);
-    } catch (error) { setStatus(message(error)); }
+    } catch (error) {
+      if (errorCode(error) === 'TOTP_ALREADY_ENROLLED') setTotpEnabled(true);
+      setStatus(message(error));
+    }
   };
 
   // 确认绑定：校验一次验证码后正式启用。
@@ -811,7 +811,12 @@ function App() {
       await bank.totpConfirm(enrollCode);
       setTotpEnabled(true); setEnrollOpen(false); setEnrollData(null); setEnrollCode('');
       setStatus('验证器绑定成功，后续大额转账可用它完成身份验证');
-    } catch (error) { setStatus(message(error)); }
+    } catch (error) {
+      if (errorCode(error) === 'TOTP_ALREADY_ENROLLED') {
+        setTotpEnabled(true); setEnrollOpen(false); setEnrollData(null); setEnrollCode('');
+      }
+      setStatus(message(error));
+    }
     finally { setIsActing(false); }
   };
 
@@ -827,7 +832,7 @@ function App() {
     setAmount(''); setNote(''); setEditingNote(null); setEditNoteCleared(false); setTransferMode('instant');
     setRequestAmount(''); setRequestNote(''); setSplitEqually(false);
     setHandoffTransferId(undefined); setTransferTab('transfer'); setPaymentTask(undefined); setTransferFocus(undefined);
-    setTotpEnabled(false); setMfaOpen(false); setMfaCode(''); setEnrollOpen(false); setEnrollData(null); setEnrollCode(''); setRebindConfirmOpen(false);
+    setTotpEnabled(false); setMfaOpen(false); setMfaCode(''); setEnrollOpen(false); setEnrollData(null); setEnrollCode(''); setAuthenticatorInfoOpen(false);
     setSelectedCardId(undefined); setSelectedSubscriptionId(undefined);
     setBillPageContext({ version: 1, page: 'insights' });
     setThirdPartyPageContext({ version: 1, page: 'thirdParty' });
@@ -1158,13 +1163,12 @@ function App() {
       summary={<ConfirmationHeading title={confirmationCard?.recipient_name || '付款金额'}
         label={confirmationCard?.recipient_name ? '收款人' : undefined} amount={formatYuan(confirmationCard?.amount ?? activeTask.operation.amount)} />}
       onSubmit={submitMfa} onDismiss={() => { setMfaOpen(false); setMfaCode(''); }} />}
-    {rebindConfirmOpen && <Modal onClick={() => setRebindConfirmOpen(false)} onDismiss={() => setRebindConfirmOpen(false)}>
-      <div className="card" role="dialog" aria-modal="true" aria-labelledby="rebind-title" style={{ width: 400, maxWidth: '90vw' }} onClick={e => e.stopPropagation()}>
-        <h2 id="rebind-title">🔐 重新绑定验证器</h2>
-        <p className="hint">你已经绑定过验证器。重新绑定会立即作废当前验证器里的 NOVA 条目，完成新绑定之前，大额转账、调高卡片额度等需要验证器的操作都无法进行。</p>
+    {authenticatorInfoOpen && <Modal onClick={() => setAuthenticatorInfoOpen(false)} onDismiss={() => setAuthenticatorInfoOpen(false)}>
+      <div className="card" role="dialog" aria-modal="true" aria-labelledby="authenticator-title" style={{ width: 400, maxWidth: '90vw' }} onClick={e => e.stopPropagation()}>
+        <h2 id="authenticator-title">已绑定验证器</h2>
+        <p className="hint">需要身份验证时，请打开现有验证器查看验证码。此页面只支持首次绑定。</p>
         <div className="confirm">
-          <button className="secondary" onClick={() => setRebindConfirmOpen(false)}>保留当前验证器</button>
-          <button onClick={() => void startEnroll()}>作废并重新绑定</button>
+          <button onClick={() => setAuthenticatorInfoOpen(false)}>知道了</button>
         </div>
       </div>
     </Modal>}

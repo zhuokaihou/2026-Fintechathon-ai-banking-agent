@@ -24,12 +24,12 @@ node --experimental-strip-types --test frontend/tests/*.test.ts
 | 编号 | 步骤 | 预期／对应代码 |
 |---|---|---|
 | T01 登录与动效 | 错误密码登录，再用有效密码登录；观察球体及页面 | 失败恢复表单；成功球体约0.5秒移动，再约0.5秒淡入，淡入期间不可交互；`tests/browser/login_orb_transition.mjs`，全拦截API |
-| T02 操作阶段 | 查看准备方案、确认、MFA及成交各阶段 | “待本人确认”“待验证码验证”“待提交”“已成交”区分，未知状态提示核对；`frontend/tests/requestFeedback.test.ts` |
-| T03 安全拒绝 | 在隔离用例中模拟验证码错误、权限拒绝、会话过期 | 不把MFA错误误判为登录过期，不跳过授权，不展示内部技术码；`frontend/tests/sessionAuthenticationSecurity.test.ts`、`requestFeedback.test.ts` |
-| T04 中断提示 | 在模拟网络中返回超时／500响应 | 提示结果尚未核实及核对原任务，不声称未执行；不改变请求编号和重试逻辑；`requestFeedback.test.ts`、`wealthFeedback.test.ts` |
+| T02 操作阶段 | 查看准备方案、确认、MFA及成交各阶段 | “待本人确认”“待验证码验证”“待提交”“已成交”区分，未知状态提示核对。按操作用例做浏览器验收，理财反馈逻辑见 `frontend/tests/wealthFeedback.test.ts` |
+| T03 验证器与安全拒绝 | 测试首次绑定、已绑定状态、合法时间漂移、并发消费、错误验证码与安全锁定 | 首次绑定可完成，已绑定凭据保留，同一验证码只消费一次。见 `tests/security/test_totp_enrollment.py`、`tests/security/test_circuit_breaker.py`；并发项需配置独立 `BANK_TEST_DATABASE_URL` |
+| T04 中断提示 | 在模拟网络中返回超时／500响应 | 按操作用例核对界面是否引导查询原操作。理财反馈逻辑见 `frontend/tests/wealthFeedback.test.ts`，丢失响应后的记账幂等见 `tests/integration/test_bank_readiness.py` |
 | T05 跨场景示例 | 更多示例→账单与订阅一起看／日程与扣费一起看 | 发送示例原文给模型，查询本人资料；操作不因示例点击而获得授权。`tests/browser/nova_feedback_examples.mjs`只验证界面和请求，不等同真实模型端到端验收 |
 | T06 规划知识问答 | 首次询问、追问原理、确认进入及问库外事实 | 简短概述准确归属理论和诺奖身份；确认后才创建规划；未覆盖如实说明；`tests/unit/test_planning_knowledge.py` |
-| T07 产品检索与申购准备 | 类别／名称搜索、本人选品及逐只填金额 | 候选不等于已选；金额随产品身份恢复；准备后进入核对而非显示已成交；`tests/integration/test_nova_product_name_search.py`、`frontend/tests/wealthTargetFlow.test.ts` |
+| T07 产品检索与申购准备 | 类别／名称搜索、本人选品及逐只填金额 | 候选不等于已选；金额随产品身份恢复；准备后进入核对而非显示已成交；`tests/integration/test_nova_product_name_search.py`、`frontend/tests/productSelection.test.ts` |
 | T08 卡片状态刷新 | 修改未提交的日程、收款或银行卡表单，再刷新相同服务端资料 | 无关刷新不覆盖输入，真实字段更新仍应用；`tests/browser/card_refresh_regression.mjs`，全模拟API |
 | T09 交易授权与幂等 | 复用银行授权相关隔离测试中的确认、验证码、同操作号重放 | 未授权不能执行，同操作号不重复记账；按 `tests/security/` 及 `tests/integration/` 中相应夹具执行，不从当前演示库扣款 |
 
@@ -47,12 +47,12 @@ node --experimental-strip-types --test frontend/tests/*.test.ts
 | 卡片与订阅 | `tests/integration/test_nova_cards_subscriptions.py`、`test_cards_controls.py`；`tests/unit/test_subscriptions.py` | 查询、任务与银行校验；模拟扣费／恢复不是真实运营商服务 |
 | 日程 | `tests/integration/test_nova_calendar.py`、`tests/unit/test_calendar.py` | 日程查询／变更及归属等用例；无外部日历同步 |
 | 模拟商户联动 | `tests/integration/test_nova_shops.py`、`test_flower_shop_payment_flow.py`、`test_cake_shop_payment_flow.py` | 商品、订单与模拟银行付款链，不是现实支付网关 |
-| 定时任务 | `tests/integration/test_scheduled_tasks.py`、`frontend/tests/scheduledTaskTime.test.ts` | 调度服务与时间转换；不能据此声明完整周期转账产品已实现 |
+| 定时任务 | `tests/integration/test_scheduled_tasks.py` | 调度服务与时间转换；不能据此声明完整周期转账产品已实现 |
 | 风险评估、推荐、持仓、收益及申赎任务 | `tests/integration/test_nova_wealth.py`、`test_nova_wealth_steps.py`、`test_nova_holdings_continuation.py`、`test_nova_product_name_search.py` | 任务及语义结果、候选引用与状态；不代表所有行情实时可用 |
 | 配置计算与金额约束 | `tests/unit/test_wealth_portfolio_model.py`、`test_wealth_portfolio_differences.py`、`test_wealth_portfolio_acceptance.py` | 算法／约束测试及历史对照；不是金融收益／风险优势证明 |
 | 本地知识问答与启动确认 | `tests/unit/test_planning_knowledge.py` | HTTP协议、知识原文、证据引用及阶段，无网络默认回归 |
 | 人工接管、会话恢复与清理 | `tests/integration/test_nova_presentation.py`、`test_nova_conversation_history.py`、`test_nova_conversation_removal.py` | 本人归属、任务／输入与历史保存；不等于银行客服接管产品 |
-| 安全与审计 | `tests/security/`、`tests/integration/test_operation_audit.py`、`frontend/tests/sessionAuthenticationSecurity.test.ts` | 隔离安全用例、模拟短信及记录；不宣称抵御所有攻击 |
+| 安全与审计 | `tests/security/`、`tests/integration/test_operation_audit.py` | 隔离安全用例、模拟短信及记录；不宣称抵御所有攻击 |
 
 表内同一单元格省略目录前缀的文件，沿用该单元格最近一个完整路径的目录。未来增加新能力时应同步补充用例和此索引；文件存在只能说明有测试资产，完整覆盖及当前通过状态必须依据具体断言和执行记录。
 

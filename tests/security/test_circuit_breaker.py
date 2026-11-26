@@ -92,9 +92,8 @@ async def test_cross_factor_and_operation_budget_cannot_reset_by_resending(db):
 @pytest.mark.asyncio
 async def test_success_resets_consecutive_but_not_window_total(db, monkeypatch):
     await enroll(db)
-    monkeypatch.setattr(data, 'verify_code', lambda secret, code: code == '123456')
     step = [100]
-    monkeypatch.setattr(data, 'current_timestep', lambda: step[0])
+    monkeypatch.setattr(data, 'matching_timestep', lambda secret, code: step[0] if code == '123456' else None)
     for index in range(10):
         with pytest.raises(BankError) as error:
             await data.verify_totp_for_operation(db, 'U1', '000000')
