@@ -135,11 +135,16 @@ def parse_import(data: bytes, time_zone: str) -> list[dict]:
         raise CalendarError(f"无法导入日历：{error}") from error
 
 
+def add_manual_event(session: AsyncSession, user_id: str, request: CalendarEventCreate) -> CalendarEventORM:
+    event = CalendarEventORM(event_id=f"CE{uuid4().hex}", user_id=user_id, **request.model_dump())
+    session.add(event)
+    return event
+
+
 @audited("calendar")
 async def create_event(user_id: str, request: CalendarEventCreate) -> dict:
     async with AsyncSessionLocal() as session:
-        event = CalendarEventORM(event_id=f"CE{uuid4().hex}", user_id=user_id, **request.model_dump())
-        session.add(event)
+        event = add_manual_event(session, user_id, request)
         await session.commit()
         return manual_view(event)
 

@@ -1,3 +1,4 @@
+import type { EventCreate } from './calendar';
 import { apiClient } from './api';
 import type { BillQuery } from './bills';
 import type { BankCard, CardAction, CardOperation, PaymentRequest, Subscription, TaskSnapshot, ScheduledTask } from './bank';
@@ -299,9 +300,9 @@ export const refreshNovaCollection = (sessionId: string, collectionId: string) =
 
 
 
-export const linkNovaCalendarTask = (sessionId: string, entryId: string, eventId: string) =>
-  apiClient.post<{ calendar_tasks: NovaChatCalendarTask[] }>(`/nova/task-sessions/${sessionId}/calendar-tasks/${entryId}/event`,
-    { event_id: eventId }).then(r => r.data.calendar_tasks);
+export const createNovaCalendarTaskEvent = (sessionId: string, entryId: string, event: EventCreate) =>
+  apiClient.post<{ calendar_tasks: NovaChatCalendarTask[] }>(`/nova/task-sessions/${sessionId}/calendar-tasks/${entryId}/create-event`, event)
+    .then(r => r.data.calendar_tasks);
 export const dismissNovaCalendarTask = (sessionId: string, entryId: string, cardVersion: number) =>
   cancelNovaTaskCard(sessionId, 'calendar', entryId, cardVersion).then(result => result.calendar_tasks ?? []);
 /** 本人确认执行日程卡：服务端只按卡上保存的字段执行，cardVersion 防止确认时卡片已被改动。 */

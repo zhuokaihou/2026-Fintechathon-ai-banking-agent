@@ -15,6 +15,7 @@ from ..middleware.auth import get_current_user
 from ..database.connection import get_db
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from ..schemas.calendar import CalendarEventCreate
 from ..schemas.nova import PageContext
 from ..services.ai.nova_tools import ToolContext
 from ..services.ai import nova
@@ -26,7 +27,7 @@ from ..services.ai.transfer_manager import ManagerError
 from ..services.ai import task_cards
 from ..services.ai.nova_session_view import get_session
 from ..services.ai.collection_manager import CollectionError, refresh_collection, submit_collection
-from ..services.ai.calendar_tools import update_chat_calendar_task
+from ..services.ai.calendar_tools import create_legacy_calendar_event, update_chat_calendar_task
 from ..services.ai.calendar_mutation import confirm_calendar_task
 from ..services.ai.card_subscription_tools import CardTaskError
 from ..models.nova_task import NovaSessionORM
@@ -305,6 +306,21 @@ async def link_calendar_task(session_id: str, entry_id: str, request: CalendarTa
         return {"calendar_tasks": await update_chat_calendar_task(
             db, user_id=current_user["user_id"], session_id=session_id, entry_id=entry_id,
             event_id=request.event_id)}
+    except (CardTaskError, bank_conversations.ConversationError) as error:
+        await db.rollback()
+        raise _transfer_error(error) from error
+
+
+@router.post('/task-sessions/{session_id}/calendar-tasks/{entry_id}/create-event')
+async def create_calendar_task_event(session_id: str, entry_id: str, request: CalendarEventCreate,
+                                     current_user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict:
+    user_id = current_user['user_id']
+    try:
+        await bank_conversations.get(db, user_id, session_id)
+        tasks = await create_legacy_calendar_event(
+            db, user_id=user_id, session_id=session_id, entry_id=entry_id, request=request,
+        )
+        return {'calendar_tasks': tasks}
     except (CardTaskError, bank_conversations.ConversationError) as error:
         await db.rollback()
         raise _transfer_error(error) from error
