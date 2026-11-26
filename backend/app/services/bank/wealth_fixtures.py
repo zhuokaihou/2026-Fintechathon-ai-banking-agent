@@ -1,75 +1,118 @@
 """Explicit disposable admin fixtures. Seeded confirmations are synthetic evidence."""
-from datetime import datetime,timezone,timedelta
-from decimal import Decimal
-from sqlalchemy import select
+from datetime import datetime, timedelta, timezone
+import re
+
+from ...domain.wealth_risk import QUESTIONS, QUESTIONNAIRE_VERSION
 from ...domain.wealth_scenarios import SCENARIOS
 from ...domain.wealth_synthetic import fingerprint
-from ...models import UserORM
-from ...models.wealth import WealthOrderORM,WealthAssessmentORM
-from ...models.wealth_research import WealthContextORM
-from ...schemas.wealth import AssessmentSubmission,InvestmentCommand,PersonalConfirmation
-from ...domain.wealth_risk import QUESTIONS,QUESTIONNAIRE_VERSION
 from ...integrations import wealth_authorization as policy
-from . import wealth_research as research,wealth_service as bank
+from ...models import UserORM
+from ...models.wealth import WealthAssessmentORM, WealthOrderORM, WealthProfileORM
+from ...models.wealth_research import WealthContextORM, WealthResearchProductORM
+from ...schemas.wealth import AssessmentSubmission, InvestmentCommand, PersonalConfirmation
+from ...security.sms import MockSmsProvider, get_sms_provider
+from . import wealth_research as research, wealth_service as bank
+from .audit_service import record_bank_event
+from .data_service import send_sms_challenge
+from .wealth_fixture_baseline import freeze
+
+
+async def _purchase(db, context, phone, product_id, amount_fen):
+    user_id = context.user_id
+    operation_id = 'WFIX' + fingerprint([user_id, product_id, 'purchase'])[:32]
+    existing = await db.get(WealthOrderORM, operation_id)
+    if existing is not None:
+        if existing.user_id != user_id or existing.account_id != context.account_id:
+            raise ValueError('场景订单编号已属其他账户')
+        return bank.order_view(existing)
+
+    provider = get_sms_provider()
+    if not isinstance(provider, MockSmsProvider):
+        raise ValueError('场景初始化只支持显式模拟短信通道')
+    product = await db.get(WealthResearchProductORM, f'{context.dataset_key}:{product_id}')
+    if product is None:
+        raise ValueError('场景产品资料缺失')
+    draft = InvestmentCommand(
+        operation_id=operation_id, product_id=product_id, product_version=product.data['product_version'],
+        disclosure_version=product.data['disclosure_version'], account_id=context.account_id,
+        direction='purchase', amount_fen=amount_fen,
+    )
+    preview = await bank.precheck(db, user_id, draft)
+    command = InvestmentCommand.model_validate(preview['command'])
+    authorization = await policy.new_preview_authorization(db, user_id, command)
+    authorization_id, digest = authorization.authorization_id, authorization.param_digest
+    await db.commit()
+    await policy.record_confirmation(db, user_id, authorization_id, PersonalConfirmation(
+        digest=digest, disclosure_version=command.disclosure_version, accepted=True,
+    ))
+
+    challenge = await send_sms_challenge(db, user_id, 'wealth', authorization_id)
+    inbox = provider.messages_for(phone, 1)
+    code = re.search(r'验证码 (\d{6})', inbox[0].content) if inbox else None
+    if code is None:
+        raise ValueError('模拟收件箱未收到场景验证码')
+    await bank.verify_authorization(db, user_id, authorization_id, code.group(1),
+                                    method='sms', challenge_id=challenge['challenge_id'])
+    return (await bank.accept_many(db, user_id, [(command, authorization_id)]))[0]
 
 
 async def initialize_all(db) -> list[dict]:
-    results=[]
-    for i,(scenario,fixture) in enumerate(SCENARIOS.items(),1):
-        uid=f'WSC{i:02}'
-        user=await db.get(UserORM,uid)
+    results = []
+    for index, (scenario, fixture) in enumerate(SCENARIOS.items(), 1):
+        user_id = f'WSC{index:02}'
+        phone = f'1399000{index:04}'
+        user = await db.get(UserORM, user_id)
         if user is None:
-            db.add(UserORM(user_id=uid,name='虚构场景'+fixture['label'],phone=f'1399000{i:04}',id_card='fictional-scenario',status='active')); await db.flush()
-        result=await research.initialize(db,uid,scenario,fixture.get('balance_fen',2000000))
-        context=await db.get(WealthContextORM,result['context_id'])
-        if context.data.get('fixture_ready'): results.append({**result,'ready':True}); continue
-        answers={key:1 if fixture.get('capacity')==2 else 3 for key,_,_ in QUESTIONS}
-        assessment=await policy.submit_assessment(db,uid,AssessmentSubmission(questionnaire_version=QUESTIONNAIRE_VERSION,profile_version=1,adult=True,full_capacity=True,answers=answers))
-        await policy.confirm_assessment(db,uid,assessment['assessment_id'])
-        selection=await research.context_list(db,uid)
-        await research.select_context(db,uid,context.context_id,selection['version'])
-        async def order(product_id,direction='purchase',amount=100000,units='0.0000'):
-            op='WFIX'+fingerprint([uid,product_id,direction])[:32]
-            existing=await db.get(WealthOrderORM,op)
-            if existing: return bank.order_view(existing)
-            cmd=InvestmentCommand(operation_id=op,product_id=product_id,product_version=1,disclosure_version=1,account_id=context.account_id,direction=direction,amount_fen=amount if direction=='purchase' else 0,units=units)
-            await bank.precheck(db,uid,cmd)
-            auth=await policy.new_preview_authorization(db,uid,cmd); aid=auth.authorization_id; digest=auth.param_digest; await db.commit()
-            await policy.record_confirmation(db,uid,aid,PersonalConfirmation(digest=digest,disclosure_version=1,accepted=True))
-            # Only disposable administrator scenarios read the mock inbox, never ordinary users/Agent.
-            import re
-            from ...security.sms import get_sms_provider, MockSmsProvider
-            from .data_service import send_sms_challenge
-            provider=get_sms_provider()
-            if not isinstance(provider,MockSmsProvider):
-                raise ValueError("场景初始化只支持显式模拟短信通道")
-            challenge=await send_sms_challenge(db,uid,'wealth',aid)
-            proof=re.search(r'验证码 (\d{6})',provider.messages_for(user.phone if user else f'1399000{i:04}',1)[0].content).group(1)
-            await bank.verify_authorization(db,uid,aid,proof,method='sms',challenge_id=challenge['challenge_id'])
-            return (await bank.accept_many(db,uid,[(cmd,aid)]))[0]
-        if fixture.get('accepted') or fixture.get('seed_holding'):
-            if fixture.get('locked'): context.data={**context.data,'business_at':'2026-09-30T14:00:00+08:00'}; await db.commit()
-            amount=900000 if fixture.get('second_share') else 100000
-            buy=await order(fixture['target'],amount=amount)
-            if fixture.get('second_share'): second=await order('S008',amount=amount)
-            if fixture.get('seed_holding'):
-                context.data={**context.data,'business_at':'2026-10-02T19:00:00+08:00'}; await db.commit()
-                await bank.settle(db,buy['operation_id'])
-                if fixture.get('second_share'): await bank.settle(db,second['operation_id'])
-            if fixture.get('seed_redemption'):
-                facts=await bank.assets(db,uid)
-                total=sum((Decimal(l['redeemable_units']) for l in facts['lots'] if l['product_id']==fixture['target']),Decimal(0))
-                sell=await order(fixture['target'],direction='redeem',units=format(total,'.4f'))
-                if scenario=='cash_delayed':
-                    context.data={**context.data,'business_at':'2026-10-06T19:00:00+08:00'}; await db.commit()
-                    await bank.settle(db,sell['operation_id'])
-            context.data={**context.data,'fixture_operation_id':buy['operation_id']}; await db.commit()
+            db.add(UserORM(user_id=user_id, name='虚构场景' + fixture['label'], phone=phone,
+                           id_card='fictional-scenario', status='active'))
+            await db.flush()
+        elif user.id_card != 'fictional-scenario' or user.phone != phone:
+            raise ValueError('场景账号编号已属其他用户')
+
+        result = await research.initialize(db, user_id, scenario, fixture.get('balance_fen', 2_000_000))
+        context = await db.get(WealthContextORM, result['context_id'])
+        retired = fixture.get('deferred_execution_retired', False)
+        view = {**result, 'account_id': context.account_id, 'user_id': user_id, 'phone': phone,
+                'scenario': scenario, 'ready': True, 'deferred_execution_retired': retired}
+        if context.data.get('fixture_ready'):
+            results.append(view)
+            continue
+
+        profile = await db.get(WealthProfileORM, user_id)
+        profile_version = profile.version if profile is not None else 1
+        assessment = await policy.latest_assessment(db, user_id)
+        if assessment is None or assessment.profile_version != profile_version:
+            choice = 1 if fixture.get('capacity') == 2 else 3
+            created = await policy.submit_assessment(db, user_id, AssessmentSubmission(
+                questionnaire_version=QUESTIONNAIRE_VERSION, profile_version=profile_version,
+                adult=True, full_capacity=True, answers={key: choice for key, _, _ in QUESTIONS},
+            ))
+            assessment = await db.get(WealthAssessmentORM, created['assessment_id'])
+        if assessment.confirmed_at is None:
+            await policy.confirm_assessment(db, user_id, assessment.assessment_id)
+
+        selection = await research.context_list(db, user_id)
+        if selection['selected'] != context.context_id:
+            await research.select_context(db, user_id, context.context_id, selection['version'])
+        if fixture.get('seed_holding') or fixture.get('accepted'):
+            if fixture.get('locked'):
+                context.data = {**context.data, 'business_at': '2026-09-30T14:00:00+08:00'}
+                await db.commit()
+            amount = 900_000 if fixture.get('second_share') else 100_000
+            bought = await _purchase(db, context, phone, fixture['target'], amount)
+            if fixture.get('second_share'):
+                await _purchase(db, context, phone, 'S008', amount)
+            context.data = {**context.data, 'fixture_operation_id': bought['operation_id']}
         if fixture.get('expired_assessment'):
-            row=await db.get(WealthAssessmentORM,assessment['assessment_id']); row.expires_at=datetime.now(timezone.utc)-timedelta(days=1)
-        context.data={**context.data,'fixture_ready':True,'seeded_identity_confirmation_is_synthetic':True}
-        from .wealth_fixture_baseline import freeze
+            assessment.expires_at = datetime.now(timezone.utc) - timedelta(days=1)
+
+        context.data = {**context.data, 'fixture_ready': True, 'seeded_identity_confirmation_is_synthetic': True,
+                        'deferred_execution_retired': retired}
         await freeze(db, context)
-        from .audit_service import record_bank_event
-        record_bank_event(db,event_key=context.context_id+':fixture-ready',subject_user_id=uid,action='investment_scenario_fixture',result='success',facts={'context_id':context.context_id,'scenario':scenario,'synthetic_confirmation':True},decision_chain=['explicit_admin_fixture','not_human_confirmation','bank_rules_used_for_orders'])
-        await db.commit(); results.append({**result,'user_id':uid,'phone':user.phone if user else f'1399000{i:04}','scenario':scenario,'ready':True})
+        record_bank_event(db, event_key=context.context_id + ':fixture-ready', subject_user_id=user_id,
+                          action='investment_scenario_fixture', result='success',
+                          facts={'context_id': context.context_id, 'scenario': scenario, 'synthetic_confirmation': True},
+                          decision_chain=['explicit_admin_fixture', 'not_human_confirmation', 'bank_rules_used_for_orders'])
+        await db.commit()
+        results.append(view)
     return results
