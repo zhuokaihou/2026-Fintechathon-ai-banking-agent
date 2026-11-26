@@ -1,6 +1,7 @@
 """隔离SQLite银行理财事实测试，不访问现有业务库。"""
 
 import asyncio
+from dataclasses import replace
 import os
 from datetime import datetime, timezone, timedelta
 
@@ -21,7 +22,6 @@ from backend.app.integrations.wealth_authorization import (submit_assessment, co
 from backend.app.services.bank.wealth_catalog import seed_catalog
 from backend.app.services.bank import wealth_service as bank
 from backend.app.services.bank.transfer_service import BankError, submit_transfer, BankTransferCommand, TrustedExecutionContext, _digest
-from dataclasses import replace
 
 NOW = datetime(2026, 9, 30, 6, 0, tzinfo=timezone.utc)
 REAL_BUSINESS_NOW = bank.business_now
@@ -108,55 +108,68 @@ async def move(db, days: int) -> None:
     await db.commit()
 
 
-@pytest.mark.asyncio
-async def test_requires_personal_assessment_and_bound_authorization(store):
+@pytest_asyncio.fixture
+async def shared_store(store, monkeypatch):
+    from tests.integration.test_wealth_instant import setup
+
     async with store() as db:
+        await setup(db, monkeypatch)
+    return store
+
+
+async def quoted(db, draft):
+    preview = await bank.precheck(db, "U1", draft)
+    return InvestmentCommand.model_validate(preview["command"])
+
+
+@pytest.mark.asyncio
+async def test_requires_personal_assessment_and_bound_authorization(store, monkeypatch):
+    from tests.integration.test_wealth_instant import setup
+
+    async with store() as db:
+        await setup(db, monkeypatch, assess_user=False)
+        draft = command("missing-assessment")
         with pytest.raises(WealthPolicyError, match="本人"):
-            await bank.precheck(db, "U1", command("missing-assessment"))
+            await bank.precheck(db, "U1", draft)
         await assess(db)
+        cmd = await quoted(db, draft)
         with pytest.raises(WealthPolicyError):
-            await bank.accept_many(db, "U1", [(command("missing-auth-001"), "arbitrary-nonempty")])
+            await bank.accept_many(db, "U1", [(cmd, "arbitrary-nonempty")])
         await db.rollback()
+        assert await db.scalar(select(func.count()).select_from(WealthOrderORM)) == 0
         assert await db.scalar(select(func.count()).select_from(WealthCashHoldORM)) == 0
+        assert (await db.get(AccountORM, "A1")).balance_fen == 2_000_000
 
 
 @pytest.mark.asyncio
-async def test_purchase_partial_redemption_and_cash_exactly_once(store):
-    async with store() as db:
-        await assess(db)
-        cmd = command("purchase-roundtrip")
+async def test_purchase_partial_redemption_and_cash_exactly_once(shared_store):
+    async with shared_store() as db:
+        cmd = await quoted(db, command("purchase-roundtrip"))
         aid = await authorize(db, cmd)
-        accepted = (await bank.accept_many(db, "U1", [(cmd, aid)]))[0]
-        assert accepted["status"] == "ACCEPTED"
-        data = await bank.assets(db, "U1")
-        assert data["cash"][0]["available_fen"] == 1_900_000 and data["lots"] == []
-        await move(db, 12)
-        result = await bank.settle(db, cmd.operation_id)
-        assert result["status"] == "SETTLED"
+        assert (await db.get(AccountORM, "A1")).balance_fen == 2_000_000
+        purchase = (await bank.accept_many(db, "U1", [(cmd, aid)]))[0]
+        assert purchase["status"] == "SETTLED"
         balance = (await db.get(AccountORM, "A1")).balance_fen
-        assert (await bank.settle(db, cmd.operation_id)) == result
+        assert balance < 2_000_000 and (await bank.assets(db, "U1"))["lots"]
+        assert (await bank.settle(db, cmd.operation_id)) == purchase
         assert (await db.get(AccountORM, "A1")).balance_fen == balance
-        sell = command("redeem-roundtrip", direction="redeem", amount=0, quantity="10.0000")
+
+        sell = await quoted(db, command("redeem-roundtrip", direction="redeem", amount=0, quantity="10.0000"))
         aid2 = await authorize(db, sell)
-        await bank.accept_many(db, "U1", [(sell, aid2)])
-        await move(db, 13)
-        pending = await bank.settle(db, sell.operation_id)
-        assert pending["status"] == "PENDING_CASH"
-        assert (await db.get(AccountORM, "A1")).balance_fen == balance
-        data = await bank.assets(db, "U1")
-        assert data["receivable_fen"] > 0
-        await move(db, 14)
-        final = await bank.settle(db, sell.operation_id)
-        assert final["status"] == "SETTLED"
-        assert (await db.get(AccountORM, "A1")).balance_fen == balance+final["details"]["actual"]["cash_fen"]
+        redeemed = (await bank.accept_many(db, "U1", [(sell, aid2)]))[0]
+        assert redeemed["status"] == "SETTLED"
+        cash = redeemed["details"]["actual"]["cash_fen"]
+        assert cash > 0
+        assert (await bank.settle(db, sell.operation_id)) == redeemed
+        assert (await db.get(AccountORM, "A1")).balance_fen == balance + cash
+        assert (await bank.assets(db, "U1"))["receivable_fen"] == 0
         assert await db.scalar(select(func.count()).select_from(WealthSettlementORM)) == 3
 
 
 @pytest.mark.asyncio
-async def test_same_operation_parameter_conflict_and_cross_user(store):
-    async with store() as db:
-        await assess(db)
-        cmd = command("retry-operation")
+async def test_same_operation_parameter_conflict_and_cross_user(shared_store):
+    async with shared_store() as db:
+        cmd = await quoted(db, command("retry-operation"))
         aid = await authorize(db, cmd)
         first = await bank.accept_many(db, "U1", [(cmd, aid)])
         assert await bank.accept_many(db, "U1", [(cmd, aid)]) == first
@@ -165,52 +178,63 @@ async def test_same_operation_parameter_conflict_and_cross_user(store):
         await db.rollback()
         with pytest.raises(BankError):
             await bank.owned_order(db, "U2", cmd.operation_id)
+        assert await db.scalar(select(func.count()).select_from(TransactionORM)) == 1
 
 
 @pytest.mark.asyncio
-async def test_batch_budget_atomic_rollback(store):
-    async with store() as db:
-        await assess(db)
-        a, b = command("batch-first", amount=1_500_000), command("batch-second", amount=1_500_000)
+async def test_batch_budget_atomic_rollback(shared_store):
+    async with shared_store() as db:
+        a = await quoted(db, command("batch-first", amount=1_500_000))
+        b = await quoted(db, command("batch-second", amount=1_500_000))
         aid1, aid2 = await authorize(db, a), await authorize(db, b)
-        with pytest.raises(BankError, match="可用现金不足"):
+        with pytest.raises(BankError) as insufficient:
             await bank.accept_many(db, "U1", [(a, aid1), (b, aid2)])
+        assert insufficient.value.code == "INSUFFICIENT_AVAILABLE_FUNDS"
         await db.rollback()
+        assert (await db.get(AccountORM, "A1")).balance_fen == 2_000_000
         assert await db.scalar(select(func.count()).select_from(WealthOrderORM)) == 0
         assert await db.scalar(select(func.count()).select_from(WealthCashHoldORM)) == 0
+        assert await db.scalar(select(func.count()).select_from(TransactionORM)) == 0
 
 
 @pytest.mark.asyncio
-async def test_missing_nav_does_not_use_future_or_debit(store):
-    async with store() as db:
-        await assess(db)
-        cmd = command("missing-nav-order")
-        aid = await authorize(db, cmd)
-        await bank.accept_many(db, "U1", [(cmd, aid)])
-        await db.execute(delete(WealthNavORM).where(WealthNavORM.nav_id == "MF002:1:2026-09-30"))
+async def test_missing_nav_does_not_use_future_or_debit(shared_store):
+    async with shared_store() as db:
+        await db.execute(delete(WealthNavORM).where(
+            WealthNavORM.version_id == "MF002:1", WealthNavORM.nav_date <= NOW.date(),
+        ))
         await db.commit()
-        await move(db, 12)
-        result = await bank.settle(db, cmd.operation_id)
-        assert result["status"] == "PENDING_PRICING" and result["details"]["waiting_reason"] == "NAV_UNAVAILABLE"
+        assert await db.scalar(select(func.count()).select_from(WealthNavORM).where(
+            WealthNavORM.version_id == "MF002:1",
+        )) > 0
+        with pytest.raises(BankError) as unavailable:
+            await quoted(db, command("missing-nav-order"))
+        assert unavailable.value.code in {"DATA_STALE", "NAV_UNAVAILABLE"}
         assert (await db.get(AccountORM, "A1")).balance_fen == 2_000_000
+        assert await db.scalar(select(func.count()).select_from(WealthOrderORM)) == 0
 
 
 @pytest.mark.asyncio
-async def test_concurrent_reservation_never_overspends(store):
-    async with store() as db:
-        await assess(db)
-        a, b = command("concurrent-first", amount=1_500_000), command("concurrent-second", amount=1_500_000)
+async def test_concurrent_trades_never_overspend(shared_store):
+    async with shared_store() as db:
+        a = await quoted(db, command("concurrent-first", amount=1_500_000))
+        b = await quoted(db, command("concurrent-second", amount=1_500_000))
         aid1, aid2 = await authorize(db, a), await authorize(db, b)
+
     async def submit(cmd, aid):
-        async with store() as db:
+        async with shared_store() as db:
             try:
                 return await bank.accept_many(db, "U1", [(cmd, aid)])
             except BankError as error:
                 await db.rollback()
                 return error.code
+
     results = await asyncio.gather(submit(a, aid1), submit(b, aid2))
-    assert sum(isinstance(row, list) for row in results) == 1
+    assert sum(isinstance(row, list) and row[0]["status"] == "SETTLED" for row in results) == 1
     assert "INSUFFICIENT_AVAILABLE_FUNDS" in results
+    async with shared_store() as db:
+        assert await db.scalar(select(func.count()).select_from(TransactionORM)) == 1
+        assert (await db.get(AccountORM, "A1")).balance_fen >= 500_000
 
 
 @pytest_asyncio.fixture
@@ -255,60 +279,64 @@ async def http_store(store, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_concurrent_redemption_holds_and_settlement_restart(store):
-    async with store() as db:
-        await assess(db)
-        buy = command("concurrent-redemption-buy", amount=100000)
-        await bank.accept_many(db, "U1", [(buy, await authorize(db, buy))])
-        await move(db, 12)
-        bought = await bank.settle(db, buy.operation_id)
+async def test_concurrent_redemptions_only_settle_available_units(shared_store):
+    async with shared_store() as db:
+        buy = await quoted(db, command("concurrent-redemption-buy", amount=100000))
+        bought = (await bank.accept_many(db, "U1", [(buy, await authorize(db, buy))]))[0]
+        assert bought["status"] == "SETTLED"
         total = bought["units"]
-        a = command("redeem-concurrent-a", direction="redeem", amount=0, quantity=total)
-        b = command("redeem-concurrent-b", direction="redeem", amount=0, quantity=total)
+        a = await quoted(db, command("redeem-concurrent-a", direction="redeem", amount=0, quantity=total))
+        b = await quoted(db, command("redeem-concurrent-b", direction="redeem", amount=0, quantity=total))
         aid1, aid2 = await authorize(db, a), await authorize(db, b)
+
     async def submit(cmd, aid):
-        async with store() as db:
+        async with shared_store() as db:
             try:
                 return await bank.accept_many(db, "U1", [(cmd, aid)])
             except BankError as error:
                 await db.rollback()
                 return error.code
+
     results = await asyncio.gather(submit(a, aid1), submit(b, aid2))
-    assert sum(isinstance(row, list) for row in results) == 1
+    assert sum(isinstance(row, list) and row[0]["status"] == "SETTLED" for row in results) == 1
+    assert "INSUFFICIENT_REDEEMABLE_UNITS" in results
     winner = a if isinstance(results[0], list) else b
-    async with store() as db:
-        await move(db, 14)
+
     async def settling():
-        async with store() as db:
+        async with shared_store() as db:
             return await bank.settle(db, winner.operation_id)
+
     facts = await asyncio.gather(settling(), settling(), settling())
-    assert all(fact["status"] == "SETTLED" for fact in facts)
-    async with store() as db:
+    assert facts[0] == facts[1] == facts[2] and facts[0]["status"] == "SETTLED"
+    async with shared_store() as db:
         assert await db.scalar(select(func.count()).select_from(WealthSettlementORM)) == 3
         lot = (await db.scalars(select(WealthLotORM))).one()
         assert lot.units_scaled == 0 and lot.cost_fen == 0
 
 
 @pytest.mark.asyncio
-async def test_audit_failure_rolls_back_and_maximum_operation_id(store, monkeypatch):
-    async with store() as db:
-        await assess(db)
-        cmd = command("x"*64)
-        await bank.accept_many(db, "U1", [(cmd, await authorize(db, cmd))])
-        await move(db, 12)
-        original = bank.record_bank_event
+async def test_audit_failure_rolls_back_and_maximum_operation_id(shared_store, monkeypatch):
+    from backend.app.services.bank import wealth_instant
+
+    async with shared_store() as db:
+        cmd = await quoted(db, command("x" * 64))
+        aid = await authorize(db, cmd)
+
         def failure(*args, **kwargs):
             raise RuntimeError("模拟审计故障")
-        monkeypatch.setattr(bank, "record_bank_event", failure)
-        with pytest.raises(RuntimeError, match="审计故障"):
-            await bank.settle(db, cmd.operation_id)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(wealth_instant, "record_bank_event", failure)
+            with pytest.raises(RuntimeError, match="审计故障"):
+                await bank.accept_many(db, "U1", [(cmd, aid)])
         await db.rollback()
         assert (await db.get(AccountORM, "A1")).balance_fen == 2_000_000
         assert await db.scalar(select(func.count()).select_from(WealthLotORM)) == 0
-        monkeypatch.setattr(bank, "record_bank_event", original)
-        assert (await bank.settle(db, cmd.operation_id))["status"] == "SETTLED"
+        assert await db.scalar(select(func.count()).select_from(WealthOrderORM)) == 0
+        assert await db.scalar(select(func.count()).select_from(TransactionORM)) == 0
+        assert (await bank.accept_many(db, "U1", [(cmd, aid)]))[0]["status"] == "SETTLED"
         tx = (await db.scalars(select(TransactionORM))).one()
-        assert len(tx.tx_id) <= 32
+        assert tx.operation_id == cmd.operation_id and len(tx.tx_id) <= 32
 
 
 @pytest.mark.asyncio
@@ -427,6 +455,7 @@ async def test_verification_failed_attempts_are_limited_without_storing_code(sto
     import pyotp
     from backend.app.models.audit_log import AuditLogORM
     from backend.app.services.bank import data_service
+    monkeypatch.setenv("SECURITY_VERIFICATION_FAILURES", "5")
     monkeypatch.setattr(data_service, "matching_timestep", lambda secret, proof: None)
     async with store() as db:
         await assess(db)
@@ -437,17 +466,20 @@ async def test_verification_failed_attempts_are_limited_without_storing_code(sto
         aid, digest = row.authorization_id, row.param_digest
         await db.commit()
         await record_confirmation(db, "U1", aid, PersonalConfirmation(digest=digest, disclosure_version=1, accepted=True))
-        for _ in range(5):
+        for _ in range(4):
             with pytest.raises(BankError) as invalid:
                 await bank.verify_authorization(db, "U1", aid, "000000")
             assert invalid.value.code == "TOTP_INVALID"
             await db.rollback()
-        with pytest.raises(BankError) as limited:
-            await bank.verify_authorization(db, "U1", aid, "000000")
-        assert limited.value.code == "VERIFICATION_RATE_LIMITED" and limited.value.status_code == 429
-        await db.rollback()
+        for _ in range(2):
+            with pytest.raises(BankError) as limited:
+                await bank.verify_authorization(db, "U1", aid, "000000")
+            assert limited.value.code == "SECURITY_LOCKED" and limited.value.status_code == 429
+            await db.rollback()
         assert (await db.get(WealthAuthorizationORM, aid)).status == "AWAITING_MFA"
-        denied = (await db.scalars(select(AuditLogORM).where(AuditLogORM.result == "failed"))).all()
+        denied = (await db.scalars(select(AuditLogORM).where(
+            AuditLogORM.user_id == "U1", AuditLogORM.action == "security_attempt_rejected",
+        ))).all()
         assert len(denied) == 5
         assert all("000000" not in str(row.params) and "proof" not in row.params for row in denied)
 

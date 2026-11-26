@@ -12,14 +12,15 @@ from tests.integration.test_wealth_bank import store, http_store, assess, author
 from tests.integration.test_wealth_shared_accounts import seed_dataset
 
 
-async def setup(db, monkeypatch, product='MF002'):
+async def setup(db, monkeypatch, product='MF002', *, assess_user=True):
     await seed_dataset(db)
     linked=await research.bind_shared_account(db,'U1','A1','shared-test:v1')
     db.add(WealthContextSelectionORM(user_id='U1',context_id=linked['context_id'],version=1))
     version=await db.get(WealthProductVersionORM,product+':1')
     version.rules={**version.rules,'dataset_id':'shared-test','dataset_version':'v1'}
     await db.commit()
-    await assess(db)
+    if assess_user:
+        await assess(db)
     async def clock(*args, **kwargs): return NOW
     monkeypatch.setattr(bank,'business_now',clock)
     return version
