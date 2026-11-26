@@ -122,6 +122,9 @@ function App() {
   const [accounts, setAccounts] = useState<bank.Account[]>([]);
   const [recipients, setRecipients] = useState<bank.Recipient[]>([]);
   const [transactions, setTransactions] = useState<bank.Transaction[]>([]);
+  const activeBankUser = useRef(user?.user_id);
+  activeBankUser.current = user?.user_id;
+  const bankReadSequence = useRef(0);
   const [bankRevision, setBankRevision] = useState(0);
   const [novaPrompts, setNovaPrompts] = useState<NovaPromptRequest[]>([]);
   useEffect(() => { setNovaPrompts([]); }, [user?.user_id]);
@@ -429,7 +432,17 @@ function App() {
   };
 
   const load = async () => {
-    if (!user) return;
+    if (!user || activeBankUser.current !== user.user_id) return;
+    const token = localStorage.getItem('token');
+    if (!token) {
+      logout();
+      setStatus(authenticationExpiredMessage);
+      return;
+    }
+    const read = ++bankReadSequence.current;
+    const isCurrent = () => read === bankReadSequence.current && activeBankUser.current === user.user_id
+      && localStorage.getItem('token') === token;
+
     setOverviewLoading(true); setOverviewError('');
     try {
       if (['U007', 'U008'].includes(user.user_id)) {
@@ -437,12 +450,14 @@ function App() {
           bank.accounts(user.user_id),
           bank.history(),
         ]);
+        if (!isCurrent()) return;
         setAccounts(merchantAccounts);
         setTransactions(merchantTransactions);
         setBankRevision(value => value + 1);
         return;
       }
       const [a, r, h, requests, subscriptionItems] = await Promise.all([bank.accounts(user.user_id), bank.recipients(), bank.history(), bank.paymentRequests(), bank.listSubscriptions()]);
+      if (!isCurrent()) return;
       setAccounts(a); setRecipients(r); setTransactions(h); setPaymentRequests(requests); setSubscriptions(subscriptionItems);
       setBankRevision(value => value + 1);
       const defaultFrom = a.find(acc => acc.account_type === 'savings')?.account_id || a[0]?.account_id || '';
@@ -450,12 +465,15 @@ function App() {
       setFromAccount(current => current && a.some(acc => acc.account_id === current && canPayTransfer(acc.account_type)) ? current : defaultPayer);
       setRequestPayerIds(current => current.filter(id => r.some(rec => rec.user_id === id)));
       setRequestAccountId(current => current && a.some(acc => acc.account_id === current) ? current : defaultFrom);
-      bank.totpStatus().then(s => setTotpEnabled(s.enabled)).catch(() => {});
+      bank.totpStatus().then(s => { if (isCurrent()) setTotpEnabled(s.enabled); }).catch(() => {});
     } catch (error) {
-      if (!localStorage.getItem('token')) {
-        logout(); setStatus('登录已过期，请重新登录');
-      } else { setStatus(message(error)); setOverviewError('账户与订阅读取失败，请重试。'); }
-    } finally { setOverviewLoading(false); }
+      if (isCurrent()) {
+        setStatus(message(error));
+        setOverviewError('账户与订阅读取失败，请重试。');
+      }
+    } finally {
+      if (isCurrent()) setOverviewLoading(false);
+    }
   };
 
   useEffect(() => { load(); }, [user?.user_id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -473,25 +491,38 @@ function App() {
     }
   }, [appView, bankingSection, transferTab]);
   useEffect(() => {
-    if (!activeTask || !['WAITING_EXECUTION', 'EXECUTING', 'RECONCILING'].includes(activeTask.phase)) return;
+    if (!user || !activeTask || !['WAITING_EXECUTION', 'EXECUTING', 'RECONCILING'].includes(activeTask.phase)) return;
+    const token = localStorage.getItem('token');
+    let live = true;
+    let polling = false;
+    const isCurrent = () => live && activeBankUser.current === user.user_id && localStorage.getItem('token') === token;
     const timer = window.setInterval(async () => {
+      if (polling || !isCurrent()) return;
+      polling = true;
       try {
         const task = await bank.getTask(activeTask.task_id);
+        if (!isCurrent()) return;
         setActiveTask(task); setStatus(task.message);
         if (task.phase === 'FINISHED') {
-          if (user) localStorage.removeItem(`scheduled-task-${user.user_id}`);
+          localStorage.removeItem('scheduled-task-' + user.user_id);
           await load();
         }
-      } catch (error) { setStatus(message(error)); }
+      } catch (error) {
+        if (isCurrent()) setStatus(message(error));
+      } finally {
+        polling = false;
+      }
     }, 1500);
-    return () => window.clearInterval(timer);
-  }, [activeTask?.task_id, activeTask?.phase]); // eslint-disable-line react-hooks/exhaustive-deps
+    return () => { live = false; window.clearInterval(timer); };
+  }, [user?.user_id, activeTask?.task_id, activeTask?.phase]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     setActiveTask(null);
     if (!user) return;
     const userId = user.user_id;
+    const token = localStorage.getItem('token');
     let cancelled = false;
+    const isCurrent = () => !cancelled && activeBankUser.current === userId && localStorage.getItem('token') === token;
     const scheduledKey = `scheduled-task-${userId}`;
     const activeKey = `active-task-${userId}`;
     const scheduledTaskId = localStorage.getItem(scheduledKey);
@@ -504,7 +535,7 @@ function App() {
         if (!taskId) continue;
         try {
           const task = await bank.getTask(taskId);
-          if (cancelled) return;
+          if (!isCurrent()) return;
           if (task.phase === 'FINISHED' && taskId === scheduledTaskId && !restoredPayment) {
             localStorage.removeItem(scheduledKey);
             if (taskId === activeTaskId) localStorage.removeItem(activeKey);
@@ -513,7 +544,7 @@ function App() {
             return;
           }
         } catch (error) {
-          if (cancelled) return;
+          if (!isCurrent()) return;
           const code = (error as { response?: { status?: number } }).response?.status;
           if (code !== 404) { setStatus(message(error)); return; }
           if (taskId === activeTaskId) localStorage.removeItem(activeKey);
@@ -523,11 +554,11 @@ function App() {
       // Only recover an existing task from the retired transfer conversation.
       if (!legacySession || restoredPayment) return;
       const { task } = await bank.getConversation(legacySession);
-      if (cancelled || !task || !task.allowed_actions.length) return;
+      if (!isCurrent() || !task || !task.allowed_actions.length) return;
       setHandoffTransferId(task.task_id);
       setActiveTask(current => current ?? task);
     }
-    void restoreTransfer().catch(error => { if (!cancelled) setStatus(message(error)); });
+    void restoreTransfer().catch(error => { if (isCurrent()) setStatus(message(error)); });
     return () => { cancelled = true; };
   }, [user?.user_id]);
 
@@ -879,6 +910,10 @@ function App() {
   };
 
   const logout = () => {
+    activeBankUser.current = undefined;
+    bankReadSequence.current++;
+    setOverviewLoading(false); setOverviewError('');
+    setTransferError(''); setRequestError(''); setSubscriptionError(null);
     clearModeTransition();
     setAgentModeDirection(null);
     manualDrafts.clear();

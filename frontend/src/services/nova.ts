@@ -1,5 +1,6 @@
 import type { EventCreate } from './calendar';
 import { apiClient } from './api';
+import { authenticationExpiredMessage, expireRequestSession } from '../utils/sessionAuthentication';
 import type { BillQuery } from './bills';
 import type { BankCard, CardAction, CardOperation, PaymentRequest, Subscription, TaskSnapshot, ScheduledTask } from './bank';
 import type { CalendarEvent } from './calendar';
@@ -372,6 +373,17 @@ const novaError = (status: number, detail: NovaErrorDetail) => Object.assign(new
   response: { status, data: { detail } },
 });
 
+
+async function novaResponseError(response: Response, token: string | null, fallback: string) {
+  const body = await response.json().catch(() => ({}));
+  const error = { response: { status: response.status, data: body } };
+  if (expireRequestSession(error, token ? 'Bearer ' + token : undefined)) {
+    return novaError(response.status, { message: authenticationExpiredMessage });
+  }
+  return novaError(response.status,
+    typeof body?.detail === 'object' && body.detail ? body.detail : { message: fallback });
+}
+
 /**
  * 流式提问：先回调工具进度，后端核验后的正文通过 delta 发布；done 为完整结果。
  * 浏览器不支持读取响应流时退回一次性接口。
@@ -384,11 +396,7 @@ export async function streamNova(message: string, signal: AbortSignal,
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     body: JSON.stringify({ message, page_context: pageContext, ...taskRequest }),
   });
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({}));
-    if (response.status === 401) localStorage.removeItem('token');
-    throw novaError(response.status, typeof body?.detail === 'object' && body.detail ? body.detail : { message: '查询失败，请重新发送。' });
-  }
+  if (!response.ok) throw await novaResponseError(response, token, '查询失败，请重新发送。');
   if (!response.body) return askNova(message, signal, pageContext, taskRequest);
   return readNovaStream(response.body, onEvent);
 }
@@ -428,11 +436,7 @@ export async function continueNovaTaskSpace(sessionId: string, signal: AbortSign
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     body: JSON.stringify({ page_context: pageContext, voice_output: voiceOutput }),
   });
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({}));
-    if (response.status === 401) localStorage.removeItem('token');
-    throw novaError(response.status, typeof body?.detail === 'object' && body.detail ? body.detail : { message: '后续步骤暂时无法继续。' });
-  }
+  if (!response.ok) throw await novaResponseError(response, token, '后续步骤暂时无法继续。');
   if (!response.headers.get('content-type')?.includes('text/event-stream') || !response.body) return null;
   return readNovaStream(response.body, onEvent);
 }

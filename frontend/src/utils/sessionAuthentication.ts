@@ -10,3 +10,15 @@ export function isSessionAuthenticationFailure(error:unknown):boolean {
   return !!detail && typeof detail === 'object' && 'code' in detail &&
     ['AUTH_REQUIRED','TOKEN_EXPIRED','INVALID_TOKEN'].includes(String(detail.code));
 }
+
+
+/** An older request can finish after a new login. Only invalidate its own session. */
+export function expireRequestSession(error: unknown, authorization: unknown): boolean {
+  if (!isSessionAuthenticationFailure(error)) return false;
+  const token = localStorage.getItem('token');
+  if (!token || authorization !== 'Bearer ' + token) return false;
+  localStorage.removeItem('token');
+  localStorage.removeItem('bank-user');
+  window.dispatchEvent(new Event(AUTHENTICATION_EXPIRED_EVENT));
+  return true;
+}
