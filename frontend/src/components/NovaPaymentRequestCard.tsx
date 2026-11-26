@@ -88,45 +88,46 @@ export default function NovaPaymentRequestCard({ task, sessionId, disabled, onUp
       const next = await bank.acceptPaymentRequest(request, payerAccount);
       setPaymentRequestId(request.payment_request_id);
       setPaymentTask(next);
-      setNotice('已生成付款计划，请核对收款人和金额后点击确认。');
+      setNotice(next.phase === 'WAITING_CONFIRMATION' ? '已生成付款计划，请核对收款人和金额后点击确认。' : next.message);
       await refresh();
     } catch (failure) { setError(message(failure)); await refresh().catch(() => {}); }
     finally { setBusy(false); }
   }
 
-  async function confirm() {
+  async function advancePayment(action: 'confirm' | 'verify' | 'accept' | 'reconcile') {
     if (!paymentTask || busy || disabled) return;
     setBusy(true); setError('');
     try {
       const latest = await bank.getTask(paymentTask.task_id);
-      if (latest.state_version !== paymentTask.state_version || latest.plan_version !== paymentTask.plan_version) {
-        setPaymentTask(latest); setNotice('付款计划已更新，请重新核对后确认。'); return;
+      const changed = latest.state_version !== paymentTask.state_version || latest.plan_version !== paymentTask.plan_version;
+      if (!latest.allowed_actions.includes(action) || (action !== 'reconcile' && changed)) {
+        setPaymentTask(latest); setNotice(changed ? '付款计划已更新，请重新核对。' : latest.message);
+        return;
       }
-      let next = await bank.confirmTask(latest, crypto.randomUUID());
-      if (next.allowed_actions.includes('accept')) next = await bank.acceptTask(next, crypto.randomUUID());
+      let next;
+      if (action === 'verify') {
+        if (!factor || code.length !== 6) return;
+        next = await bank.verifyTask(latest, crypto.randomUUID(), code, factor);
+        setCode('');
+      } else {
+        const transition = { confirm: bank.confirmTask, accept: bank.acceptTask, reconcile: bank.reconcileTask };
+        next = await transition[action](latest, crypto.randomUUID());
+      }
+      if ((action === 'confirm' || action === 'verify') && next.allowed_actions.includes('accept')) {
+        setPaymentTask(next);
+        next = await bank.acceptTask(next, crypto.randomUUID());
+      }
       setPaymentTask(next); setNotice(next.message);
       await refresh();
     } catch (failure) {
       setError(message(failure));
       const latest = await bank.getTask(paymentTask.task_id).catch(() => null);
-      if (latest) setPaymentTask(latest);
-    } finally { setBusy(false); }
-  }
-
-  async function verify() {
-    if (!paymentTask || !factor || code.length !== 6 || busy || disabled) return;
-    setBusy(true); setError('');
-    try {
-      let next = await bank.getTask(paymentTask.task_id);
-      if (next.state_version !== paymentTask.state_version || next.plan_version !== paymentTask.plan_version) {
-        setPaymentTask(next); setNotice('付款计划已更新，请重新核对。'); return;
+      if (latest) {
+        setPaymentTask(latest);
+        if (!latest.allowed_actions.includes('verify')) setCode('');
+        if (latest.phase === 'FINISHED') await refresh().catch(() => {});
       }
-      next = await bank.verifyTask(next, crypto.randomUUID(), code, factor);
-      if (next.allowed_actions.includes('accept')) next = await bank.acceptTask(next, crypto.randomUUID());
-      setPaymentTask(next); setCode(''); setNotice(next.message);
-      await refresh();
-    } catch (failure) { setError(message(failure)); }
-    finally { setBusy(false); }
+    } finally { setBusy(false); }
   }
 
   async function cancelPaymentPlan() {
@@ -136,18 +137,6 @@ export default function NovaPaymentRequestCard({ task, sessionId, disabled, onUp
       const latest = await bank.getTask(paymentTask.task_id);
       const next = await bank.cancelTask(latest, crypto.randomUUID());
       setPaymentTask(null); setPaymentRequestId(null); setNotice(next.message);
-      await refresh();
-    } catch (failure) { setError(message(failure)); }
-    finally { setBusy(false); }
-  }
-
-  async function reconcilePayment() {
-    if (!paymentTask || busy || disabled) return;
-    setBusy(true); setError('');
-    try {
-      const latest = await bank.getTask(paymentTask.task_id);
-      const next = await bank.reconcileTask(latest, crypto.randomUUID());
-      setPaymentTask(next); setNotice(next.message);
       await refresh();
     } catch (failure) { setError(message(failure)); }
     finally { setBusy(false); }
@@ -186,15 +175,17 @@ export default function NovaPaymentRequestCard({ task, sessionId, disabled, onUp
       {paymentTask.allowed_actions.includes('cancel') && <button type="button" className="secondary" disabled={disabled || busy}
         onClick={() => void cancelPaymentPlan()}>取消付款计划</button>}
       {paymentTask.allowed_actions.includes('reconcile') && <button type="button" className="secondary" disabled={disabled || busy}
-        onClick={() => void reconcilePayment()}>核对银行结果</button>}
+        onClick={() => void advancePayment('reconcile')}>核对银行结果</button>}
       {paymentTask.allowed_actions.includes('confirm') && <button type="button" disabled={disabled || busy}
-        onClick={() => void confirm()}>确认付款</button>}
+        onClick={() => void advancePayment('confirm')}>确认付款</button>}
+      {paymentTask.allowed_actions.includes('accept') && <button type="button" disabled={disabled || busy}
+        onClick={() => void advancePayment('accept')}>继续提交付款</button>}
       </div>
       {paymentTask.allowed_actions.includes('verify') && <div className="nova-transfer-verify">
         <SecondFactor purpose="transfer" referenceId={paymentTask.task_id} factor={factor} onChange={setFactor} disabled={disabled || busy} />
         <input aria-label="付款验证码" inputMode="numeric" maxLength={6} value={code} disabled={disabled || busy}
           onChange={event => setCode(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="6 位验证码" />
-        <button type="button" disabled={disabled || busy || code.length !== 6 || !factor} onClick={() => void verify()}>验证并付款</button>
+        <button type="button" disabled={disabled || busy || code.length !== 6 || !factor} onClick={() => void advancePayment('verify')}>验证并付款</button>
       </div>}
     </section>}
     {card.cancellable && <button type="button" className="secondary" disabled={disabled || busy}

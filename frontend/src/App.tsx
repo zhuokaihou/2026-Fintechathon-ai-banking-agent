@@ -572,8 +572,12 @@ function App() {
     finally { authenticationPending.current = false; setIsAuthenticating(false); }
   };
 
+  const preparingTransfer = useRef(false);
+  const transferDraftRequest = useRef<{ key: string; request_id: string; operation_id: string } | null>(null);
   const submitTransfer = async (event: FormEvent) => {
-    event.preventDefault(); setStatus(''); setTransferError('');
+    event.preventDefault();
+    if (preparingTransfer.current || isActing || !user) return;
+    setStatus(''); setTransferError('');
     if (!fromAccount) return setTransferError('请选择付款账户');
     if (!recipientName.trim()) return setTransferError('请填写收款人户名或备注名');
     if (!/^\d+(\.\d{1,2})?$/.test(amount.trim()) || Number(amount) <= 0) return setTransferError('请输入大于 0 的金额，最多两位小数');
@@ -581,28 +585,41 @@ function App() {
       if (!scheduledAt) return setTransferError('请选择定时执行时间');
       if (new Date(fromBeijingInput(scheduledAt)).getTime() <= Date.now()) return setTransferError('定时执行时间必须晚于当前时间');
     }
-    setIsActing(true);
+    preparingTransfer.current = true; setIsActing(true);
+    let sent = false;
     try {
       const choice = await bank.resolveTransferRecipient(recipientName.trim(), recipientMode,
         recipientNumbers[recipientMode].trim(), recipientAccountIds[recipientMode]);
-      const task = await bank.createTransferTask({
-        request_id: newId(), operation_id: newId(), from_account: fromAccount,
+      const draft = {
+        from_account: fromAccount,
         to_account: choice.account_id,
         recipient_phone: recipientMode === 'phone' && recipientNumbers.phone.trim()
           ? recipientNumbers.phone.trim() : undefined,
         recipient_card_number: recipientMode === 'card' && recipientNumbers.card.trim()
           ? recipientNumbers.card.trim() : undefined,
         amount: Number(amount), note: note.trim() ? note : null,
-        note_source: note.trim() ? 'manual' : 'cleared',
+        note_source: note.trim() ? 'manual' as const : 'cleared' as const,
         scheduled_at: transferMode === 'scheduled' ? fromBeijingInput(scheduledAt) : undefined,
-      });
+      };
+      const key = JSON.stringify([user.user_id, draft]);
+      if (transferDraftRequest.current?.key !== key) {
+        transferDraftRequest.current = { key, request_id: newId(), operation_id: newId() };
+      }
+      const { request_id, operation_id } = transferDraftRequest.current;
+      sent = true;
+      const task = await bank.createTransferTask({ ...draft, request_id, operation_id });
+      transferDraftRequest.current = null;
       if (user && transferMode === 'scheduled') {
         localStorage.setItem(`scheduled-task-${user.user_id}`, task.task_id);
       }
       setActiveTask(task); setTransferFocus('task'); setStatus(task.message);
       if (user) localStorage.setItem(`active-task-${user.user_id}`, task.task_id);
-    } catch (error) { setTransferError(message(error)); }
-    finally { setIsActing(false); }
+    } catch (error) {
+      const statusCode = (error as { response?: { status: number } })?.response?.status;
+      setTransferError(sent && (!statusCode || statusCode >= 500)
+        ? '暂时无法核对草稿。保留当前输入，再点“核对转账”可接回这笔。'
+        : message(error));
+    } finally { preparingTransfer.current = false; setIsActing(false); }
   };
 
   const chooseTransferRecipient = (choice: TransferChoice) => {
@@ -730,26 +747,34 @@ function App() {
     finally { setIsActing(false); }
   };
 
-  const actOnTask = async (action: 'confirm' | 'cancel' | 'reconcile') => {
-    if (!activeTask || isActing) return;
+  const showTransferResult = async (task: bank.TaskSnapshot) => {
+    setActiveTask(task); setStatus(task.message);
+    if (task.phase !== 'FINISHED') return;
+    if (user) {
+      localStorage.removeItem(`scheduled-task-${user.user_id}`);
+      localStorage.removeItem(`active-task-${user.user_id}`);
+      if (paymentTask?.taskId === task.task_id) localStorage.removeItem(`active-payment-request-${user.user_id}`);
+    }
+    setAmount(''); setNote(''); setScheduledAt(''); await load();
+  };
+
+  const actOnTask = async (action: 'confirm' | 'accept' | 'cancel' | 'reconcile') => {
+    if (!activeTask?.allowed_actions.includes(action) || isActing) return;
     setIsActing(true);
     try {
-      let task = action === 'confirm' ? await bank.confirmTask(activeTask, newId())
-        : action === 'cancel' ? await bank.cancelTask(activeTask, newId())
-        : await bank.reconcileTask(activeTask, newId());
+      const transition = { confirm: bank.confirmTask, accept: bank.acceptTask, cancel: bank.cancelTask, reconcile: bank.reconcileTask };
+      let task = await transition[action](activeTask, newId());
       if (action === 'confirm' && task.allowed_actions.includes('accept')) {
+        setActiveTask(task); setStatus(task.message);
         task = await bank.acceptTask(task, newId());
       }
-      setActiveTask(task); setStatus(task.message);
+      await showTransferResult(task);
       if (action === 'confirm' && task.allowed_actions.includes('verify')) openTransferVerification();
-      if (task.phase === 'FINISHED') {
-        if (user) {
-          localStorage.removeItem(`scheduled-task-${user.user_id}`);
-          localStorage.removeItem(`active-task-${user.user_id}`);
-        }
-        setAmount(''); setNote(''); setScheduledAt(''); await load();
-      }
-    } catch (error) { setStatus(message(error)); }
+    } catch (error) {
+      const latest = await bank.getTask(activeTask.task_id).catch(() => null);
+      if (latest && latest.state_version !== activeTask.state_version) await showTransferResult(latest);
+      else setStatus(message(error));
+    }
     finally { setIsActing(false); }
   };
 
@@ -766,21 +791,19 @@ function App() {
     setIsActing(true); setStatus(''); setMfaError('');
     try {
       let task = await bank.verifyTask(activeTask, newId(), mfaCode, mfaFactor);
+      setActiveTask(task); setStatus(task.message); setMfaOpen(false); setMfaCode('');
       if (task.allowed_actions.includes('accept')) {
         task = await bank.acceptTask(task, newId());
       }
-      setActiveTask(task); setStatus(task.message);
-      setMfaOpen(false); setMfaCode('');
-      if (task.phase === 'FINISHED') {
-        if (user) {
-          localStorage.removeItem('scheduled-task-' + user.user_id);
-          localStorage.removeItem('active-task-' + user.user_id);
-          localStorage.removeItem('active-payment-request-' + user.user_id);
-        }
-        setAmount(''); setNote(''); setScheduledAt(''); await load();
-      }
+      await showTransferResult(task);
     } catch (error) {
-      setMfaError(message(error));
+      const latest = await bank.getTask(activeTask.task_id).catch(() => null);
+      if (latest && !latest.allowed_actions.includes('verify')) {
+        setMfaOpen(false); setMfaCode(''); await showTransferResult(latest);
+      } else {
+        if (latest) setActiveTask(latest);
+        setMfaError(message(error));
+      }
       // 尚未绑定验证器时，直接引导去绑定。
       if (errorCode(error) === 'TOTP_NOT_ENROLLED') { setMfaOpen(false); setMfaCode(''); void startEnroll(); }
     } finally { setIsActing(false); }
@@ -824,6 +847,7 @@ function App() {
     clearModeTransition();
     setAgentModeDirection(null);
     manualDrafts.clear();
+    transferDraftRequest.current = null;
     localStorage.removeItem('token'); localStorage.removeItem('bank-user');
     setUser(null); setAccounts([]); setRecipients([]); setTransactions([]); setPaymentRequests([]); setSubscriptions([]); setPendingSubscription(null); setSubscriptionCancellationToken(''); setPendingChargeSubscription(null); setSubscriptionChargeId('');
     setActiveTask(null); setStatus('');
@@ -980,6 +1004,7 @@ function App() {
       <div className="confirm">
         {activeTask.allowed_actions.includes('cancel') && <button className="secondary" disabled={isActing} onClick={() => actOnTask('cancel')}>取消任务</button>}
         {activeTask.allowed_actions.includes('confirm') && <button disabled={isActing} onClick={() => actOnTask('confirm')}>{activeTask.scheduled_at ? '确认定时转账' : linkedPaymentTask ? '确认付款' : '确认转账'}</button>}
+        {activeTask.allowed_actions.includes('accept') && <button disabled={isActing} onClick={() => actOnTask('accept')}>{linkedPaymentTask ? '继续提交付款' : '继续提交转账'}</button>}
         {activeTask.allowed_actions.includes('verify') && <button disabled={isActing} onClick={openTransferVerification}>身份验证</button>}
         {activeTask.allowed_actions.includes('reconcile') && <button disabled={isActing} onClick={() => actOnTask('reconcile')}>核对银行结果</button>}
       </div>

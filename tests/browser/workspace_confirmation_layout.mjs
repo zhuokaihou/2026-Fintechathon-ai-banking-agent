@@ -117,6 +117,8 @@ try{
   let voiceReady=true;
   let wealthVerificationColor;
   let riskAssessment=null;
+  let payerTask=paymentTask;
+  let paymentSends=0;
   let billGate,assetGate,auditGate,returnsGate,calendarGate,cancellationPreviewGate,billFailure=false,spend=0,assets=assetSummary;
   const calendarItems=[{
     event_id:'calendar-before',title:'已加载日程',description:'布局验证',location:'',
@@ -174,8 +176,18 @@ try{
      assert.equal(r.postDataJSON().decision,'confirm');
      return json({...billAction,status:'completed'});
    }
-   if(p.endsWith('/tasks/payment-task'))return json(paymentTask);
-   if(p.endsWith('/tasks/payment-task/confirm'))return json({...paymentTask,phase:'FINISHED',allowed_actions:[],message:'模拟付款已确认'});
+   if(p.endsWith('/tasks/payment-task'))return json(payerTask);
+   if(p.endsWith('/tasks/payment-task/confirm')){
+     payerTask={...paymentTask,phase:'READY',state_version:paymentTask.state_version+1,allowed_actions:['accept','cancel'],message:'付款授权已保留'};
+     return json(payerTask);
+   }
+   if(p.endsWith('/tasks/payment-task/accept')){
+     assert.equal(r.postDataJSON().state_version,payerTask.state_version);
+     if(++paymentSends===1)return route.abort('failed');
+     payerTask={...payerTask,phase:'FINISHED',state_version:payerTask.state_version+1,
+       outcome:'SUCCEEDED',allowed_actions:[],message:'模拟付款已确认'};
+     return json(payerTask);
+   }
    if(p.includes('/audit/')){await auditGate;return json(auditPage);}
    if(p.endsWith('/calendar/events')){
      if(r.method()==='POST'){
@@ -666,10 +678,17 @@ try{
     await page.reload();
     await nav('transfer').click();
     await requestRow.getByRole('button',{name:'确认付款',exact:true}).waitFor();
-    await requestRow.getByRole('button',{name:'确认付款',exact:true}).dblclick();
+    await requestRow.getByRole('button',{name:'确认付款',exact:true}).click();
+    const resumePayment=requestRow.getByRole('button',{name:'继续提交付款',exact:true});
+    await resumePayment.waitFor();
+    assert.equal(paymentSends,1);
+    await page.reload();
+    await nav('transfer').click();
+    await resumePayment.click();
     await requestRow.getByText('模拟付款已确认',{exact:true}).waitFor();
     assert.equal(writes.filter(p=>p.endsWith('/payment-requests/R1/accept')).length,1);
     assert.equal(writes.filter(p=>p.endsWith('/tasks/payment-task/confirm')).length,1);
+    assert.equal(paymentSends,2);
     await nav('insights').click();
     const billTabs = page.getByRole('tablist').filter({has:page.getByRole('tab',{name:'账单总览'})});
     const billOverview=billTabs.getByRole('tab',{name:'账单总览'});
@@ -1659,7 +1678,78 @@ try{
     assert.equal(await page.evaluate(()=>localStorage.getItem('active-task-LAYOUT')),originalTask.task_id);
     assert.equal(preparedTransfers.length,1);
     assert.equal(writes.filter(path=>path.endsWith(`/tasks/${originalTask.task_id}/confirm`)).length,0);
+
+    const readyTask={...originalTask,phase:'READY',state_version:2,allowed_actions:['accept','cancel']};
+    let bankReady={...readyTask,state_version:3,message:'授权有效，可以继续提交'};
+    transferForHandoff={...novaTransfer,task:readyTask};
+    await page.route('**/tasks/manual-transfer-original',route=>route.fulfill({json:bankReady}));
+    let continuedTransfers=0;
+    await page.route('**/tasks/manual-transfer-original/accept',route=>{
+      continuedTransfers++;
+      assert.equal(route.request().postDataJSON().state_version,3);
+      bankReady={...bankReady,state_version:4,phase:'FINISHED',outcome:'SUCCEEDED',allowed_actions:[],message:'原转账已提交'};
+      transferForHandoff={...novaTransfer,task:bankReady};
+      return route.fulfill({json:bankReady});
+    });
+    await loadTransfer();
+    const resumeTransfer=chatTransfer.getByRole('button',{name:'继续提交转账',exact:true});
+    await resumeTransfer.click();
+    await chatTransfer.getByRole('status').getByText('转账计划已更新，请重新核对后继续提交。',{exact:true}).waitFor();
+    assert.equal(continuedTransfers,0);
+    transferForHandoff={...novaTransfer,task:bankReady};
+    await resumeTransfer.click();
+    await resumeTransfer.waitFor({state:'hidden'});
+    assert.equal(continuedTransfers,1);
+    assert.equal(bankReady.operation.operation_id,originalTask.operation.operation_id);
     await page.unroute('**/nova/task-sessions/redemption-chat',transfersOnly);
+
+    const collectionRecovery={entry_id:'recovery-collection',origin_request_id:novaTransfer.origin_request_id,action:'respond',
+      requests:[payment],card:{version:1,cancellable:false,fields:{payer_account_id:'A1'},options:{requests:[],
+        payer_accounts:[{option_id:'A1',label:'演示账户'}]}}};
+    const shopRecovery={entry_id:'recovery-shop',origin_request_id:novaTransfer.origin_request_id,shop:'cake',
+      order:{...pendingCakeOrder,total_fen:1500,unit_price_fen:1500},
+      card:{version:1,fields:{payment_account_id:'A1'},options:{products:[],payment_accounts:[{option_id:'A1',label:'演示账户',available_fen:500000}]}}};
+    let variant='collection', cardPayment, attempts=0;
+    const paymentCardRoutes=[
+      ['**/nova/task-sessions/redemption-chat',route=>route.fulfill({json:{...wealthOnlySession,
+        payment_request_tasks:variant==='collection'?[collectionRecovery]:[],shop_tasks:variant==='shop'?[shopRecovery]:[]}})],
+      ['**/nova/presentation/redemption-chat',route=>route.fulfill({json:[variant==='collection'
+        ? {key:'payment_request:recovery-collection',label:'收款申请',request_id:novaTransfer.origin_request_id}
+        : {key:'shop:recovery-shop',label:'店铺订单',request_id:novaTransfer.origin_request_id}]})],
+      ['**/payment-requests/R1/accept',route=>route.fulfill({json:cardPayment})],
+      ['**/tasks/nova-recovery-payment',route=>route.fulfill({json:cardPayment})],
+      ['**/tasks/nova-recovery-payment/confirm',route=>{
+        assert.equal(route.request().postDataJSON().state_version,1);
+        cardPayment={...cardPayment,phase:'READY',state_version:2,allowed_actions:['accept','cancel'],message:'原付款已授权'};
+        return route.fulfill({json:cardPayment});
+      }],
+      ['**/tasks/nova-recovery-payment/accept',route=>{
+        assert.equal(route.request().postDataJSON().state_version,2);
+        if(++attempts===1)return route.abort('failed');
+        cardPayment={...cardPayment,phase:'FINISHED',state_version:3,outcome:'SUCCEEDED',allowed_actions:[],message:'原付款已完成'};
+        return route.fulfill({json:cardPayment});
+      }],
+      ['**/cake-shop/orders/ORDER-R1',route=>route.fulfill({json:{...pendingCakeOrder,status:'COMPLETED'}})],
+    ];
+    for(const [pattern,handler] of paymentCardRoutes)await page.route(pattern,handler);
+    for(const surface of ['collection','shop']){
+      variant=surface; attempts=0;
+      cardPayment={...paymentTask,task_id:'nova-recovery-payment',phase:'WAITING_CONFIRMATION',state_version:1,plan_version:1,
+        operation:{...paymentTask.operation,operation_id:'original-card-payment'}};
+      await page.reload();
+      const card=page.locator(surface==='collection'?'[data-nova-task="payment_request:recovery-collection"]':'[data-nova-task="shop:recovery-shop"]');
+      await card.getByRole('button',{name:surface==='collection'?'继续付款':'去付款',exact:true}).click();
+      await card.getByRole('button',{name:'确认付款',exact:true}).click();
+      const resume=card.getByRole('button',{name:'继续提交付款',exact:true});
+      await resume.waitFor();
+      assert.equal(attempts,1);
+      await resume.click();
+      await resume.waitFor({state:'hidden'});
+      assert.equal(attempts,2);
+      assert.equal(cardPayment.operation.operation_id,'original-card-payment');
+      assert.equal(cardPayment.phase,'FINISHED');
+    }
+    for(const [pattern,handler] of paymentCardRoutes)await page.unroute(pattern,handler);
 
     await page.route('**/nova/execution-queues/empty-chat',route=>route.fulfill({json:null}));
     await page.getByRole('button',{name:/新建\/历史对话/}).click();
@@ -1779,7 +1869,7 @@ try{
     assert.ok(await sendButton.isEnabled());
   }
   assert.deepEqual(errors,[]);
-  assert.ok(writes.every(p=>p.endsWith('/cancel-preview')||p.endsWith('/cards/operations')||p.endsWith('/wealth/workspace/reset')||p.endsWith('/wealth/actions')||p.endsWith('/wealth/redemptions/prepare')||p.endsWith('/payment-requests/R1/accept')||p.endsWith('/tasks/payment-task/confirm')||p.endsWith('/wealth/assessments')||p.endsWith('/wealth/assessments/assessment-fixture/confirm')||p.endsWith('/calendar/events')||p.endsWith('/bill-actions/BILL-HANDOFF/decision')||p.endsWith('/bills/cashflow')||p.endsWith('/voice/transcriptions')),JSON.stringify(writes));
+  assert.ok(writes.every(p=>p.endsWith('/cancel-preview')||p.endsWith('/cards/operations')||p.endsWith('/wealth/workspace/reset')||p.endsWith('/wealth/actions')||p.endsWith('/wealth/redemptions/prepare')||p.endsWith('/payment-requests/R1/accept')||p.endsWith('/tasks/payment-task/confirm')||p.endsWith('/tasks/payment-task/accept')||p.endsWith('/wealth/assessments')||p.endsWith('/wealth/assessments/assessment-fixture/confirm')||p.endsWith('/calendar/events')||p.endsWith('/bill-actions/BILL-HANDOFF/decision')||p.endsWith('/bills/cashflow')||p.endsWith('/voice/transcriptions')||p.endsWith('/conversations/empty-chat/task-space/continue')),JSON.stringify(writes));
   console.log(JSON.stringify({width,transferGap:confirmation.y-form.y-form.height,ledgerPagination:true,cardPreviewInline:true,subscriptionPanelsInline:true,unexpectedExecutionRequests:0}));
   if (width === 1280) {
     await page.setViewportSize({width:1280,height:570});

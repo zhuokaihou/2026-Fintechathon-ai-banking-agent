@@ -193,7 +193,10 @@ export default function NovaTransferCard({ task, session, disabled,
         return;
       }
       let next = await bank.confirmTask(latest, crypto.randomUUID());
-      if (next.allowed_actions.includes('accept')) next = await bank.acceptTask(next, crypto.randomUUID());
+      if (next.allowed_actions.includes('accept')) {
+        setSnapshot(next);
+        next = await bank.acceptTask(next, crypto.randomUUID());
+      }
       setSnapshot(next); setNotice(next.allowed_actions.includes('verify') ? '' : next.message);
       await refresh();
       if (next.phase === 'FINISHED') onTransferActivity?.();
@@ -201,6 +204,7 @@ export default function NovaTransferCard({ task, session, disabled,
       setError(errorText(failure));
       const latest = await bank.getTask(visible.task_id).catch(() => null);
       if (latest) setSnapshot(latest);
+      if (latest?.phase === 'FINISHED') onTransferActivity?.();
       await refresh().catch(() => {});
     } finally { setBusy(false); }
   }
@@ -218,26 +222,43 @@ export default function NovaTransferCard({ task, session, disabled,
         return;
       }
       next = await bank.verifyTask(next, crypto.randomUUID(), code, factor);
+      setSnapshot(next); setCode('');
       if (next.allowed_actions.includes('accept')) next = await bank.acceptTask(next, crypto.randomUUID());
-      setSnapshot(next); setNotice(next.message); setCode('');
+      setSnapshot(next); setNotice(next.message);
       await refresh();
       if (next.phase === 'FINISHED') onTransferActivity?.();
     } catch (failure) {
       setError(errorText(failure));
       const latest = await bank.getTask(visible.task_id).catch(() => null);
-      if (latest) setSnapshot(latest);
+      if (latest) {
+        setSnapshot(latest);
+        if (!latest.allowed_actions.includes('verify')) setCode('');
+        if (latest.phase === 'FINISHED') onTransferActivity?.();
+      }
     } finally { setBusy(false); }
   }
 
-  async function reconcile() {
+  async function continueTransfer(action: 'accept' | 'reconcile') {
     if (!visible || disabled || busy) return;
     setBusy(true); setError('');
     try {
       const latest = await bank.getTask(visible.task_id);
-      const next = await bank.reconcileTask(latest, crypto.randomUUID());
+      const changed = latest.state_version !== visible.state_version || latest.plan_version !== visible.plan_version;
+      if (!latest.allowed_actions.includes(action) || (action === 'accept' && changed)) {
+        setSnapshot(latest);
+        setNotice(action === 'accept' && changed ? '转账计划已更新，请重新核对后继续提交。' : latest.message);
+        await refresh();
+        return;
+      }
+      const next = await (action === 'accept' ? bank.acceptTask : bank.reconcileTask)(latest, crypto.randomUUID());
       setSnapshot(next); setNotice(next.message); await refresh();
       if (next.phase === 'FINISHED') onTransferActivity?.();
-    } catch (failure) { setError(errorText(failure)); }
+    } catch (failure) {
+      setError(errorText(failure));
+      const latest = await bank.getTask(visible.task_id).catch(() => null);
+      if (latest) setSnapshot(latest);
+      if (latest?.phase === 'FINISHED') onTransferActivity?.();
+    }
     finally { setBusy(false); }
   }
 
@@ -313,8 +334,10 @@ export default function NovaTransferCard({ task, session, disabled,
       }}>{editingVerification ? '返回身份验证' : '修改转账信息'}</button>}
       {visible?.allowed_actions.includes('confirm') && <button type="button" disabled={disabled || busy || dirty}
         onClick={() => void confirm()}>{visible.scheduled_at ? '确认定时转账' : '确认转账'}</button>}
+      {visible?.allowed_actions.includes('accept') && <button type="button" disabled={disabled || busy || dirty}
+        onClick={() => void continueTransfer('accept')}>继续提交转账</button>}
       {visible?.allowed_actions.includes('reconcile') && <button type="button" disabled={disabled || busy}
-        onClick={() => void reconcile()}>核对银行结果</button>}
+        onClick={() => void continueTransfer('reconcile')}>核对银行结果</button>}
     </div>
     {visible && verifying && !editingVerification && <form ref={verificationPanel} className="nova-transfer-verify" onSubmit={event => void verify(event)}>
       <strong>身份验证</strong><SecondFactor purpose="transfer" referenceId={visible.task_id} factor={factor} onChange={setFactor} disabled={disabled || busy} />
