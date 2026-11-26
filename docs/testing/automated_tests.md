@@ -64,9 +64,17 @@ node --experimental-strip-types --test frontend/tests/*.test.ts
 node tests/browser/nova_feedback_examples.mjs
 node tests/browser/login_orb_transition.mjs
 node tests/browser/card_refresh_regression.mjs
+node tests/browser/nova_task_graph_links.mjs
 ```
 
-前两项使用3000端口的前端静态资源。`card_refresh_regression.mjs`使用3019组件测试服务器，需另在 `frontend` 执行 `npm run dev -- --host 127.0.0.1 --port 3019`；这不是正式用户入口。证据截图写入被忽略的 `.deps/`，不附带真实业务数据。
+前两项使用3000端口的前端静态资源。`card_refresh_regression.mjs` 和 `nova_task_graph_links.mjs` 使用 3019 组件测试服务器，需另在 `frontend` 执行 `npm run dev -- --host 127.0.0.1 --port 3019`；这不是正式用户入口。证据截图写入被忽略的 `.deps/`，不附带真实业务数据。
+
+## 当前竞赛核心回归
+
+- 对话和任务图使用 `tests/integration/test_nova_conversation_history.py`、`tests/unit/test_nova_task_graph.py` 和 `tests/integration/test_scope_guard_audit.py`。覆盖按轮回查记录、会话隔离、计划失败提示和状态恢复。
+- 账单与订阅使用 `tests/integration/test_bill_enhancements.py` 和 `tests/integration/test_bill_demo_history.py`。覆盖变化依据、实际扣费与对应流水。
+- 理财成交与恢复使用 `tests/integration/test_wealth_target_purchase.py`、`tests/integration/test_wealth_review_refresh.py` 和 `tests/integration/test_wealth_incremental_flow.py`。以模拟银行成交结果、交易数量和余额为验收依据。
+- 当前前端测试直接运行上文的文件通配命令。记录过旧测试文件名的带日期文档仅用于核对当时的版本。
 
 ## 验证记录的解释
 
