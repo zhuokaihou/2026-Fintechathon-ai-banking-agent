@@ -415,6 +415,10 @@ async def test_invalid_graph_gets_one_repair_round_and_failure_stops_execution(c
     result = await nova_runtime.chat("规划", [], model=model, context=replace(context, request_id="r2"))
     assert 'task_graphs' not in result and '尚未执行任何业务操作' in result['reply']
     assert all(item['name'] not in {'manage_task_card', 'prepare_bill_change'} for item in result['tool_calls'])
+    grounded = nova.ground_reply(result, '规划')
+    assert '尚未执行任何业务操作' in grounded['reply']
+    assert grounded['grounding']['reason_codes'] == ['PLAN_UNAVAILABLE']
+    assert '_planning_unavailable' not in grounded
 
     unknown = draft(node("n1", "查看账单", domains=["bills", "astrology"]))
     model = GraphModel([unknown, BUDGET_PLAN])

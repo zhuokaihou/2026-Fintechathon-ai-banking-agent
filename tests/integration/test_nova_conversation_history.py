@@ -112,3 +112,28 @@ async def test_reply_trace_is_resolved_by_saved_turn_and_owner(db):
         assert old.status_code == 404 and old.json()["detail"]["code"] == "TURN_TRACE_NOT_FOUND"
         acting_user["user_id"] = "U2"
         assert (await client.get(page_url)).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_unreadable_history_does_not_block_other_conversations(db, monkeypatch):
+    from backend.app.models.nova_conversation import NovaConversationORM
+    from backend.app.services.bank import nova_conversations
+
+    current_key = 'synthetic-current-conversation-key'
+    monkeypatch.setenv('NOVA_CONVERSATION_KEY', 'synthetic-history-key-no-longer-installed')
+    old = (await nova_conversations.create(db, 'U1'))['session_id']
+    saved_ciphertext = (await db.get(NovaConversationORM, old)).title_ciphertext
+
+    monkeypatch.setenv('NOVA_CONVERSATION_KEY', current_key)
+    healthy = (await nova_conversations.create(db, 'U1'))['session_id']
+    await nova_conversations.append_turn(db, 'U1', healthy, 'readable-turn', '当前业务', '可靠回复')
+
+    by_id = {item['session_id']: item for item in await nova_conversations.list_conversations(db, 'U1')}
+    assert by_id[old]['unavailable'] and by_id[old]['title'] == '暂时无法读取的对话'
+    assert not by_id[healthy].get('unavailable')
+    assert (await nova_conversations.get(db, 'U1', healthy))['messages'][-1]['content'] == '可靠回复'
+    with pytest.raises(nova_conversations.ConversationUnreadable) as blocked:
+        await nova_conversations.get(db, 'U1', old)
+    assert blocked.value.status_code == 409
+    assert (await db.get(NovaConversationORM, old)).title_ciphertext == saved_ciphertext
+    assert not await nova_conversations.list_conversations(db, 'U2')

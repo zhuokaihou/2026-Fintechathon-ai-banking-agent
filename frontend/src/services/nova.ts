@@ -80,7 +80,7 @@ export const getNovaBillActions = (sessionId: string) =>
 export const decideNovaBillAction = (card: NovaBillAction, decision: 'confirm' | 'cancel') =>
   apiClient.post<NovaBillAction>(`/nova/conversations/${card.session_id}/bill-actions/${card.action_id}/decision`,
     { decision, card_version: card.card?.version }).then(r => r.data);
-export type NovaConversation = { session_id: string; title: string; created_at: string; updated_at: string };
+export type NovaConversation = { session_id: string; title: string; created_at: string; updated_at: string; unavailable?: boolean };
 export type NovaConversationDetail = NovaConversation & { messages: NovaMessage[] };
 /** 聊天中的店铺订单：已下单时含订单（付款由本人在卡片中确认），否则为预填表单。 */
 /** 聊天中的自定义定时任务：已创建时含任务视图，否则为预填表单。 */

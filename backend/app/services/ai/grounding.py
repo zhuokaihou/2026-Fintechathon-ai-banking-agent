@@ -11,6 +11,7 @@ from decimal import Decimal
 
 
 MAX_ROWS = 10
+PLAN_UNAVAILABLE_MESSAGE = '暂时无法生成办理计划，尚未执行任何业务操作。你可以重试，或在业务页面手动办理。'
 
 WEALTH_SOURCES = {
     'get_wealth_assets': 'wealth_assets', 'get_wealth_returns': 'wealth_returns',
@@ -569,6 +570,8 @@ def collect(trace: list[dict]) -> list[Evidence]:
 
 def ground_reply(reply: dict, message: str, request_id: str | None = None) -> dict:
     """Render fresh server evidence before any HTTP/SSE output or history persistence."""
+    reply = dict(reply)
+    planning_unavailable = reply.pop('_planning_unavailable', False)
     try:
         evidence = collect(reply.get('tool_calls', []))
     except (KeyError, TypeError, ValueError, AttributeError):
@@ -591,9 +594,13 @@ def ground_reply(reply: dict, message: str, request_id: str | None = None) -> di
         text += ('\n\n' if text else '') + '\n'.join(lines)
     if not text:
         status = 'abstained'
-        reasons.append('NO_BUSINESS_EVIDENCE')
-        text = ('当前为离线模式，请启用模型后重试此业务请求。' if reply.get('mode') == 'offline' else
-                '我是 NOVA，可以查询账户、账单、卡片、订阅和日历，或准备待本人核对的任务卡。请说明具体需求或查询范围。')
+        if planning_unavailable:
+            reasons.append('PLAN_UNAVAILABLE')
+            text = PLAN_UNAVAILABLE_MESSAGE
+        else:
+            reasons.append('NO_BUSINESS_EVIDENCE')
+            text = ('当前为离线模式，请启用模型后重试此业务请求。' if reply.get('mode') == 'offline' else
+                    '我是 NOVA，可以查询账户、账单、卡片、订阅和日历，或准备待本人核对的任务卡。请说明具体需求或查询范围。')
     return {**reply, 'reply': text, 'grounding': {'version': 'grounding-v1', 'status': status,
             'reason_codes': reasons, 'sources': [item.public() for item in evidence]}}
 

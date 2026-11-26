@@ -7,6 +7,7 @@ from uuid import uuid4
 from ...models.nova_agent_runtime import NovaAgentRuntimeORM
 from .capability_catalog import catalog_tools, describe_capabilities, skill_domains, skill_tools, task_tools
 from .llm import LLMError, get_mode, llm
+from .grounding import PLAN_UNAVAILABLE_MESSAGE
 from .nova_tools import ToolContext
 from .transfer_manager import ManagerError
 from .nova_session_view import get_session
@@ -431,7 +432,7 @@ async def chat(message: str, history: list[dict], *, model=None,
                 await pass_gate()
                 if space is None:
                     runtime_failed = True
-                    result['reply'] = '任务空间更新暂时无法完成，尚未执行任何业务操作；请重试。'
+                    result.update(reply=PLAN_UNAVAILABLE_MESSAGE, _planning_unavailable=True)
                     return result
                 from .graph_runner import run as run_graph
                 graph_handled = True

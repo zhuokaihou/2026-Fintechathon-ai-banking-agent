@@ -392,7 +392,8 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
       if (cancelled) return;
       setConversations(items);
       const preparedId = localStorage.getItem(nextConversationKey);
-      const sessionId = preparedId === null ? items[0]?.session_id : items.find(item => item.session_id === preparedId)?.session_id;
+      const readable = items.filter(item => !item.unavailable);
+      const sessionId = preparedId === null ? readable[0]?.session_id : readable.find(item => item.session_id === preparedId)?.session_id;
       if (!sessionId) return;
       const [conversation, session] = await Promise.all([getNovaConversation(sessionId), getNovaTaskSession(sessionId)]);
       if (!cancelled) {
@@ -905,7 +906,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
           {conversations.map(conversation => <div className="nova-history-item" key={conversation.session_id}><button type="button"
             className={conversation.session_id === activeConversationId ? 'active' : ''}
             aria-current={conversation.session_id === activeConversationId ? true : undefined}
-            disabled={busy || loadingConversation} onClick={() => {
+            disabled={busy || loadingConversation || conversation.unavailable} onClick={() => {
               if (conversation.session_id === activeConversationId) {
                 setShowHistory(false);
                 historyTrigger.current?.focus({ preventScroll: true });
