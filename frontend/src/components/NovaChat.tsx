@@ -330,7 +330,10 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
     if(!session)return;
     void getNovaTaskGraphs(session).then(items=>{if(graphSession.current===session)mergeTaskGraphs(items);}).catch(()=>{});
   };
-  const onCardActivity=()=>{onTransferActivity?.();refreshTaskGraphs();scheduleResume();};
+  const onCardActivity=()=>{
+    if (signingOut.current) return;
+    onTransferActivity?.();refreshTaskGraphs();scheduleResume();
+  };
   useEffect(()=>{
     setBillResults([]);
     if(!activeConversationId)return;
@@ -353,20 +356,23 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
   useEffect(()=>{
     if(!open||busy||loadingConversation||!activeConversationId||!executionQueue||['completed','stopped','blocked'].includes(executionQueue.status))return;
     const session=activeConversationId;
+    const token=localStorage.getItem('token');
+    const isCurrent=()=>!!token&&!signingOut.current&&queueSession.current===session&&localStorage.getItem('token')===token;
     const timer=window.setTimeout(async()=>{
-      if(queueLock.current||removingConversation.current)return;
+      if(!isCurrent()||queueLock.current||removingConversation.current)return;
       queueLock.current=true;setQueueBusy(true);
       try{
         const latest=await getNovaExecutionQueue(session);
-        if(!latest||queueSession.current!==session)return;
+        if(!latest||!isCurrent())return;
         const result=await advanceNovaExecutionQueue(session,latest.version);
-        if(queueSession.current!==session)return;
+        if(!isCurrent())return;
         const steps=result.execution_queue?.steps;
         setBusinessTurn({reply:result,sessionId:session,
           requestId:(steps && steps.length ? steps[steps.length-1].request_id : undefined)
             ??result.execution_queue?.request_id??crypto.randomUUID()});
-      }catch{if(queueSession.current===session){
-        try{setExecutionQueue(await getNovaExecutionQueue(session));}catch{setError('办理进度读取失败，已暂停自动接续，请重新打开对话核对原任务。');}
+      }catch{if(isCurrent()){
+        try{const latest=await getNovaExecutionQueue(session);if(isCurrent())setExecutionQueue(latest);}
+        catch{if(isCurrent())setError('办理进度读取失败，已暂停自动接续，请重新打开对话核对原任务。');}
       }}finally{queueLock.current=false;setQueueBusy(false);}
     },4000);
     return()=>window.clearTimeout(timer);
@@ -568,7 +574,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
   const [resuming, setResuming] = useState(false);
   async function resumeTaskSpace() {
     const session = graphSession.current;
-    if (!session || removingConversation.current) return;
+    if (!session || signingOut.current || removingConversation.current) return;
     if (request.current || queueLock.current) { resumePending.current = true; return; }
     speech.stop();
     resumePending.current = false;
@@ -627,6 +633,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
     }
   }
   const scheduleResume = () => {
+    if (signingOut.current) return;
     if (resumeTimer.current !== null) window.clearTimeout(resumeTimer.current);
     resumeTimer.current = window.setTimeout(() => { resumeTimer.current = null; void resumeTaskSpace(); }, 600);
   };
@@ -635,7 +642,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
   // 本轮来源的上下文由触发对话的模块先写入 outboundPrompt；send 只发送文本和会话上下文。
   async function send(text: string, inputMode: 'text' | 'voice' = 'text') {
     const content = text.trim();
-    if (!content || busy || queueLock.current || loadingConversation || request.current) return;
+    if (!content || signingOut.current || busy || queueLock.current || loadingConversation || request.current) return;
     speech.stop();
     if(voiceModeRef.current)speech.prepare();
     //外部提示词：
@@ -860,15 +867,23 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
       calendarGroups, subscriptionGroups, cardOperationGroups].some(group => group.size > 0);
   useLayoutEffect(() => {
     prepareLogoutRef.current = async () => {
+      const token = localStorage.getItem('token');
       signingOut.current = true;
       request.current?.abort();
+      resumePending.current = false;
+      if (resumeTimer.current !== null) {
+        window.clearTimeout(resumeTimer.current);
+        resumeTimer.current = null;
+      }
       const emptyConversation = hasSavedContent ? '' : activeConversationId ?? localStorage.getItem(nextConversationKey) ?? '';
       localStorage.setItem(nextConversationKey, emptyConversation);
       if (!hasSavedContent) return;
       setLoadingConversation(true);
       try {
         const created = await createNovaConversation({ timeout: 2500 });
-        localStorage.setItem(nextConversationKey, created.session_id);
+        if (token && localStorage.getItem('token') === token) {
+          localStorage.setItem(nextConversationKey, created.session_id);
+        }
       } catch {
         // The empty selection still opens a blank chat if the service was unreachable at sign-out.
       }

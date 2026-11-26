@@ -189,7 +189,7 @@ function App() {
   const [appView, setAppView] = useState<'banking' | 'thirdParty'>('banking');
   const [bankingSection, setBankingSection] = useState<BankingSection>(wealthConsumerPreviewEnabled ? 'wealth' : 'home');
   const prepareNovaLogout = useRef<(() => Promise<void>) | null>(null);
-  const logoutPending = useRef(false);
+  const logoutPending = useRef<string | null>(null);
   const [agentOpen, setAgentOpen] = useState(() => window.matchMedia('(min-width: 1101px)').matches);
   const [agentExpanded, setAgentExpanded] = useState(!wealthConsumerPreviewEnabled);
   const [agentModeDirection, setAgentModeDirection] = useState<'expanding' | 'collapsing' | null>(null);
@@ -614,7 +614,8 @@ function App() {
   const captureOperationSession = () => {
     const owner = user?.user_id;
     const token = localStorage.getItem('token');
-    return () => !!owner && !!token && activeBankUser.current === owner && localStorage.getItem('token') === token;
+    return () => !!owner && !!token && logoutPending.current !== token
+      && activeBankUser.current === owner && localStorage.getItem('token') === token;
   };
 
   const preparingTransfer = useRef<symbol | null>(null);
@@ -787,55 +788,85 @@ function App() {
 
   const reviewBillSubscription = async (id: string) => {
     if (isActing) return;
+    const isCurrent = captureOperationSession();
+    if (!isCurrent()) return;
     const visit=navigationVersion.current;
     setIsActing(true); setStatus('');
     try {
       const subscription = subscriptions.find(item => item.subscription_id === id) || (await bank.listSubscriptions()).find(item => item.subscription_id === id);
+      if (!isCurrent() || visit !== navigationVersion.current) return;
       if (!subscription) throw new Error('订阅已变化，请刷新后重试');
       const preview = await bank.previewSubscriptionCancellation(subscription);
-      if (visit!==navigationVersion.current) return;
+      if (!isCurrent() || visit !== navigationVersion.current) return;
       openSection('subscriptions', false);
       setSelectedSubscriptionId(id);
       setSubscriptionFocusId(id);
       setPendingChargeSubscription(null); setPendingSubscription(preview.subscription);
       setSubscriptionCancellationToken(preview.confirmation_token);
-    } catch (error) { setStatus(message(error)); }
-    finally { setIsActing(false); }
+    } catch (error) { if (isCurrent() && visit === navigationVersion.current) setStatus(message(error)); }
+    finally { if (isCurrent()) setIsActing(false); }
+  };
+
+  const beginSubscriptionCancellation = async (subscription: bank.Subscription) => {
+    if (isActing) return;
+    const isCurrent = captureOperationSession();
+    if (!isCurrent()) return;
+    setIsActing(true); setSubscriptionError(null); setPendingSubscription(subscription); setSubscriptionCancellationToken('');
+    setPendingChargeSubscription(null); setSubscriptionChargeId('');
+    try {
+      const preview = await bank.previewSubscriptionCancellation(subscription);
+      if (!isCurrent()) return;
+      setPendingSubscription(preview.subscription);
+      setSubscriptionCancellationToken(preview.confirmation_token);
+    } catch (error) {
+      if (isCurrent()) setSubscriptionError({ id: subscription.subscription_id, message: message(error) });
+    } finally {
+      if (isCurrent()) setIsActing(false);
+    }
   };
 
   const confirmSubscriptionCancellation = async () => {
     if (!pendingSubscription || !subscriptionCancellationToken || isActing) return;
+    const isCurrent = captureOperationSession();
+    if (!isCurrent()) return;
     setIsActing(true); setStatus(''); setSubscriptionError(null);
     try {
       const updated = await bank.cancelSubscription(pendingSubscription, subscriptionCancellationToken);
+      if (!isCurrent()) return;
       setSubscriptions(items => items.map(item => item.subscription_id === updated.subscription_id ? updated : item));
       setPendingSubscription(null); setSubscriptionCancellationToken('');
       await load();
-    } catch (error) { setSubscriptionError({ id: pendingSubscription.subscription_id, message: message(error) }); }
-    finally { setIsActing(false); }
+    } catch (error) { if (isCurrent()) setSubscriptionError({ id: pendingSubscription.subscription_id, message: message(error) }); }
+    finally { if (isCurrent()) setIsActing(false); }
   };
 
   const restoreSubscriptionForTesting = async (subscription: bank.Subscription) => {
     if (isActing) return;
+    const isCurrent = captureOperationSession();
+    if (!isCurrent()) return;
     setIsActing(true); setStatus(''); setSubscriptionError(null);
     try {
       const updated = await bank.restoreSubscriptionForTesting(subscription);
+      if (!isCurrent()) return;
       setSubscriptions(items => items.map(item => item.subscription_id === updated.subscription_id ? updated : item));
       await load();
-    } catch (error) { setSubscriptionError({ id: subscription.subscription_id, message: message(error) }); }
-    finally { setIsActing(false); }
+    } catch (error) { if (isCurrent()) setSubscriptionError({ id: subscription.subscription_id, message: message(error) }); }
+    finally { if (isCurrent()) setIsActing(false); }
   };
 
   const confirmSubscriptionCharge = async () => {
     if (!pendingChargeSubscription || !subscriptionChargeId || isActing) return;
+    const isCurrent = captureOperationSession();
+    if (!isCurrent()) return;
     setIsActing(true); setStatus(''); setSubscriptionError(null);
     try {
       const result = await bank.simulateSubscriptionCharge(pendingChargeSubscription, subscriptionChargeId);
+      if (!isCurrent()) return;
       setSubscriptions(items => items.map(item => item.subscription_id === result.subscription.subscription_id ? result.subscription : item));
       setPendingChargeSubscription(null); setSubscriptionChargeId('');
       await load();
-    } catch (error) { setSubscriptionError({ id: pendingChargeSubscription.subscription_id, message: message(error) }); }
-    finally { setIsActing(false); }
+    } catch (error) { if (isCurrent()) setSubscriptionError({ id: pendingChargeSubscription.subscription_id, message: message(error) }); }
+    finally { if (isCurrent()) setIsActing(false); }
   };
 
   const showTransferResult = async (task: bank.TaskSnapshot) => {
@@ -983,13 +1014,15 @@ function App() {
   };
 
   const signOut = async () => {
-    if (logoutPending.current) return;
-    logoutPending.current = true;
+    const token = localStorage.getItem('token');
+    if (!token || logoutPending.current === token) return;
+    // Stop new operation steps immediately while NOVA prepares a blank conversation.
+    logoutPending.current = token;
     try {
       await prepareNovaLogout.current?.();
     } finally {
-      if (localStorage.getItem('token')) logout();
-      logoutPending.current = false;
+      if (localStorage.getItem('token') === token) logout();
+      if (logoutPending.current === token) logoutPending.current = null;
     }
   };
 
@@ -1272,16 +1305,7 @@ function App() {
         const active = subscription.status === 'ACTIVE';
         const confirming = pendingSubscription?.subscription_id === subscription.subscription_id || pendingChargeSubscription?.subscription_id === subscription.subscription_id;
         const operationError = subscriptionError?.id === subscription.subscription_id ? subscriptionError.message : undefined;
-        return <li key={subscription.subscription_id} id={'subscription-' + subscription.subscription_id} tabIndex={-1} className={[selectedSubscriptionId === subscription.subscription_id ? 'nova-selected-row' : '', highlighted ? 'subscription-date-selected' : '', confirming ? 'subscription-confirming' : ''].join(' ')}><div className="subscription-face" aria-hidden={confirming || undefined} {...(confirming ? { inert: '' } : {})}><span className="subscription-monogram" aria-hidden="true">{subscription.merchant_name.slice(0, 1)}</span><span className="subscription-info"><strong>{subscription.merchant_name}</strong><b className="subscription-price">{formatYuan(subscription.amount)}<small> / 月</small></b><small>扣费账户：{subscription.debit_account_label}</small><small>{active ? `计划扣费：${beijingTime(subscription.next_charge_at)}` : `已于 ${subscription.cancelled_at ? beijingTime(subscription.cancelled_at) : '-'} 取消`}</small>{subscription.source_transaction_id && <small>识别依据：已有历史扣费</small>}</span><div className="subscription-action"><strong className={active ? 'in' : 'hint'}>{active ? '生效中' : '已取消'}</strong>{active ? <><button disabled={isActing} onClick={() => { setPendingSubscription(null); setPendingChargeSubscription(subscription); setSubscriptionChargeId(newId()); }}>模拟扣费</button><button className="secondary" disabled={isActing} onClick={async () => {
-          setIsActing(true); setSubscriptionError(null); setPendingSubscription(subscription); setSubscriptionCancellationToken('');
-          setPendingChargeSubscription(null); setSubscriptionChargeId('');
-          try {
-            const preview = await bank.previewSubscriptionCancellation(subscription);
-            setPendingSubscription(preview.subscription);
-            setSubscriptionCancellationToken(preview.confirmation_token);
-          } catch (error) { setSubscriptionError({ id: subscription.subscription_id, message: message(error) }); }
-          finally { setIsActing(false); }
-        }}>取消订阅</button></> : <button className="secondary" disabled={isActing} onClick={() => restoreSubscriptionForTesting(subscription)}>恢复订阅（测试专用）</button>}</div></div>{confirming && <SubscriptionConfirmation label={`${subscription.merchant_name}操作确认`} returnFocusLabel={pendingSubscription?.subscription_id === subscription.subscription_id ? '取消订阅' : '模拟扣费'} busy={isActing} onBack={() => { setPendingSubscription(null); setSubscriptionCancellationToken(''); setPendingChargeSubscription(null); setSubscriptionChargeId(''); setSubscriptionError(null); }}>
+        return <li key={subscription.subscription_id} id={'subscription-' + subscription.subscription_id} tabIndex={-1} className={[selectedSubscriptionId === subscription.subscription_id ? 'nova-selected-row' : '', highlighted ? 'subscription-date-selected' : '', confirming ? 'subscription-confirming' : ''].join(' ')}><div className="subscription-face" aria-hidden={confirming || undefined} {...(confirming ? { inert: '' } : {})}><span className="subscription-monogram" aria-hidden="true">{subscription.merchant_name.slice(0, 1)}</span><span className="subscription-info"><strong>{subscription.merchant_name}</strong><b className="subscription-price">{formatYuan(subscription.amount)}<small> / 月</small></b><small>扣费账户：{subscription.debit_account_label}</small><small>{active ? `计划扣费：${beijingTime(subscription.next_charge_at)}` : `已于 ${subscription.cancelled_at ? beijingTime(subscription.cancelled_at) : '-'} 取消`}</small>{subscription.source_transaction_id && <small>识别依据：已有历史扣费</small>}</span><div className="subscription-action"><strong className={active ? 'in' : 'hint'}>{active ? '生效中' : '已取消'}</strong>{active ? <><button disabled={isActing} onClick={() => { setPendingSubscription(null); setPendingChargeSubscription(subscription); setSubscriptionChargeId(newId()); }}>模拟扣费</button><button className="secondary" disabled={isActing} onClick={() => void beginSubscriptionCancellation(subscription)}>取消订阅</button></> : <button className="secondary" disabled={isActing} onClick={() => restoreSubscriptionForTesting(subscription)}>恢复订阅（测试专用）</button>}</div></div>{confirming && <SubscriptionConfirmation label={`${subscription.merchant_name}操作确认`} returnFocusLabel={pendingSubscription?.subscription_id === subscription.subscription_id ? '取消订阅' : '模拟扣费'} busy={isActing} onBack={() => { setPendingSubscription(null); setSubscriptionCancellationToken(''); setPendingChargeSubscription(null); setSubscriptionChargeId(''); setSubscriptionError(null); }}>
       {pendingSubscription?.subscription_id === subscription.subscription_id && <div className="subscription-confirm">
         <SubscriptionCancellationConfirmation subscription={pendingSubscription} />
         <div className="confirm"><button className="secondary" disabled={isActing} onClick={() => { setPendingSubscription(null); setSubscriptionCancellationToken(''); }}>返回</button><button disabled={isActing || !subscriptionCancellationToken} onClick={confirmSubscriptionCancellation}>{isActing ? (subscriptionCancellationToken ? '正在取消…' : '正在核对…') : '确认取消'}</button></div>
