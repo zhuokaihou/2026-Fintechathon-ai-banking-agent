@@ -62,11 +62,12 @@ async def test_revision_preserves_optional_growth_preference_for_A(store,http_st
     assert len(calls)==4
 
 @pytest.mark.asyncio
-async def test_redemption_and_cancellation_preview_never_execute(store,http_store):
-    await setup_holding(store)
+async def test_redemption_and_cancellation_preview_never_execute(store,http_store,monkeypatch):
+    context = await setup_holding(store, monkeypatch)
     client,_,_=http_store
-    req=action('preview_redemption',{'redemption':{'context_id':'legacy-v1','input_mode':'market_value','market_value_fen':100000}},
+    req=action('preview_redemption',{'redemption':{'context_id':context,'input_mode':'market_value','market_value_fen':100000}},
                selection_context={'object_type':'positions','ids':['A1:MF001:1']})
+    req['context_id'] = context
     reply=await client.post('/api/v1/wealth/actions',json=req)
     assert reply.status_code==200,reply.text
     dto=reply.json();assert dto['status']=='ok' and dto['data']['resolved_units']=='500.0000'
@@ -77,29 +78,29 @@ async def test_redemption_and_cancellation_preview_never_execute(store,http_stor
         task=await db.scalar(select(WealthTaskORM));assert task.session_id==dto['session_id']
     auth=dto['data']['preview']['authorization_id']
     assert (await client.post(f'/api/v1/wealth/previews/{auth}/execute',json={})).status_code==403
-    detail=await client.post('/api/v1/wealth/actions',json={**action('show_product_detail',{}),'request_id':'actions-position-detail','selection_context':{'object_type':'positions','ids':['A1:MF001:1']}})
+    detail=await client.post('/api/v1/wealth/actions',json={**action('show_product_detail',{}),'request_id':'actions-position-detail','context_id':context,'selection_context':{'object_type':'positions','ids':['A1:MF001:1']}})
     assert detail.status_code==200 and detail.json()['data']['product_id']=='MF001'
     mismatch={**req,'request_id':'actions-mismatch','params':{'redemption':{**req['params']['redemption'],'position_key':'A2:MF001:1'}}}
     assert (await client.post('/api/v1/wealth/actions',json=mismatch)).status_code==409
-    cancel=await client.post('/api/v1/wealth/actions',json={**action('preview_order_cancellation',{'operation_ids':['redemption-input-opening']}),'request_id':'actions-cancel-query'})
+    cancel=await client.post('/api/v1/wealth/actions',json={**action('preview_order_cancellation',{'operation_ids':['redemption-input-opening']}),'request_id':'actions-cancel-query','context_id':context})
     assert cancel.status_code==200 and cancel.json()['status']=='ok'
     assert cancel.json()['data']['items'][0]['eligibility']!='ALLOWED'
-    returns=await client.post('/api/v1/wealth/actions',json={**action('show_wealth_returns',{'scope':'all','period':'day','anchor_date':'2026-10-12'}),'request_id':'actions-returns-0001'})
+    returns=await client.post('/api/v1/wealth/actions',json={**action('show_wealth_returns',{'scope':'all','period':'day','anchor_date':'2026-10-12'}),'request_id':'actions-returns-0001','context_id':context})
     assert returns.status_code==200,returns.text
 
 
 @pytest.mark.asyncio
-async def test_multi_position_amount_clarifies_and_human_task_blocks(store,http_store):
-    from tests.integration.test_wealth_bank import command,authorize,move
+async def test_multi_position_amount_clarifies_and_human_task_blocks(store,http_store,monkeypatch):
+    from tests.integration.test_wealth_bank import command, authorize, quoted
     from backend.app.services.bank import wealth_service as bank
-    await setup_holding(store)
+    context = await setup_holding(store, monkeypatch)
     async with store() as db:
-        buy=command('actions-second-holding',product='MF002',amount=100000)
-        await bank.accept_many(db,'U1',[(buy,await authorize(db,buy))])
-        await move(db,20);await bank.settle(db,buy.operation_id)
+        buy = await quoted(db, command('actions-second-holding', product='MF002', amount=100000))
+        assert (await bank.accept_many(db, 'U1', [(buy, await authorize(db, buy))]))[0]['status'] == 'SETTLED'
     client,_,_=http_store
-    payload=action('preview_redemption',{'redemption':{'context_id':'legacy-v1','input_mode':'market_value','market_value_fen':100000}},
+    payload=action('preview_redemption',{'redemption':{'context_id':context,'input_mode':'market_value','market_value_fen':100000}},
         selection_context={'object_type':'positions','ids':['A1:MF001:1','A1:MF002:1']})
+    payload['context_id'] = context
     response=await client.post('/api/v1/wealth/actions',json=payload)
     assert response.status_code==200,response.text
     assert response.json()['status']=='clarify'
