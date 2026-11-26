@@ -32,6 +32,7 @@ from .history_scope import history_tools
 from ...security.agent_guard import safe_history, strict_json, MAX_ARGUMENT_BYTES
 from .semantic_bindings import bind_tool_reference
 from .capability_catalog import describe_capabilities
+from .tool_argument_errors import describe_invalid_arguments
 
 EventCallback = Callable[[dict], Awaitable[None]]
 logger = logging.getLogger(__name__)
@@ -206,11 +207,16 @@ async def _execute_tool(call: dict, context: ToolContext | None = None) -> dict:
         return {"error": "UNKNOWN_TOOL"}
     try:
         raw = call['function']['arguments']
-        if not isinstance(raw, str) or len(raw.encode()) > MAX_ARGUMENT_BYTES or not isinstance(strict_json(raw), dict):
-            raise ValueError('INVALID_ARGUMENTS')
+        if not isinstance(raw, str):
+            raise ValueError('ARGUMENTS_NOT_OBJECT')
+        if len(raw.encode()) > MAX_ARGUMENT_BYTES:
+            raise ValueError('ARGUMENTS_TOO_LARGE')
+        if not isinstance(strict_json(raw), dict):
+            raise ValueError('ARGUMENTS_NOT_OBJECT')
         arguments = tool["arguments"].model_validate_json(raw)
-    except (ValueError, TypeError, KeyError, RecursionError):
-        return {"error": "INVALID_ARGUMENTS", "message": "参数不符合工具 Schema；请检查字段、类型和取值"}
+    except (ValueError, TypeError, KeyError, RecursionError) as error:
+        # 校验原因如实交给模型（不含提交的取值），让它据此修正参数后重试。
+        return {"error": "INVALID_ARGUMENTS", "message": describe_invalid_arguments(tool["arguments"], error)}
     if tool.get("requires_identity") and (context is None or not context.user_id):
         return {"error": "AUTH_CONTEXT_REQUIRED"}
     try:
@@ -254,7 +260,12 @@ async def _execute_tool(call: dict, context: ToolContext | None = None) -> dict:
     except (ManagerError, CollectionError, CardTaskError, TaskError, BankApiError, BankError) as error:
         return {"error": error.code, "message": error.message}
     except Exception:
-        return {"error": "TOOL_EXECUTION_FAILED"}
+        # 意外异常：记录日志并回滚本次未提交的写入，免得半截事务留在会话里；告诉模型这次没有生效、可以怎么做。
+        logger.exception('NOVA tool %s failed unexpectedly', name)
+        if context is not None:
+            await context.db.rollback()
+        return {"error": "TOOL_EXECUTION_FAILED",
+                "message": "工具执行时出现意外异常，本次操作没有生效；可以重试一次，仍失败时换一种做法或如实告知用户。"}
 
 
 @audited("assistant")

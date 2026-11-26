@@ -425,7 +425,10 @@ def evidence_for(index: int, item: dict) -> Evidence | None:
     title = TOOL_LABELS.get(name, '工具查询')
     digest = hashlib.sha256(json.dumps(result, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
     outcome = 'success'
-    if result.get('error'):
+    if str(result.get('error') or '').endswith('_NO_CHANGE'):
+        # 目标已是所要的内容：没有实际改动，但不是失败；如实转述“无需修改”的说明。
+        lines = [literal(result.get('message') or '内容已与要求一致，无需修改。')]
+    elif result.get('error'):
         outcome = 'failed'
         clarification = {
             'MISSING_SELECTION': '请先选择具体对象或补充名称。',

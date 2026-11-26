@@ -32,3 +32,15 @@ async def result_cards(session_id:str, user=Depends(get_current_user), db:AsyncS
         return await nova_bill_results.cards(db,user['user_id'],session_id)
     except ConversationError as error:
         raise HTTPException(error.status_code,detail={'code':'CONVERSATION_NOT_FOUND','message':error.message}) from error
+
+
+@router.get('/{session_id}/wealth-views')
+async def wealth_views(session_id:str, user=Depends(get_current_user), db:AsyncSession=Depends(get_db)):
+    """模型查看过的理财产品展示卡（非任务卡），用于恢复对话时在对应回复下重新显示。"""
+    from ..services.bank import nova_wealth_views
+    from ..services.bank.nova_conversations import ConversationError
+    from fastapi import HTTPException
+    try:
+        return await nova_wealth_views.views(db,user['user_id'],session_id)
+    except ConversationError as error:
+        raise HTTPException(error.status_code,detail={'code':'CONVERSATION_NOT_FOUND','message':error.message}) from error

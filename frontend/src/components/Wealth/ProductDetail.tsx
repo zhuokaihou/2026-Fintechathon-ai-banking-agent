@@ -58,9 +58,11 @@ const categories: Record<string, string> = { cash_management: '活钱', stable: 
 const feeRate = (value: string | null | undefined) => value == null ? '未提供' : `${(Number(value) * 100).toLocaleString('zh-CN', { maximumFractionDigits: 4 })}%`;
 const openEndedFeeBand = 1_000_000;
 
-export default function ProductDetail({ productId, productVersion, productName, onClose, loadDetail = bankDetail, chartPeriod, onChartPeriod }: {
+export default function ProductDetail({ productId, productVersion, productName, onClose, loadDetail = bankDetail, chartPeriod, onChartPeriod, inline = false }: {
   productId: string; productVersion?: number; productName?: string; onClose: () => void; loadDetail?: ProductDetailLoader;
   chartPeriod?: Period; onChartPeriod?: (period: Period) => void;
+  /** 聊天中的产品详情卡：资料与净值图直接显示在卡内，不弹出浮层。 */
+  inline?: boolean;
 }) {
   const periods = useWealthChoices('chart_period').map(choice => [choice.value as Period, choice.label] as const);
   const [localPeriod, setLocalPeriod] = useState<Period>(chartPeriod ?? '1y');
@@ -84,7 +86,7 @@ export default function ProductDetail({ productId, productVersion, productName, 
     const request = inFlight.current;
     request.promise
       .then(data => { if (active) setSnapshot({ scope, data }); })
-      .catch(() => { if (active) setError('暂时无法读取该版本详情，请关闭后重试。'); })
+      .catch(() => { if (active) setError(inline ? '暂时无法读取该版本详情，请稍后重试。' : '暂时无法读取该版本详情，请关闭后重试。'); })
       .finally(() => {
         if (inFlight.current === request) inFlight.current = null;
         if (active) setLoading(false);
@@ -104,8 +106,8 @@ export default function ProductDetail({ productId, productVersion, productName, 
     : feeBands?.length === 1 && feeBands[0].days_lt === openEndedFeeBand ? feeBands[0].rate : undefined;
   const sharpe = detail?.underlying_source_kind === 'real'
     ? oneYearSharpe(detail.one_year_sharpe) : undefined;
-  return <Modal className="wealth-modal" scope="wealth wealth-page" onDismiss={onClose}>
-    <section role="dialog" aria-modal="true" aria-label="产品详情" className="card wealth-detail">
+  return <Modal className={inline ? 'wealth-detail-inline' : 'wealth-modal'} scope="wealth wealth-page" onDismiss={onClose} inline={inline}>
+    <section role={inline ? 'region' : 'dialog'} aria-modal={inline ? undefined : true} aria-label="产品详情" className="card wealth-detail">
       <header className="wealth-detail-heading">
         <h3>{detail?.name || productName || '产品详情'}</h3>
       </header>

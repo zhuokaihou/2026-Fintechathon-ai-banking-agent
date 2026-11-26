@@ -45,6 +45,9 @@ class ProductSearchArguments(StrictModel):
         'mode=category 时必填，与理财卡上“产品类别”的选项相同：' + form.describe('category') + '；用户未指定类别时不要猜'))
     name_query: str | None = Field(default=None, min_length=1, max_length=120, description=(
         'mode=name 时必填：具有辨识作用的名称核心关键词或代码，多个关键词用空格分隔；不补全、不加类别泛称'))
+    next_batch_cursor: str | None = Field(default=None, min_length=8, max_length=128, description=(
+        '换一批：用户要看同一检索条件下的其他产品时，原样填上一次本工具返回的 next_batch_cursor，'
+        '并保持 mode、category、name_query 与上一次相同；首次检索或换了条件时留空'))
 
     @model_validator(mode='after')
     def fields_match_mode(self):
@@ -89,20 +92,25 @@ def _point(point: dict | None) -> str | None:
     return point['value_percent']
 
 
-def _share(share: dict) -> dict:
+def _share(share: dict, sharpe: dict) -> dict:
     performance = share.get('performance') or {}
+    value = sharpe.get(share.get('product_id'))
     return {'product_id': share.get('product_id'), 'product_version': share.get('product_version'),
             'share_class': share.get('share_class'), 'risk_level': share.get('product_risk_level'),
             'status': share.get('status'), 'tradable': share.get('tradable'),
             'min_purchase': _fen(share.get('min_amount_fen')),
             'one_year_return_percent': _point(performance.get('one_year')),
             'latest_day_change_percent': _point(performance.get('latest_day')),
+            'one_year_sharpe': round(value, 2) if isinstance(value, (int, float)) else None,
             'data_as_of': share.get('data_as_of')}
 
 
 def _candidate(item: dict) -> dict:
-    return {'name': item.get('name'), 'bucket': item.get('bucket'), 'reason': item.get('reason'),
-            'share_classes': [_share(share) for share in item.get('share_classes', [])]}
+    sharpe = (item.get('evidence') or {}).get('one_year_sharpe') or {}
+    return {'name': item.get('name'), 'bucket': item.get('bucket'),
+            # 候选卡的 reason 里写着“展示顺序不代表排名”，与批内按夏普比率排序不符；顺序说明统一放在 notice。
+            'reason': str(item.get('reason') or '').split('类别／代码展示顺序')[0].split('本组随机展示')[0].rstrip('，。') or None,
+            'share_classes': [_share(share, sharpe) for share in item.get('share_classes', [])]}
 
 
 def _catalog_row(row: dict) -> dict:
@@ -171,16 +179,34 @@ async def search_products(arguments: ProductSearchArguments, context) -> dict:
         product_filter['category'] = arguments.category
     if arguments.name_query:
         product_filter['name_query'] = arguments.name_query.strip()
-    group = await provider.recommend(db=context.db, user_id=context.user_id, context_id=facts['context_id'],
-                                     bank=_browsing(bank), params={'filter': product_filter})
+    params = {'filter': product_filter}
+    if arguments.next_batch_cursor:
+        params['cursor'] = arguments.next_batch_cursor
+    from ..orchestration.wealth_portfolio_candidates import CandidateError
+    try:
+        group = await provider.recommend(db=context.db, user_id=context.user_id, context_id=facts['context_id'],
+                                         bank=_browsing(bank), params=params)
+    except CandidateError as error:
+        if arguments.next_batch_cursor:
+            return {'error': 'NEXT_BATCH_UNAVAILABLE', 'message': (
+                '换一批的位置已失效或与检索条件不一致；请不带 next_batch_cursor、用相同条件重新检索。')}
+        return {'error': 'PRODUCT_SEARCH_UNAVAILABLE', 'message': f'产品检索暂时无法完成（{error}），请稍后重试。'}
     items = group.get('items') or []
     explanation = group.get('risk_explanation')
+    next_cursor = group.get('next_cursor')
+    has_more = isinstance(next_cursor, str) and bool(next_cursor)
     return {'data_kind': 'wealth_product_candidates', 'filter': group.get('filter'), 'status': group.get('status'),
-            'total': len(items), 'products': [_candidate(item) for item in items[:MAX_PRODUCTS]],
-            'truncated': len(items) > MAX_PRODUCTS,
+            'batch_count': len(items), 'has_more': has_more, 'next_batch_cursor': next_cursor if has_more else None,
+            'products': [_candidate(item) for item in items[:MAX_PRODUCTS]],
             'risk_explanation': explanation if isinstance(explanation, (dict, str)) else None,
             'risk_assessment': await _assessment_view(context.db, context.user_id),
-            'notice': '仅为候选展示，展示顺序不代表收益或质量排名；尚未选择或申购任何产品。'}
+            'notice': ('候选分批展示，每批最多 3 只，batch_count 只是本批数量，不是符合条件的全部数量。'
+                       + ('has_more=true：还有更多符合条件的产品，回答时说明“先列出这几只、还可以换一批”，'
+                          '用户要看更多时带 next_batch_cursor 再查一次。' if has_more else
+                          'has_more=false：符合条件的产品已全部展示。')
+                       + '分批按产品类别和代码轮换选取；本批内按近一年夏普比率从高到低排列（没有数值的排在最后）。'
+                       '夏普比率只反映过去一年风险调整后的表现，不代表未来收益，也不是对全部产品的排名；'
+                       '尚未选择或申购任何产品。')}
 
 
 async def product_detail(arguments: ProductDetailArguments, context) -> dict:
@@ -264,7 +290,9 @@ READ_TOOLS = {
         '笼统的理财推荐用 card_type=wealth_planning 打开规划卡；'
         '需要产品代码再写卡时可先用它检索。'),
     'get_wealth_product': (ProductDetailArguments, product_detail,
-        '只读查看单只产品资料：费率、起购与赎回规则、净值表现、波动与回撤。产品代码须来自查询结果、持仓或已有任务卡。'),
+        '只读查看单只产品资料：费率、起购与赎回规则、净值表现、波动与回撤。'
+        '用户想了解某只产品（详情、净值表现或走势）时用它；查到后聊天会自动在本条回复下展示该产品的详情卡（含净值走势图），'
+        '不是任务卡，无需另开卡。period 是卡上默认显示的净值观察范围。产品代码须来自查询结果、持仓或已有任务卡。'),
     'compare_wealth_products': (ProductCompareArguments, compare_products,
         '只读比较2至4只产品的类别、风险等级、费率规则和近一年净值表现。产品代码须来自查询结果、持仓或已有任务卡。'),
     'get_wealth_positions': (EmptyArguments, positions,

@@ -665,7 +665,10 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentV
         </div>
       </fieldset>
     </div>}
-    {detailView&&<ProductDetail productId={detailView.id} productVersion={detailView.version} loadDetail={loadDetail} onClose={()=>setDetailView(null)}
+    {/* 聊天中的产品详情卡：卡片要展示的产品资料与净值图内联在卡内，不弹出浮层，也不能关掉。 */}
+    {agentCommand?.kind==='detail'&&agentCommand.products[0]&&<ProductDetail inline productId={agentCommand.products[0].product_id} productVersion={agentCommand.products[0].product_version} loadDetail={loadDetail} onClose={()=>{}}
+      chartPeriod={agentCard?.view_context?.chart_period??'1y'} onChartPeriod={displayForm?period=>change({chart_period:period}):undefined}/>}
+    {detailView&&!(agentCommand?.kind==='detail'&&agentCommand.products[0]?.product_id===detailView.id&&agentCommand.products[0]?.product_version===detailView.version)&&<ProductDetail productId={detailView.id} productVersion={detailView.version} loadDetail={loadDetail} onClose={()=>setDetailView(null)}
       chartPeriod={displayForm?agentCard?.view_context?.chart_period??'1y':detailView.period} onChartPeriod={displayForm?period=>change({chart_period:period}):undefined}/>}
     {compareView&&ready&&<ProductComparison products={agentCommand?.kind==='compare'&&agentCommand.products.length>=2?agentCommand.products:handoffComparison?.length?handoffComparison:candidateSelection.items.length>=2&&candidateSelection.items.length<=4?candidateSelection.items.map(r=>({product_id:r.share.product_id,name:r.candidate.name})):ready.products} loadComparison={loadComparison} onClose={()=>setCompareView(false)}/>}
     {confirm&&<SingleTradePreview preview={confirm.preview} redemption={confirm} onClose={()=>setConfirm(null)} onActivity={onActivity} onCompleted={setActivityNotice}/>}

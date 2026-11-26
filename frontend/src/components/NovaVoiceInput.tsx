@@ -36,15 +36,55 @@ export default function NovaVoiceInput({ disabled, pushToTalk, interruptible = f
   const held = useRef<HeldControl | null>(null);
   const pendingTranscript = useRef<string | null>(null);
   const mic = useRef<HTMLButtonElement>(null);
+  // 语音模式期间常驻的麦克风流：进入时打开一次，退出时关闭；每次按住只新建录音器。
+  const warm = useRef<MediaStream | null>(null);
+  const warming = useRef<Promise<MediaStream> | null>(null);
   const callbacks = useRef({ onText, onBusy, onStart });
   callbacks.current = { onText, onBusy, onStart };
   const supported = typeof window !== 'undefined' && window.isSecureContext &&
     !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined';
 
+  function openMicrophone() {
+    return navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+    });
+  }
+
+  function warmMicrophone(): Promise<MediaStream> {
+    if (warm.current?.getAudioTracks().some(track => track.readyState === 'live')) return Promise.resolve(warm.current);
+    warm.current = null;
+    if (!warming.current) {
+      const pending: Promise<MediaStream> = openMicrophone().then(microphone => {
+        if (warming.current !== pending) {
+          microphone.getTracks().forEach(track => track.stop());
+          throw new DOMException('麦克风已关闭', 'AbortError');
+        }
+        warming.current = null;
+        warm.current = microphone;
+        // 设备被拔出或被系统收回时丢弃常驻流，下次按住重新打开。
+        microphone.getAudioTracks().forEach(track => track.addEventListener('ended', () => {
+          if (warm.current === microphone) warm.current = null;
+        }));
+        return microphone;
+      }, error => {
+        if (warming.current === pending) warming.current = null;
+        throw error;
+      });
+      warming.current = pending;
+    }
+    return warming.current;
+  }
+
+  function closeWarm() {
+    warming.current = null;
+    warm.current?.getTracks().forEach(track => track.stop());
+    warm.current = null;
+  }
+
   function release() {
     if (timer.current) clearInterval(timer.current);
     timer.current = null;
-    stream.current?.getTracks().forEach(track => track.stop());
+    if (stream.current !== warm.current) stream.current?.getTracks().forEach(track => track.stop());
     stream.current = null;
   }
 
@@ -96,8 +136,21 @@ export default function NovaVoiceInput({ disabled, pushToTalk, interruptible = f
   useEffect(() => {
     live.current = true;
     void check();
-    return () => { live.current = false; cancel(''); callbacks.current.onBusy(false); };
+    return () => { live.current = false; cancel(''); closeWarm(); callbacks.current.onBusy(false); };
   }, []);
+
+  useEffect(() => {
+    if (!pushToTalk || !supported || !status?.ready) return;
+    warmMicrophone().catch(error => {
+      if (live.current && (error as { name?: string }).name === 'NotAllowedError') {
+        setNotice({ text: '请在浏览器设置中允许麦克风权限后重试。' });
+      }
+    });
+    return () => {
+      if (phaseRef.current !== 'idle') cancel('');
+      closeWarm();
+    };
+  }, [pushToTalk, status?.ready]);
 
   useEffect(() => {
     if (phaseRef.current !== 'idle') cancel('');
@@ -136,11 +189,9 @@ export default function NovaVoiceInput({ disabled, pushToTalk, interruptible = f
     setSeconds(0);
     changePhase('permission');
     try {
-      const microphone = await navigator.mediaDevices.getUserMedia({
-        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
-      });
+      const microphone = pushToTalk ? await warmMicrophone() : await openMicrophone();
       if (!live.current || generation.current !== id) {
-        microphone.getTracks().forEach(track => track.stop());
+        if (microphone !== warm.current) microphone.getTracks().forEach(track => track.stop());
         return;
       }
       stream.current = microphone;

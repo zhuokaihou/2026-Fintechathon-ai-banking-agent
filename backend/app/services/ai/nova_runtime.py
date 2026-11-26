@@ -263,6 +263,12 @@ async def _direct_reply(client, messages: list[dict], context: ToolContext, trac
         return _reply_failure(error)
 
 
+SCOPE_NOTE_PROMPT = (
+    '范围核对结果（护栏模型的结构化判断，仅供参考）：用户所问的内容与银行业务相关，但其中有当前未接入的服务。'
+    '回答时先用一句话如实说明哪部分暂不支持，再介绍可以提供的相关服务；不要把替代服务说成用户所问的东西本身，'
+    '也不要编造未接入的功能。如果查询结果表明用户所问其实已经支持，以工具结果为准。判断：')
+
+
 class ScopeBlocked(Exception):
     """护栏判定本轮不交给 NOVA：携带护栏的回复；运行时在此之前没有保存任何状态、没有推送任何事件。"""
 
@@ -278,10 +284,20 @@ async def chat(message: str, history: list[dict], *, model=None,
     推送事件、给出任何回复（包括澄清与直接回答）以及收尾落库，都必须在护栏放行之后。"""
     from .nova import TOOL_REGISTRY
     blocked = False
+    noted = False
+    messages: list[dict] = []  # 下文重新赋值；离线分支提前过护栏时说明写进这个空列表即可。
 
     async def pass_gate() -> None:
-        nonlocal blocked
+        nonlocal blocked, noted
         reply = await scope_gate() if scope_gate is not None else None
+        if reply is not None and 'scope_note' in reply and 'reply' not in reply:
+            # 护栏放行但判断所问内容相关、当前未接入：从这里起的节点执行与回复都看到这条说明（只加一次）。
+            if not noted:
+                noted = True
+                messages.append({'role': 'system', 'content': SCOPE_NOTE_PROMPT
+                                 + json.dumps(reply['scope_note'], ensure_ascii=False)})
+                debug_trace.record('scope_note', reply['scope_note'])
+            return
         if reply is not None:
             blocked = True
             raise ScopeBlocked(reply)

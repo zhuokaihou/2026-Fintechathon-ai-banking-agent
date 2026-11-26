@@ -107,6 +107,7 @@ from . import bill_foundation
 from . import bill_features
 from .nova_bill_action import NovaBillActionORM
 from .nova_bill_result import NovaBillResultORM
+from .nova_wealth_view import NovaWealthViewORM
 from .nova_task_graph import NovaTaskGraphORM
 from .audit_event import AuditEventORM, AuditEventObjectORM
 # Install once for every SQLAlchemy session, including workers and local tools.

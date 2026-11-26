@@ -156,9 +156,10 @@ async def _attach_state(user_id: str, db: AsyncSession, session_id: str, request
     wealth_cards = await cards(db, user_id, session_id)
     if wealth_cards:
         reply = {**reply, "wealth_cards": wealth_cards}
-    from ..services.bank import nova_bill_results
+    from ..services.bank import nova_bill_results, nova_wealth_views
     return {**reply, "bill_result_cards": await nova_bill_results.save(
-        db, user_id, session_id, request_id, reply)}
+        db, user_id, session_id, request_id, reply),
+        "wealth_product_views": await nova_wealth_views.save(db, user_id, session_id, request_id, reply)}
 
 
 @router.post('/conversations/{session_id}/replies/{request_id}/voice')
@@ -621,6 +622,8 @@ async def execution_advance(session_id:str,request:ExecutionAction,current_user:
             root_request = (reply.get('execution_queue') or {}).get('request_id')
             if root_request:
                 reply['bill_result_cards'] = await nova_bill_results.save(db,current_user['user_id'],session_id,root_request,reply)
+                from ..services.bank import nova_wealth_views
+                reply['wealth_product_views'] = await nova_wealth_views.save(db,current_user['user_id'],session_id,root_request,reply)
                 await db.commit()
             debug_trace.record('final_response',reply)
             return reply

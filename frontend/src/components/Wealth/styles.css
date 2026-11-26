@@ -66,3 +66,5 @@
 .wealth table[aria-label="银行持仓"] {width:100%;table-layout:fixed;}
 .wealth table[aria-label="银行持仓"] td {overflow-wrap:anywhere;}
 .wealth table[aria-label="银行持仓"] small {display:block;}
+/* 聊天中的产品详情卡：资料与净值图内联显示在卡内。 */
+.wealth-detail-inline > .wealth-detail { width: 100%; min-width: 0; margin: 0; box-shadow: none; }

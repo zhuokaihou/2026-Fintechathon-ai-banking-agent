@@ -23,6 +23,15 @@ T = TypeVar("T")
 ModelT = TypeVar("ModelT", bound=BaseModel)
 DeltaCallback = Callable[[str], Awaitable[None]]
 
+# 快速失败的临时故障（限流、服务端 5xx、连接失败）自动退避重试；等满总超时的 MODEL_TIMEOUT 不重试，
+# 以免一次请求的等待翻倍。流式请求只在尚未推送任何正文时重试，避免前端收到重复内容。
+RETRYABLE_CODES = frozenset({'MODEL_HTTP_429', 'MODEL_NETWORK_ERROR'})
+RETRY_DELAYS = (0.6, 1.8)
+
+
+def _retryable(error: LLMError) -> bool:
+    return error.code in RETRYABLE_CODES or (error.code.startswith('MODEL_HTTP_5') and len(error.code) == len('MODEL_HTTP_500'))
+
 
 def _validate_messages(messages: list[dict[str, Any]]) -> None:
     if (not isinstance(messages, list) or not messages
@@ -189,9 +198,28 @@ class LLMService:
         # 耗时统计不能先于请求校验出错：messages 不合法时交给 _generate_raw 报 MODEL_REQUEST_INVALID。
         listed = messages if isinstance(messages, list) else []
         size = sum(len(str(m.get("content") or "")) for m in listed if isinstance(m, dict))
+        on_delta = kwargs.get("on_delta")
+        emitted = False
+
+        async def relay(text: str) -> None:
+            nonlocal emitted
+            emitted = True
+            await on_delta(text)
+
+        if on_delta is not None:
+            kwargs = {**kwargs, "on_delta": relay}
         with perf_timing.span(f"LLM {kind}", 输入字符=size, 消息数=len(listed),
                               工具数=len(kwargs.get("tools") or [])):
-            result = await self._generate_raw(messages, **kwargs)
+            for attempt in range(len(RETRY_DELAYS) + 1):
+                try:
+                    result = await self._generate_raw(messages, **kwargs)
+                    break
+                except LLMError as error:
+                    if attempt == len(RETRY_DELAYS) or emitted or not _retryable(error):
+                        raise
+                    logger.warning("模型临时故障 %s，%.1f 秒后第 %d 次重试", error.code, RETRY_DELAYS[attempt], attempt + 1)
+                    perf_timing.mark(f"临时故障 {error.code}，重试")
+                    await asyncio.sleep(RETRY_DELAYS[attempt])
             usage = (result.evidence or {}).get("usage") or {}
             perf_timing.annotate(输入token=usage.get("prompt_tokens"), 输出token=usage.get("completion_tokens"))
             return result
@@ -253,7 +281,7 @@ class LLMService:
         self._active += 1
         idle.clear()
         try:
-            # 总超时包括并发排队和网络等待（流式还包括读完全部增量）；不自动重试请求。
+            # 总超时包括并发排队和网络等待（流式还包括读完全部增量）；单次请求的重试由 _generate 负责。
             async with asyncio.timeout(settings.timeout):
                 async with slots:
                     perf_timing.mark("拿到并发槽")

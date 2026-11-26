@@ -23,7 +23,7 @@ import NovaShopCard from './NovaShopCard';
 import NovaScheduledTaskCard from './NovaScheduledTaskCard';
 import NovaPaymentRequestCard from './NovaPaymentRequestCard';
 import NovaBillCard from './NovaBillCard';
-import {getNovaBillResults,getNovaTaskGraphs,type NovaBillResult,type BillResultTarget,type NovaTaskGraph as TaskGraph} from '../services/nova';
+import {getNovaBillResults,getNovaWealthViews,type NovaWealthProductView,getNovaTaskGraphs,type NovaBillResult,type BillResultTarget,type NovaTaskGraph as TaskGraph} from '../services/nova';
 import NovaTaskGraph from './NovaTaskGraph';
 import { getNovaBillActions, type NovaBillAction, type NovaPromptRequest } from '../services/nova';
 import { formatYuanText } from '../utils/money';
@@ -33,6 +33,7 @@ import {useNovaBillState,useNovaTaskState,useNovaWealthState,useNovaQueueState,u
   type NovaCompletedTurn,type NovaFailedTurn} from './useNovaBusinessStates';
 
 const NovaBillResults=lazy(()=>import('./NovaBillResults'));
+const NovaWealthProductView=lazy(()=>import('./NovaWealthProductView'));
 const NovaWealthCard=lazy(()=>import('./NovaWealthCard'));
 
 type Entry = NovaMessage & { details?: NovaReply; streaming?: boolean; status?: string };
@@ -242,6 +243,9 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
   const [taskGraphs,setTaskGraphs]=useState<Record<string,TaskGraph[]>>({});
   const mergeTaskGraphs=(items:TaskGraph[])=>setTaskGraphs(previous=>{const next={...previous};const seen=new Set<string>();for(const graph of items){if(!seen.has(graph.request_id)){seen.add(graph.request_id);next[graph.request_id]=[];}next[graph.request_id]=[...next[graph.request_id].filter(item=>item.graph_id!==graph.graph_id),graph];}return next;});
   const mergeBillResults=(items:NovaBillResult[])=>setBillResults(previous=>[...new Map([...previous,...items].map(item=>[item.result_id,item])).values()]);
+  // 模型查看过的理财产品：在对应回复下自动展示产品详情卡（非任务卡）。
+  const [wealthViews,setWealthViews]=useState<NovaWealthProductView[]>([]);
+  const mergeWealthViews=(items:NovaWealthProductView[])=>setWealthViews(previous=>[...new Map([...previous,...items].map(item=>[item.view_id,item])).values()]);
   const [billActions, setBillActions] = useState<NovaBillAction[]>([]);
   const handledPrompt = useRef<string | null>(null);
   const [wealthCards,setWealthCards]=useState<WealthCard[]>([]);
@@ -322,6 +326,8 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
     let live=true;
     getNovaBillResults(activeConversationId).then(items=>{if(live)mergeBillResults(items);})
       .catch(()=>{if(live)setError('账单图表暂未恢复，原文字回答仍可查看，请重新打开对话重试。');});
+    setWealthViews([]);
+    getNovaWealthViews(activeConversationId).then(items=>{if(live)mergeWealthViews(items);}).catch(()=>{});
     return()=>{live=false;};
   },[activeConversationId]);
   const [loadingConversation, setLoadingConversation] = useState(true);
@@ -520,6 +526,10 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
   useNovaTaskState(turnInput,{setSession:setTaskSession,setError});
   useNovaWealthState(turnInput,{setCards:setWealthCards});
   useNovaQueueState(turnInput,setExecutionQueue);
+  useEffect(()=>{
+    if(!businessTurn||billSession.current!==businessTurn.sessionId)return;
+    if(businessTurn.reply.wealth_product_views?.length)mergeWealthViews(businessTurn.reply.wealth_product_views);
+  },[businessTurn]);
   useNovaPresentationState(turnInput,setPlacements);
   const businessContext=businessRequestContext(taskSession?.session_version);
 
@@ -791,7 +801,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
   // 吉祥物跟随界面：还没有消息、显示“今天想办理什么？”时在正中间，有消息后移到右侧。
   const isNewConversation = messages.length === 0;
   const hasSavedContent = !isNewConversation || !!executionQueue ||
-    billActions.length > 0 || billResults.length > 0 || wealthCards.length > 0 ||
+    billActions.length > 0 || billResults.length > 0 || wealthViews.length > 0 || wealthCards.length > 0 ||
     [taskGroups, collectionGroups, paymentRequestGroups, scheduledGroups, shopGroups,
       calendarGroups, subscriptionGroups, cardOperationGroups].some(group => group.size > 0);
   useLayoutEffect(() => {
@@ -950,9 +960,10 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
               grounded: '依据后端结果生成', partial: '部分结果未核实，请查看处理记录',
               abstained: '尚无可核验的业务结果', blocked: '本次请求已停止处理',
             })[entry.details.grounding.status]}</small>}
-            {visibleToolCalls(entry.details).map((call, callIndex) => <details key={callIndex}><summary>{TOOL_LABELS[call.name]}{call.result.error ? '（失败）' : ''}</summary><p>{queryRecord(call)}</p></details>)}
+            {visibleToolCalls(entry.details).map((call, callIndex) => <details key={callIndex}><summary>{TOOL_LABELS[call.name]}{!call.result.error ? '' : String(call.result.error).endsWith('_NO_CHANGE') ? '（无需修改）' : '（失败）'}</summary><p>{queryRecord(call)}</p></details>)}
             </div>}
             {entry.role==='assistant'&&billResults.filter(card=>card.request_id===entry.request_id).map(card=><Suspense key={card.result_id} fallback={<p role="status">正在加载账单图表…</p>}><NovaBillResults card={card} onNavigate={onBillNavigate}/></Suspense>)}
+            {entry.role==='assistant'&&wealthViews.filter(view=>view.request_id===entry.request_id).sort((a,b)=>a.position-b.position).map(view=><Suspense key={view.view_id} fallback={<p role="status">正在加载产品详情…</p>}><NovaWealthProductView view={view}/></Suspense>)}
             {entry.role === 'assistant' && billActions.filter(card => positionFor('bill:'+card.action_id,card.request_id)===index).map(card => <NovaTaskSlot key={'bill:'+card.action_id} meta={metaFor('bill:'+card.action_id,card.title,'insights',card.status!=='pending')}><NovaBillCard key={card.action_id} card={card} disabled={busy || loadingConversation || queueBusy}
               onUpdated={updated => { if (billSession.current === updated.session_id) setBillActions(items => items.map(item => item.action_id === updated.action_id ? updated : item)); }} onActivity={onCardActivity} /></NovaTaskSlot>)}
             {taskGroups.get(index)?.map(task => <div key={task.chat_task_id} className="nova-task-anchor"

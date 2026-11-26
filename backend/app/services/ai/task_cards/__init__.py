@@ -142,8 +142,9 @@ CARD_TYPES: dict[str, CardType] = {
     "wealth_returns": CardType("wealth_returns", "理财收益", wealth_card.returns, wealth_card.ReturnsChanges, (
         "create 打开可切换周期的整体收益卡；只需要收益数字时用 get_wealth_returns。"), blocking=False),
     "wealth_view": CardType("wealth_view", "产品查看", wealth_card.view, wealth_card.ViewChanges, (
-        "create 打开产品详情（detail）或比较（compare）卡；从选品卡、持仓卡上查看时填 from_card_id，查看卡挂在原卡下，不改变原卡。"
-        "只需要文字说明时用 get_wealth_product 或 compare_wealth_products。"), blocking=False),
+        "create 打开产品比较（compare）卡；从选品卡、持仓卡上查看时填 from_card_id，查看卡挂在原卡下，不改变原卡。"
+        "查看单只产品不要开这张卡：调用 get_wealth_product 后聊天会自动展示该产品的详情卡。"
+        "只需要文字说明的比较用 compare_wealth_products。"), blocking=False),
 }
 CARD_TYPE_NAMES = tuple(CARD_TYPES)
 NON_BLOCKING_CARD_TYPES = frozenset(name for name, item in CARD_TYPES.items() if not item.blocking)

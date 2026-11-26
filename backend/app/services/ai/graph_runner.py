@@ -15,6 +15,10 @@ MAX_NODE_STEPS = 8
 MAX_NODE_CALLS = 12
 # 节点内模型输出不合规（格式无效、工具调用超限、被截断）时，告诉模型原因后重新生成的次数上限。
 MAX_NODE_CORRECTIONS = 2
+# 同一目标（工具、卡片类型、动作）连续几轮报同一种错误：第 2 轮提醒模型换做法，第 3 轮结束节点并如实报告，
+# 不让重复的失败耗光节点步数。
+REPEATED_ERROR_WARN = 2
+REPEATED_ERROR_STOP = 3
 TOOL_FAILED = {'error': 'TOOL_FAILED', 'message': '工具执行时出现异常，本次操作没有完成；可以重试一次或换一种做法。'}
 MAX_TOOL_CONTENT = 8000
 # 回答、追问和最终总结的输出上限。比较、分析类回答基于真实工具数据，篇幅明显长于普通答复。
@@ -144,6 +148,30 @@ def _same_round_verdict(node: dict, arguments: dict, results: list) -> dict | No
         return {'accepted': False, 'reason': '本轮调用未全部成功（' + '；'.join(problems)
                 + '），节点尚未结束；请查看结果后再决定重试、调整或报告失败。'}
     return None
+
+
+def _call_target(name: str, arguments: dict) -> tuple:
+    return (name, arguments.get('card_type'), arguments.get('action'))
+
+
+def _track_repeated_errors(streaks: dict[tuple, int], calls: list[tuple[str, dict, object]]) -> tuple | None:
+    """按轮累计同一目标、同一错误码的连续失败次数；该目标本轮成功则清零。返回本轮次数最多的失败键。"""
+    failed = {(*_call_target(name, arguments), str(value.get('error')))
+              for name, arguments, value in calls if not _settled(value)}
+    succeeded = {_call_target(name, arguments) for name, arguments, value in calls if _settled(value)}
+    for key in list(streaks):
+        if key not in failed and key[:3] in succeeded:
+            del streaks[key]
+    for key in failed:
+        streaks[key] = streaks.get(key, 0) + 1
+    return max(failed, key=lambda key: streaks[key]) if failed else None
+
+
+def _repeated_error_hint(key: tuple, count: int) -> str:
+    return (f'同一类错误（{key[3]}）已连续出现 {count} 次。请先仔细阅读报错里的说明再修正：'
+            '参数结构问题按报错指出的字段位置和允许字段调整；不确定卡上现状时先 action=read；'
+            '确实无法完成时调用 finish_node(status=failed) 如实说明原因。'
+            f'同一类错误连续 {REPEATED_ERROR_STOP} 次时本节点会结束。')
 
 
 def _settled(value) -> bool:
@@ -411,6 +439,7 @@ NODE_ERROR_REASONS = {
     'NODE_EMPTY_REPLY': '模型没有给出回答',
     'GRAPH_TOOL_NOT_ALLOWED': '调用了这一步不允许的工具',
     'GRAPH_EXECUTION_STOPPED': '执行中途出现异常，已停止',
+    'REPEATED_TOOL_ERROR': '同一类错误反复出现，已停止重试',
 }
 
 
@@ -553,6 +582,7 @@ class _Run:
         before = await task_graph_status.card_states(self.context) if prepare else {}
         node_results = [item for item in graph['node_results'] if item['node_id'] == node['id']]
         call_count, tool_choice, corrections = 0, 'auto', 0
+        error_streaks: dict[tuple, int] = {}
         for _ in range(MAX_NODE_STEPS):
             try:
                 assistant = (await self.client.generate_with_tools(
@@ -581,7 +611,7 @@ class _Run:
                 tool_choice = 'required'
                 continue
             tool_choice = 'auto'
-            finish, referenced, round_results = None, [], []
+            finish, referenced, round_results, round_calls = None, [], [], []
             for call in calls:
                 function = call.get('function') or {}
                 name = function.get('name') or ''
@@ -595,7 +625,12 @@ class _Run:
                     finish = (call, arguments)
                     continue
                 call_count += 1
-                if call_count > MAX_NODE_CALLS:
+                if arguments.get('_invalid_arguments') is True and len(arguments) == 1:
+                    # 参数本身不是合法 JSON 对象：直接告诉模型原因，不拿占位参数去执行，免得报错指向不存在的字段。
+                    value = {'error': 'INVALID_ARGUMENTS', 'message': (
+                        '参数不符合工具 Schema，本次调用未执行。请按以下说明修正后重新调用：'
+                        '参数无法解析为合法 JSON 对象，请检查引号、括号和逗号，并确保顶层是对象')}
+                elif call_count > MAX_NODE_CALLS:
                     value = {'error': 'NODE_CALL_LIMIT'}
                     _fail(node, 'NODE_CALL_LIMIT')
                 elif name not in tools:
@@ -625,6 +660,7 @@ class _Run:
                         await context.db.rollback()
                         value = dict(TOOL_FAILED)
                 round_results.append(value)
+                round_calls.append((name, arguments, value))
                 item = {'name': name, 'node_id': node['id'], 'graph_id': graph['graph_id'],
                         'arguments': json.dumps(arguments, ensure_ascii=False), 'result': value}
                 self.trace.append(item)
@@ -656,6 +692,15 @@ class _Run:
                 node['task_ids'] = list(dict.fromkeys([*node.get('task_ids', []),
                     *_linked_cards(node, before, states, referenced)]))
                 before = states
+            repeated, hint = _track_repeated_errors(error_streaks, round_calls), None
+            if repeated is not None and node['status'] == 'planned':
+                count = error_streaks[repeated]
+                if count >= REPEATED_ERROR_STOP:
+                    debug_trace.record('graph_node_repeated_error', {'graph_id': graph['graph_id'],
+                                       'node_id': node['id'], 'error': repeated[3], 'count': count})
+                    _fail(node, 'REPEATED_TOOL_ERROR')
+                elif count >= REPEATED_ERROR_WARN:
+                    hint = _repeated_error_hint(repeated, count)
             if finish is not None:
                 call, arguments = finish
                 # 与业务工具同轮发出的 finish_node 是模型在看到结果之前的预判，先按本轮结果核验。
@@ -666,6 +711,9 @@ class _Run:
                                                          **verdict})
                 messages.append({'role': 'tool', 'tool_call_id': call['id'],
                                  'content': json.dumps(verdict, ensure_ascii=False)})
+            if hint is not None and node['status'] == 'planned':
+                # 放在本轮全部工具结果之后，保持 assistant → tool 消息顺序。
+                messages.append({'role': 'system', 'content': hint})
             if save:
                 await self.save()
             if node['status'] != 'planned':

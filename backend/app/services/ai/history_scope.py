@@ -19,7 +19,10 @@ RECENT_MESSAGES = 12
 LOOSE_MESSAGES = 4
 # 已结束任务图索引的条数
 INDEX_LIMIT = 20
-SUMMARY_CHARS = 120
+# 索引摘要：规划说明加上任务图里的步骤目标（最近的步骤优先），让模型看得出这个任务后来还办过什么
+SUMMARY_CHARS = 300
+RATIONALE_CHARS = 80
+GOAL_CHARS = 60
 # read_task_history 返回的单个任务图中，对话消息与工具结果的上限
 HISTORY_MESSAGES = 16
 MESSAGE_CHARS = 800
@@ -80,8 +83,23 @@ async def load(context: ToolContext) -> Scope | None:
 
 
 def summary(graph: dict) -> str:
-    text = (graph.get('rationale') or '').strip() or '；'.join(node['goal'] for node in graph['nodes'])
-    return text[:SUMMARY_CHARS]
+    """规划说明 + 步骤目标。任务图后来追加的步骤（如追问中查询的产品）也要出现在索引里；
+    放不下时保留最近的步骤，较早的用“…”省略。"""
+    rationale = (graph.get('rationale') or '').strip()[:RATIONALE_CHARS]
+    goals = list(dict.fromkeys(node['goal'].strip()[:GOAL_CHARS] for node in graph['nodes']
+                               if (node.get('goal') or '').strip()))
+    budget = SUMMARY_CHARS - len(rationale) - len('｜步骤：…；')
+    picked: list[str] = []
+    used = 0
+    for goal in reversed(goals):
+        if picked and used + len(goal) + 1 > budget:
+            break
+        picked.insert(0, goal)
+        used += len(goal) + 1
+    steps = ('…；' if len(picked) < len(goals) else '') + '；'.join(picked)
+    if rationale and steps:
+        return (rationale + '｜步骤：' + steps)[:SUMMARY_CHARS]
+    return (rationale or steps)[:SUMMARY_CHARS]
 
 
 def index(scope: Scope) -> list[dict]:
@@ -92,13 +110,19 @@ def index(scope: Scope) -> list[dict]:
 
 
 def scoped_messages(messages: list[dict], scope: Scope) -> list[dict]:
-    """保留未结束任务图的消息、上一轮的问答，以及最近几条不属于任务图的消息。"""
-    last_request = messages[-1].get('request_id') if messages else None
+    """保留未结束任务图的消息、上一轮的问答，以及最近几条不属于任务图的消息。
+
+    “上一轮问答”是本人最近一次提问所在的那一轮，以及它之后的消息。本人关闭或转交任务卡时，
+    服务端会追加一条没有提问的助手消息（如“当前任务已结束。”），它不能顶替真正的上一轮问答。"""
+    last_user = next((index for index in range(len(messages) - 1, -1, -1) if messages[index]['role'] == 'user'), None)
+    if last_user is None:
+        last_user = len(messages) - 1 if messages else 0
+    last_request = messages[last_user].get('request_id') if messages else None
     loose_ids = [id(item) for item in messages if scope.loose(item.get('request_id'))][-LOOSE_MESSAGES:]
     kept = []
-    for item in messages:
+    for index, item in enumerate(messages):
         request_id = item.get('request_id')
-        if request_id and request_id == last_request:
+        if index >= last_user or (request_id and request_id == last_request):
             kept.append(item)
         elif scope.loose(request_id):
             if id(item) in loose_ids:

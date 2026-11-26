@@ -58,6 +58,9 @@ export type NovaTaskGraph = {
   state: 'planned' | 'completed' | 'waiting_user' | 'failed' | 'cancelled' | 'partially_cancelled' | 'incomplete';
 };
 export const getNovaTaskGraphs=(sessionId:string)=>apiClient.get<NovaTaskGraph[]>(`/nova/conversations/${sessionId}/task-graphs`).then(r=>r.data);
+/** 模型调用产品详情查询后自动展示的产品详情卡（非任务卡）。 */
+export type NovaWealthProductView = {view_id:string;request_id:string;position:number;product_id:string;product_version:number|null;name:string;period:'1m'|'3m'|'1y'};
+export const getNovaWealthViews=(sessionId:string)=>apiClient.get<NovaWealthProductView[]>(`/nova/conversations/${sessionId}/wealth-views`).then(r=>r.data);
 export const getNovaBillResults=(sessionId:string)=>apiClient.get<NovaBillResult[]>(`/nova/conversations/${sessionId}/bill-results`).then(r=>r.data);
 export type NovaPromptRequest = { id: string; text: string; context: NovaPageContext; userId: string };
 export type NovaBillAction = {
@@ -197,6 +200,7 @@ export type NovaReply = {
   voice_reply?: string | null;
   task_graphs?: NovaTaskGraph[];
   bill_result_cards?: NovaBillResult[];
+  wealth_product_views?: NovaWealthProductView[];
   execution_queue?: NovaExecutionQueue | null;
   grounding?: {
     version: string;

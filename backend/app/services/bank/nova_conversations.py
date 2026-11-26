@@ -190,6 +190,9 @@ async def _remove_sessions(db: AsyncSession, user_id: str, session_ids: set[str]
     from ...models.nova_bill_result import NovaBillResultORM
     await db.execute(delete(NovaBillResultORM).where(NovaBillResultORM.session_id.in_(session_ids),
         NovaBillResultORM.user_id==user_id))
+    from ...models.nova_wealth_view import NovaWealthViewORM
+    await db.execute(delete(NovaWealthViewORM).where(NovaWealthViewORM.session_id.in_(session_ids),
+        NovaWealthViewORM.user_id==user_id))
     from ...models.nova_task_graph import NovaTaskGraphORM
     await db.execute(delete(NovaTaskGraphORM).where(NovaTaskGraphORM.session_id.in_(session_ids),
         NovaTaskGraphORM.user_id==user_id))
