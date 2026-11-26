@@ -940,7 +940,10 @@ function App() {
   const dispatchScheduledTask = (task: bank.ScheduledTask) => {
     const id = task.dispatch_request_id;
     if (!id || !user) return;
-    setNovaPrompts(items => [...items, { id, text: task.description, context: { version: 1, page: 'home' }, userId: user.user_id }]);
+    const openOnly = task.dispatch_pending === false && !!task.dispatch_session_id;
+    setNovaPrompts(items => [...items, { id: openOnly ? newId() : id, text: task.description,
+      context: { version: 1, page: 'home' }, userId: user.user_id,
+      sessionId: task.dispatch_session_id, openOnly }]);
     showWorkbench();
     setAgentOpen(true);
   };

@@ -96,7 +96,7 @@ async def test_custom_task_locks_cash_spent_only_by_its_conversation_and_returns
     """自定义任务可锁定活期资金；开始后只有该任务对话里的付款能用，结束后剩余退回。"""
     from tests.integration.test_task_transfer_flow import InProcessBankApi
     from backend.app.models import AccountORM
-    from backend.app.services.ai.scheduled_funding import bind_dispatch_session, fund_transfer_task
+    from backend.app.services.ai.scheduled_funding import fund_transfer_task, validate_dispatch_session
     from backend.app.services.bank.available_funds import available_cash, held_cash
     from backend.app.services.orchestration import accept_task, confirm_task, create_transfer_task
     (await db.get(AccountORM, "A1")).balance_fen = 100000
@@ -109,17 +109,20 @@ async def test_custom_task_locks_cash_spent_only_by_its_conversation_and_returns
     app.dependency_overrides[get_current_user] = lambda: {"user_id": "U1"}
     future = datetime.now(timezone.utc) + timedelta(minutes=10)
     bank = InProcessBankApi(db)
+    task_session_id = None
 
-    async def pay(suffix):
+    async def prepare_payment(suffix, amount=500.0, *, task_funding=False):
         task = await create_transfer_task(db, bank, user_id="U1", request_id=f"fund-create-{suffix}",
                                           operation_id=f"fund-operation-{suffix}", from_account="A1",
-                                          to_account="A2", amount=500.0)
-        if suffix == "in-task":
-            await fund_transfer_task(db, "U1", "NOVA-task-chat", task["task_id"])
+                                          to_account="A2", amount=amount)
+        if task_funding:
+            await fund_transfer_task(db, "U1", task_session_id, task["task_id"])
             await db.commit()
-        ready = await confirm_task(db, task_id=task["task_id"], user_id="U1", request_id=f"fund-confirm-{suffix}",
-                                   state_version=task["state_version"], plan_version=task["plan_version"], bank=bank)
-        return await accept_task(db, bank, task_id=task["task_id"], user_id="U1",
+        return await confirm_task(db, task_id=task["task_id"], user_id="U1", request_id=f"fund-confirm-{suffix}",
+                                  state_version=task["state_version"], plan_version=task["plan_version"], bank=bank)
+
+    async def pay(ready, suffix):
+        return await accept_task(db, bank, task_id=ready["task_id"], user_id="U1",
                                  request_id=f"fund-accept-{suffix}", state_version=ready["state_version"])
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -139,26 +142,34 @@ async def test_custom_task_locks_cash_spent_only_by_its_conversation_and_returns
         assert foreign.status_code == 404
 
         # Before starting, locked money cannot be spent even by the task's own conversation.
-        assert (await pay("before-start"))["outcome"] == "FAILED"
+        assert (await pay(await prepare_payment("before-start"), "before-start"))["outcome"] == "FAILED"
         stored = await db.get(ScheduledTaskORM, task["task_id"])
         stored.scheduled_at = datetime.now(timezone.utc) - timedelta(seconds=1)
         await db.commit()
         started = (await client.post(f"/api/v1/scheduled-tasks/{task['task_id']}/start")).json()
         assert started["status"] == "RUNNING" and started["can_finish"] and not started["completed"]
-        await bind_dispatch_session(db, "U1", started["dispatch_request_id"], "NOVA-task-chat")
+        task_session_id = started["dispatch_session_id"]
+        assert started["dispatch_pending"]
+        await validate_dispatch_session(db, "U1", started["dispatch_request_id"], task_session_id)
 
         # Free cash is 400; the task's own payment of 500 draws 500 from the lock.
-        assert (await pay("in-task"))["outcome"] == "SUCCEEDED"
+        assert (await pay(await prepare_payment("in-task", task_funding=True), "in-task"))["outcome"] == "SUCCEEDED"
         account = await db.get(AccountORM, "A1", populate_existing=True)
         assert account.balance_fen == 50000 and await held_cash(db, "A1") == 10000
         # A payment outside the task still cannot touch the remaining lock.
-        assert (await pay("outside"))["outcome"] == "FAILED"
+        assert (await pay(await prepare_payment("outside"), "outside"))["outcome"] == "FAILED"
+
+        over_budget = await prepare_payment("over-budget", 120, task_funding=True)
+        assert (await pay(over_budget, "over-budget"))["operation"]["failure_code"] == "SCHEDULED_BUDGET_EXCEEDED"
+        ready_before_finish = await prepare_payment("after-finish", 50, task_funding=True)
 
         finished = (await client.post(f"/api/v1/scheduled-tasks/{task['task_id']}/finish")).json()
         assert finished["status"] == "FINISHED" and finished["completed"]
         assert finished["lock"]["used_fen"] == 50000 and finished["lock"]["returned_fen"] == 10000
         assert await held_cash(db, "A1") == 0
         assert await available_cash(db, "A1", account.balance_fen) == 50000
+        assert (await pay(ready_before_finish, "after-finish"))["operation"]["failure_code"] == "SCHEDULED_HOLD_CLOSED"
+        assert (await db.get(AccountORM, "A1", populate_existing=True)).balance_fen == 50000
         assert (await client.post(f"/api/v1/scheduled-tasks/{task['task_id']}/cancel")).json()["status"] == "FINISHED"
 
         # Cancelling before the run returns the whole lock.
@@ -168,6 +179,42 @@ async def test_custom_task_locks_cash_spent_only_by_its_conversation_and_returns
         cancelled = (await client.post(f"/api/v1/scheduled-tasks/{pending['task_id']}/cancel")).json()
         assert cancelled["status"] == "CANCELLED" and cancelled["lock"]["returned_fen"] == 30000
         assert await held_cash(db, "A1") == 0
+
+
+@pytest.mark.asyncio
+async def test_scheduled_tasks_open_separate_conversations_and_resume_without_redispatch(db):
+    from backend.app.models.scheduled_task import ScheduledTaskORM
+    from backend.app.services import scheduled_tasks
+    from backend.app.services.ai.scheduled_funding import running_funding, validate_dispatch_session
+    from backend.app.services.bank import nova_conversations
+    from backend.app.services.bank.transfer_service import BankError
+
+    now = datetime.now(timezone.utc)
+    for task_id in ("SCT-gift", "SCT-travel"):
+        await scheduled_tasks.create_custom_task(
+            db, user_id="U1", description=task_id, scheduled_at=now + timedelta(minutes=10),
+            lock_amount_fen=15000, lock_account_id="A1", task_id=task_id,
+        )
+        (await db.get(ScheduledTaskORM, task_id)).scheduled_at = now - timedelta(seconds=1)
+        await db.commit()
+
+    first = await scheduled_tasks.start_custom_task(db, user_id="U1", task_id="SCT-gift")
+    second = await scheduled_tasks.start_custom_task(db, user_id="U1", task_id="SCT-travel")
+    assert first["dispatch_session_id"] != second["dispatch_session_id"]
+    for view in (first, second):
+        key = view["dispatch_session_id"]
+        conversation = await nova_conversations.get(db, "U1", key)
+        assert conversation["messages"] == []
+        assert (await running_funding(db, "U1", key)).task_id == view["task_id"]
+        assert await running_funding(db, "U2", key) is None
+    with pytest.raises(BankError) as wrong:
+        await validate_dispatch_session(db, "U1", first["dispatch_request_id"], second["dispatch_session_id"])
+    assert wrong.value.code == "SCHEDULED_SESSION_MISMATCH"
+    await nova_conversations.append_turn(db, "U1", first["dispatch_session_id"],
+                                         first["dispatch_request_id"], "准备礼物", "等待本人选择")
+    resumed = await scheduled_tasks.start_custom_task(db, user_id="U1", task_id="SCT-gift")
+    assert resumed["dispatch_session_id"] == first["dispatch_session_id"]
+    assert resumed["dispatch_pending"] is False
 
 
 @pytest.mark.asyncio

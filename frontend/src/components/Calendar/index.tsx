@@ -71,7 +71,7 @@ type AgendaEntry = { at: number; event: calendar.CalendarEvent } | { at: number;
 
 type ActivityAction = calendar.CalendarActivity['actions'][number];
 const ACTION_LABELS: Record<ActivityAction, string> = {
-  start: '开始执行', finish: '完成任务', edit: '修改', cancel: '取消任务',
+  start: '开始执行', resume: '继续办理', finish: '完成任务', edit: '修改', cancel: '取消任务',
 };
 // 到点的自定义任务即可开始；后端开始时会再核对时间。
 const activityActions = (item: calendar.CalendarActivity, now: number): ActivityAction[] =>
@@ -265,9 +265,9 @@ export default function Calendar({ revision, onContextChange, accounts, onFundsC
     setBusy(true); setNotice('');
     try {
       if (item.kind === 'custom_task') {
-        if (action === 'start') {
+        if (action === 'start' || action === 'resume') {
           const started = await bank.startScheduledTask(item.task_id);
-          onDispatch(started); changed('任务已启动，请在 NOVA 查看进度。');
+          onDispatch(started); changed('请在任务的 NOVA 对话中查看进度。');
         } else {
           const ended = action === 'finish' ? await bank.finishScheduledTask(item.task_id) : await bank.cancelScheduledTask(item.task_id);
           changed(`${action === 'finish' ? '任务已完成' : '任务已取消'}${ended.lock?.returned_fen ? `，${yuanText(ended.lock.returned_fen)} 已退回活期` : ''}。`, !!ended.lock);

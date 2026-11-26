@@ -41,7 +41,9 @@ export function useTaskPrefill(values:Record<string,unknown>,handlers:Record<str
  useEffect(()=>{for(const [key,value] of Object.entries(values)){if(value!==undefined&&JSON.stringify(value)!==JSON.stringify(previous.current[key]))callbacks.current[key]?.(value);}previous.current=values;},[JSON.stringify(values)]);
 }
 type Dialog={title:string;body:string;accept?:string;resolve:(value:boolean)=>void};
-type Context={register:(item:RecordItem)=>()=>void;setWorkbench:(target:HTMLDivElement|null)=>void;confirm:(title:string,body:string,accept?:string)=>Promise<boolean>;handoff:(session:string)=>Promise<void>;flush:(session:string)=>Promise<void>;resume:(key:string)=>void;canHandoff:(session:string)=>boolean};
+export type LinkedTaskCard = { key: string; label: string };
+type Context={register:(item:RecordItem)=>()=>void;setWorkbench:(target:HTMLDivElement|null)=>void;confirm:(title:string,body:string,accept?:string)=>Promise<boolean>;handoff:(session:string)=>Promise<void>;flush:(session:string)=>Promise<void>;resume:(key:string)=>void;canHandoff:(session:string)=>boolean;
+ linkedCards:(session:string,taskIds:readonly string[])=>LinkedTaskCard[];revealCard:(session:string,key:string)=>void};
 const Context=createContext<Context|null>(null);
 export const useNovaPresentation=()=>{const value=useContext(Context);if(!value)throw new Error('Missing NOVA presentation provider');return value;};
 
@@ -58,8 +60,8 @@ function LiveTask({item,onToggle,onComplete,onCancel,onFocus,onRecover,onResume,
  }
  // 人工接管后任务卡只留摘要；内容已带入对应页面的原表单，由本人在页面继续。
  const handedOff=item.handedOff||item.meta.released?.mode==='manual';
- if(item.ended||item.meta.released)return <section className="nova-task-summary" role="status"><strong>{item.meta.label} · {handedOff?'已人工接管':'已结束'}</strong>{handedOff&&!item.meta.finished&&<button type="button" className="secondary" onClick={onResume}>前往表单继续办理</button>}</section>;
- return <section className="nova-task-surface" data-nova-task={item.meta.key} onFocusCapture={onFocus} onPointerDown={onFocus}
+ if(item.ended||item.meta.released)return <section className="nova-task-summary" role="status" tabIndex={-1}><strong>{item.meta.label} · {handedOff?'已人工接管':'已结束'}</strong>{handedOff&&!item.meta.finished&&<button type="button" className="secondary" onClick={onResume}>前往表单继续办理</button>}</section>;
+ return <section className="nova-task-surface" data-nova-task={item.meta.key} tabIndex={-1} onFocusCapture={onFocus} onPointerDown={onFocus}
   onChangeCapture={()=>{draftSyncSequence.current++;setDraftSync(null);}}
   onKeyUpCapture={event=>{
    const target=event.target;
@@ -166,6 +168,34 @@ export function NovaPresentationProvider({children}:{children:ReactNode}){
   if(item)await saveDraft(item.meta.key);
  };
  const resume=(key:string)=>{const item=recordsRef.current.get(key);if(!item||!item.handedOff&&item.meta.released?.mode!=='manual')return;openManual(item,item.meta.released?.draft??item.draft,item.handoff??item.meta.released?.handoff);};
+ const linkedCards=(session:string,taskIds:readonly string[]):LinkedTaskCard[]=>{
+  if(!session||!taskIds.length)return [];
+  const ids=new Set(taskIds);
+  return [...records.values()].flatMap(({meta})=>{
+   const separator=meta.key.indexOf(':');
+   return meta.session===session&&separator>=0&&ids.has(meta.key.slice(separator+1))
+    ? [{key:meta.key,label:meta.label}] : [];
+  });
+ };
+ const revealCard=(session:string,key:string)=>{
+  const item=recordsRef.current.get(key);
+  if(!session||item?.meta.session!==session)return;
+  if(item.collapsed&&!item.ended&&!item.meta.released){
+   setRecords(previous=>{
+    const current=previous.get(key);
+    if(!current||current.meta.session!==session)return previous;
+    return new Map(previous).set(key,{...current,collapsed:false});
+   });
+  }
+  requestAnimationFrame(()=>{
+   const current=recordsRef.current.get(key);
+   if(current?.meta.session!==session||!current.host.isConnected)return;
+   const surface=current.host.firstElementChild;
+   if(!(surface instanceof HTMLElement))return;
+   surface.focus({preventScroll:true});
+   surface.scrollIntoView({block:'nearest',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+  });
+ };
  useEffect(()=>{
   const owner=()=>{setRecords(new Map());clearManualPrefill();releaseRequests.current.clear();focused.current=null;setDialog(previous=>{previous?.resolve(false);return null;});};
   window.addEventListener('nova-owner-change',owner);return()=>window.removeEventListener('nova-owner-change',owner);
@@ -189,7 +219,7 @@ export function NovaPresentationProvider({children}:{children:ReactNode}){
   });
   positions.current.clear();
  },[records,fullscreen,workbench]);
- const value=useMemo(()=>({register,setWorkbench,confirm,handoff,flush,resume,canHandoff:(session:string)=>!!latest(session)}),[records,register,confirm,focusVersion]);
+ const value=useMemo(()=>({register,setWorkbench,confirm,handoff,flush,resume,linkedCards,revealCard,canHandoff:(session:string)=>!!latest(session)}),[records,register,confirm,focusVersion]);
  return <Context.Provider value={value}>{children}
   {[...records.values()].map(item=>createPortal(<LiveTask item={item} onToggle={()=>changeCard(item.meta.key)} onComplete={()=>changeCard(item.meta.key,true)} onRecover={()=>void release(item,item.uncertainMode??'manual')} onResume={()=>resume(item.meta.key)} onDraftSpace={()=>saveDraft(item.meta.key)} onFocus={()=>{if(focused.current!==item.meta.key){focused.current=item.meta.key;setFocusVersion(v=>v+1);}}} onCancel={()=>void confirm('结束当前任务？','结束尚未提交的Agent任务及后续队列；已受理、已成交操作不会撤销。','确认结束').then(yes=>{if(yes)void release(item,'cancel');})}/>,item.host,item.meta.key))}
   {dialog&&<Modal className="nova-confirm-overlay" onDismiss={()=>{dialog.resolve(false);setDialog(null);}}>

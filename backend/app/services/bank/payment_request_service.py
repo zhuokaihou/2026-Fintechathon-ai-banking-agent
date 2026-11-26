@@ -15,6 +15,7 @@ from ...models.account import AccountORM
 from ...models.payment_request import PaymentRequestORM
 from ...models.payment_request_batch import PaymentRequestBatchORM
 from ...models.payment_request_payment import PaymentRequestPaymentORM
+from ...models.scheduled_cash_hold import ScheduledCashHoldLinkORM
 from ...models.user import UserORM
 from .transfer_service import BankError
 from .audit_service import record_bank_event
@@ -27,6 +28,14 @@ EXPIRED = "EXPIRED"
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+async def _verify_existing_funding(db, payment_request_id: str, funding_hold_id: str | None) -> None:
+    if not funding_hold_id:
+        return
+    link = await db.get(ScheduledCashHoldLinkORM, f"payment_request:{payment_request_id}")
+    if link is None or link.hold_id != funding_hold_id:
+        raise BankError("原收款申请的资金来源不一致", "HOLD_LINK_CONFLICT", 409)
 
 
 def _view(record: PaymentRequestORM, requester_name: str, payer_name: str) -> dict:
@@ -70,6 +79,7 @@ async def create_payment_request(
     amount: float,
     note: str | None,
     idempotency_key: str,
+    funding_hold_id: str | None = None,
 ) -> dict:
     if requester_user_id == payer_user_id:
         raise BankError("不能向自己发起收款申请", "SELF_PAYMENT_REQUEST", 400)
@@ -95,6 +105,7 @@ async def create_payment_request(
                 or (duplicate.note or "") != (note or "")
             ):
                 raise BankError("幂等键已用于不同的收款申请", "IDEMPOTENCY_CONFLICT", 409)
+            await _verify_existing_funding(session, duplicate.payment_request_id, funding_hold_id)
             users = {
                 user.user_id: user.name
                 for user in (
@@ -147,6 +158,10 @@ async def create_payment_request(
             expires_at=_now() + timedelta(days=7),
         )
         session.add(record)
+        if funding_hold_id:
+            from .scheduled_holds import stage_hold_link
+            await stage_hold_link(session, hold_id=funding_hold_id, subject_user_id=payer_user_id,
+                                  link_key=f"payment_request:{record.payment_request_id}", amount_fen=amount_fen)
         record_bank_event(session, event_key=record.payment_request_id,
             subject_user_id=requester_user_id, action="payment_request_create", result="success",
             facts={"payment_request_id": record.payment_request_id, "amount_fen": amount_fen},
@@ -173,6 +188,7 @@ async def create_payment_request(
                 or (duplicate.note or "") != (note or "")
             ):
                 raise BankError("幂等键已用于不同的收款申请", "IDEMPOTENCY_CONFLICT", 409) from error
+            await _verify_existing_funding(session, duplicate.payment_request_id, funding_hold_id)
             return _view(duplicate, requester.name, payer.name)
         await session.refresh(record)
         return _view(record, requester.name, payer.name)

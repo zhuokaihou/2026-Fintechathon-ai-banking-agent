@@ -51,13 +51,19 @@ def redact_proof(value: str) -> str:
 
 @audited("assistant")
 async def create(db: AsyncSession, user_id: str) -> dict:
-    now = datetime.now(timezone.utc)
-    row = NovaConversationORM(conversation_id="NOVA-" + uuid4().hex, user_id=user_id,
-                              title_ciphertext=_encrypt("新对话"), created_at=now, updated_at=now)
-    db.add(row)
+    row = add_conversation(db, user_id, "NOVA-" + uuid4().hex)
     await db.commit()
     await db.refresh(row)
     return _summary(row)
+
+
+def add_conversation(db: AsyncSession, user_id: str, session_id: str, title: str = "新对话") -> NovaConversationORM:
+    """Create a server-chosen conversation inside the caller's transaction."""
+    now = datetime.now(timezone.utc)
+    row = NovaConversationORM(conversation_id=session_id, user_id=user_id,
+                              title_ciphertext=_encrypt(redact(title[:40])), created_at=now, updated_at=now)
+    db.add(row)
+    return row
 
 
 def _summary(row: NovaConversationORM) -> dict:

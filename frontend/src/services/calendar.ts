@@ -50,7 +50,7 @@ export interface CalendarActivity {
   money: 'actual' | 'expected' | null;
   /** 定时任务/定时转账编号，以及本页可执行的操作。 */
   task_id: string | null;
-  actions: ('start' | 'finish' | 'cancel' | 'edit')[];
+  actions: ('start' | 'resume' | 'finish' | 'cancel' | 'edit')[];
   lock: ScheduledLock | null;
 }
 

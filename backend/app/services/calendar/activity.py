@@ -107,7 +107,7 @@ async def _custom_tasks(db: AsyncSession, user_id: str, start: datetime, end: da
     items = []
     for task in rows:
         view = scheduled_tasks.custom_view(task, now, scheduled_tasks.lock_view(locks.get(task.task_id)))
-        actions = [name for name, allowed in (("start", view["can_start"]), ("finish", view["can_finish"]),
+        actions = [name for name, allowed in (("start", view["can_start"]), ("resume", view["can_resume"]), ("finish", view["can_finish"]),
                                               ("cancel", view["can_cancel"]), ("edit", task.status == "SCHEDULED"))
                    if allowed]
         items.append({"item_id": f"ct-{task.task_id}", "kind": "custom_task", "type": "custom_task",

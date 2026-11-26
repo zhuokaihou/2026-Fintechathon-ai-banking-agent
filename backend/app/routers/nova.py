@@ -115,6 +115,8 @@ async def _prepare(
     request: ChatRequest, user_id: str, db: AsyncSession,
 ) -> tuple[ChatRequest, list[dict], list[dict]]:
     request = request.model_copy(update={'message':bank_conversations.redact_proof(request.message)})
+    from ..services.ai.scheduled_funding import validate_dispatch_session
+    await validate_dispatch_session(db, user_id, request.request_id, request.session_id)
     if request.session_id:
         conversation = await bank_conversations.get(db, user_id, request.session_id)
     else:
@@ -126,9 +128,6 @@ async def _prepare(
         for item in conversation["messages"]
     ]
     history = [{"role": item["role"], "content": item["content"]} for item in full_history[-12:]]
-    # 已开始的自定义定时任务首条消息所在对话，可支用该任务锁定的资金。
-    from ..services.ai.scheduled_funding import bind_dispatch_session
-    await bind_dispatch_session(db, user_id, request.request_id, conversation["session_id"])
     return request.model_copy(update={"session_id": conversation["session_id"],
                                       "request_id": request.request_id or uuid4().hex}), history, full_history
 

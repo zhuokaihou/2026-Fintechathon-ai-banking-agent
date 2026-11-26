@@ -144,11 +144,19 @@ export default function NovaShopCard({ task, sessionId, disabled, onUpdated, onA
 
   const allowed = payment?.allowed_actions ?? [];
   const shopName = (task.shop && SHOP_NAMES[task.shop]) || (shop && SHOP_NAMES[shop]) || '店铺';
+  const budget = card?.payment_budget;
+  const total = order?.total_fen ?? (product && validCount ? product.price_fen * count : 0);
+  const blockedByBudget = !!budget && (budget.status !== 'active' || total > budget.remaining_fen);
   return <article className="card nova-transfer-card nova-shop-card" aria-label="店铺订单">
     <div className="nova-transfer-card-head"><div>
       <strong>{order ? `${shopName}订单 · ${order.product_name} × ${order.quantity}` : `${shopName}下单`}</strong>
       <small>{order ? ORDER_STATUS[order.status] ?? order.status : '填写后提交订单 · 尚未下单'}</small>
     </div></div>
+    {budget && (!order || order.status === 'PENDING_PAYMENT') && <p className={blockedByBudget ? 'error' : 'hint'} role="status">
+      {budget.status === 'active'
+        ? `任务剩余预算 ${yuan(budget.remaining_fen)}${blockedByBudget ? '，请调整商品或数量。' : '，付款从锁定账户支出。'}`
+        : '此任务的锁定资金不可用。'}
+    </p>}
 
     {!order && <form className="nova-collection-form" onSubmit={submitOrder}>
       {!task.shop && <label>店铺<select value={shop} disabled={off} onChange={e => changeShop(e.target.value as ShopKey)}>
@@ -162,7 +170,7 @@ export default function NovaShopCard({ task, sessionId, disabled, onUpdated, onA
       <p className="hint">下单后，请在此卡片确认付款。</p>
       <div className="nova-transfer-actions">
         <button type="button" className="secondary" disabled={off} onClick={() => void dismiss()}>不购买</button>
-        <button type="submit" disabled={off || !product || !validCount}>{busy ? '正在提交…' : '提交订单'}</button>
+        <button type="submit" disabled={off || !product || !validCount || blockedByBudget}>{busy ? '正在提交…' : '提交订单'}</button>
       </div>
     </form>}
 
@@ -178,7 +186,7 @@ export default function NovaShopCard({ task, sessionId, disabled, onUpdated, onA
         <p className="hint">收款方：{request.requester_name}。请在下一步核对付款信息。</p>
         <div className="nova-transfer-actions">
           <button type="button" className="secondary" disabled={off} onClick={() => void declineOrder()}>不付款</button>
-          <button type="button" disabled={off || !accountId} onClick={() => void startPayment()}>{busy ? '正在生成…' : '去付款'}</button>
+          <button type="button" disabled={off || !accountId || blockedByBudget} onClick={() => void startPayment()}>{busy ? '正在生成…' : '去付款'}</button>
         </div>
       </div>}
       {payment && payment.phase !== 'FINISHED' && <div className="confirmation-summary">

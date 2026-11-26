@@ -36,9 +36,12 @@ class CakeShopError(Exception):
         self.status_code = status_code
 
 
-def _digest(product_id: str, quantity: int) -> str:
+def _digest(product_id: str, quantity: int, funding_hold_id: str | None = None) -> str:
+    values = {"product_id": product_id, "quantity": quantity}
+    if funding_hold_id:
+        values["funding_hold_id"] = funding_hold_id
     payload = json.dumps(
-        {"product_id": product_id, "quantity": quantity},
+        values,
         sort_keys=True,
         separators=(",", ":"),
     )
@@ -127,13 +130,14 @@ async def create_order(
     product_id: str,
     quantity: int,
     idempotency_key: str,
+    funding_hold_id: str | None = None,
 ) -> dict:
     product = PRODUCTS_BY_ID.get(product_id)
     if product is None:
         raise CakeShopError("商品不存在或已下架", "PRODUCT_NOT_FOUND", 404)
     if not 1 <= quantity <= 20:
         raise CakeShopError("购买数量必须在 1 到 20 之间", "INVALID_QUANTITY")
-    request_digest = _digest(product_id, quantity)
+    request_digest = _digest(product_id, quantity, funding_hold_id)
 
     async with AsyncSessionLocal() as session:
         order = (
@@ -203,6 +207,7 @@ async def create_order(
                 amount=total_fen / 100,
                 note=note,
                 idempotency_key=f"cake-{order_id}",
+                funding_hold_id=funding_hold_id,
             )
         except BankError as error:
             raise CakeShopError(error.message, error.code, error.status_code) from error

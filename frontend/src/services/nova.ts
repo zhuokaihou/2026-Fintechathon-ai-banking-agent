@@ -62,7 +62,10 @@ export const getNovaTaskGraphs=(sessionId:string)=>apiClient.get<NovaTaskGraph[]
 export type NovaWealthProductView = {view_id:string;request_id:string;position:number;product_id:string;product_version:number|null;name:string;period:'1m'|'3m'|'1y'};
 export const getNovaWealthViews=(sessionId:string)=>apiClient.get<NovaWealthProductView[]>(`/nova/conversations/${sessionId}/wealth-views`).then(r=>r.data);
 export const getNovaBillResults=(sessionId:string)=>apiClient.get<NovaBillResult[]>(`/nova/conversations/${sessionId}/bill-results`).then(r=>r.data);
-export type NovaPromptRequest = { id: string; text: string; context: NovaPageContext; userId: string };
+export type NovaPromptRequest = {
+  id: string; text: string; context: NovaPageContext; userId: string;
+  sessionId?: string; openOnly?: boolean;
+};
 export type NovaBillAction = {
   action_id: string; request_id: string; session_id: string;
   status: 'pending' | 'completed' | 'cancelled' | 'expired';
@@ -109,6 +112,7 @@ export type NovaShopCardView = NovaTaskCard<{
   products: { option_id: string; label: string; price_fen: number; description: string | null }[];
   payment_accounts: { option_id: string; label: string; available_fen: number | null; selected: boolean }[];
 }> & { notice: string | null; payment_editable: boolean; awaiting_user: string[];
+  payment_budget?: { status: 'active' | 'unavailable'; remaining_fen: number } | null;
   order: { order_id: string; product_name: string; quantity: number; unit_price_fen: number; total_fen: number;
     status: string; payment_request_id: string | null; refunded_fen: number | null } | null };
 /** 聊天中的日程：信息完整时已创建（event），否则为预填表单（prefill）。 */
