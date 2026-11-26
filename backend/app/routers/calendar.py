@@ -4,8 +4,8 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 
 from ..middleware.auth import get_current_user
-from ..schemas.calendar import CalendarEventCreate, CalendarEventView, CalendarImportResult
-from ..services.calendar import events
+from ..schemas.calendar import CalendarActivityView, CalendarEventCreate, CalendarEventView, CalendarImportResult
+from ..services.calendar import activity, events
 
 router = APIRouter(prefix="/api/v1/calendar", tags=["calendar"])
 
@@ -21,6 +21,15 @@ async def list_events(
 ):
     try:
         return await events.list_events(user["user_id"], start, end, time_zone)
+    except events.CalendarError as error:
+        raise failure(error) from error
+
+
+@router.get("/activity", response_model=list[CalendarActivityView])
+async def list_activity(start: datetime, end: datetime, user: dict = Depends(get_current_user)):
+    """流水、订阅扣款、定时转账与定时任务，按发生时间排列。"""
+    try:
+        return await activity.list_activity(user["user_id"], start, end)
     except events.CalendarError as error:
         raise failure(error) from error
 

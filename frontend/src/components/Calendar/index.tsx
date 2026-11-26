@@ -6,6 +6,7 @@ import {changeNovaTaskCard,confirmNovaCalendarTask,type NovaChatCalendarTask,typ
 import { beijingTime, beijingInput } from '../../utils/time';
 import './styles.css';
 import { useManualPrefill } from '../../services/manualPrefill';
+import { transactionTypeLabel } from '../../utils/transactionLabels';
 
 const pad = (n: number) => String(n).padStart(2, '0');
 const dateKey = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -32,6 +33,52 @@ function describeTime(event: calendar.CalendarEvent) {
   return `${start} – ${eventDate(event) === endDay ? '' : `${endDay} `}${timeText(event.ends_at)}`;
 }
 
+const activityDate = (item: calendar.CalendarActivity) => beijingTime(item.at).split(' ')[0];
+const TASK_KINDS = new Set(['custom_task', 'scheduled_transfer']);
+const STATUS_LABELS: Record<string, string> = {
+  SCHEDULED: '等待时间', STARTED: '已启动 Agent', FINISHED: '已完成',
+  WAITING_CONFIRMATION: '待确认转账', WAITING_VERIFICATION: '待验证转账', WAITING_EXECUTION: '等待自动转账',
+  EXECUTING: '转账中', RECONCILING: '核对转账结果', SUCCEEDED: '转账成功', FAILED: '转账失败',
+};
+const kindLabel = (item: calendar.CalendarActivity) =>
+  item.kind === 'custom_task' ? '定时任务' : item.kind === 'scheduled_transfer' ? '定时转账'
+    : item.kind === 'subscription' ? '订阅扣款（预计）' : transactionTypeLabel(item.type);
+const yuan = (fen: number) => (Math.abs(fen) / 100).toLocaleString('zh-CN', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+const signed = (fen: number) => `${fen > 0 ? '+' : fen < 0 ? '-' : '±'}¥${yuan(fen)}`;
+// 方格较窄，万元以上用“万”缩写；完整金额放在提示里。
+const compact = (fen: number) => {
+  const sign = fen > 0 ? '+' : fen < 0 ? '-' : '±';
+  const value = Math.abs(fen) / 100;
+  return `${sign}${value >= 10000 ? `${(value / 10000).toLocaleString('zh-CN', { maximumFractionDigits: 2 })}万` : yuan(fen)}`;
+};
+const flowTone = (fen: number) => fen > 0 ? 'in' : fen < 0 ? 'out' : 'flat';
+
+interface DaySummary { events: number; tasks: number; actual: number | null; expected: number | null }
+function summarize(events: calendar.CalendarEvent[], activity: calendar.CalendarActivity[]): DaySummary {
+  const sum = (kind: 'actual' | 'expected') => {
+    const counted = activity.filter(item => item.money === kind && item.amount_fen !== null);
+    return counted.length ? counted.reduce((total, item) => total + (item.amount_fen ?? 0), 0) : null;
+  };
+  return { events: events.length, tasks: activity.filter(item => TASK_KINDS.has(item.kind)).length, actual: sum('actual'), expected: sum('expected') };
+}
+
+type AgendaEntry = { at: number; event: calendar.CalendarEvent } | { at: number; activity: calendar.CalendarActivity };
+
+function ActivityRow({ item }: { item: calendar.CalendarActivity }) {
+  const tone = item.amount_fen === null ? '' : item.money === 'expected' ? 'expected' : item.money === 'actual' ? flowTone(item.amount_fen) : 'flat';
+  return <li className={`calendar-activity ${item.kind}`}>
+    <div className="calendar-event-meta"><span>{timeText(item.at)}</span><small>{kindLabel(item)}{STATUS_LABELS[item.status] ? ` · ${STATUS_LABELS[item.status]}` : ''}</small></div>
+    <div className="calendar-activity-row">
+      <h3>{item.title}</h3>
+      {item.amount_fen !== null && <strong className={`calendar-flow ${tone}`}>{signed(item.amount_fen)}</strong>}
+    </div>
+    {item.detail && <p className="calendar-description">{item.detail}</p>}
+    {item.kind === 'scheduled_transfer' && item.amount_fen !== null && item.money === null && <small className="calendar-activity-note">
+      {item.status === 'SUCCEEDED' ? '已执行，实际金额计入当天资金流动' : '尚未确认或未执行，不计入预计变动'}</small>}
+    {item.kind === 'custom_task' && <small className="calendar-activity-note">任务描述中提到的金额不计入资金变动</small>}
+  </li>;
+}
+
 function errorMessage(error: unknown) {
   const detail = (error as { response?: { data?: { detail?: string | { message?: string } | { msg?: string }[] } } })?.response?.data?.detail;
   if (typeof detail === 'string') return detail;
@@ -50,7 +97,7 @@ export default function Calendar({ revision, onContextChange, scheduledTasks }: 
   const [selected, setSelected] = useState(today);
   const [month, setMonth] = useState(() => dayDate(`${today.slice(0, 7)}-01`));
   const [handoffEventId, setHandoffEventId] = useState<string>();
-  const [eventSnapshot, setEventSnapshot] = useState<{range:string;items:calendar.CalendarEvent[]}|null>(null);
+  const [eventSnapshot, setEventSnapshot] = useState<{range:string;items:calendar.CalendarEvent[];activity:calendar.CalendarActivity[]}|null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
@@ -80,6 +127,12 @@ export default function Calendar({ revision, onContextChange, scheduledTasks }: 
   const range=JSON.stringify([start,end,timeZone]);
   const currentSnapshot=eventSnapshot?.range===range?eventSnapshot:null;
   const events=useMemo(()=>currentSnapshot?.items??[],[currentSnapshot]);
+  const activity=useMemo(()=>currentSnapshot?.activity??[],[currentSnapshot]);
+  const activityByDay=useMemo(()=>{
+    const map=new Map<string,calendar.CalendarActivity[]>();
+    for(const item of activity){const key=activityDate(item);map.set(key,[...(map.get(key)??[]),item]);}
+    return map;
+  },[activity]);
   useEffect(() => {
     const item = !loadError ? events.find(event => eventKey(event) === selectedEventKey && onDay(event, dayDate(selected))) : undefined;
     onContextChange?.({ version: 1, page: 'thirdParty', calendar: {
@@ -92,8 +145,8 @@ export default function Calendar({ revision, onContextChange, scheduledTasks }: 
     let active = true;
     setLoading(true);
     setLoadError('');
-    calendar.listEvents(start, end, timeZone).then(items => {
-      if (active) setEventSnapshot({range,items});
+    Promise.all([calendar.listEvents(start, end, timeZone), calendar.listActivity(start, end)]).then(([items, activity]) => {
+      if (active) setEventSnapshot({range,items,activity});
     }).catch(error => {
       if (active) setLoadError(errorMessage(error));
     }).finally(() => { if (active) setLoading(false); });
@@ -109,6 +162,22 @@ export default function Calendar({ revision, onContextChange, scheduledTasks }: 
   }, [busy]);
 
   const selectedEvents = events.filter(event => onDay(event, dayDate(selected)));
+  const selectedActivity = activityByDay.get(selected) ?? [];
+  const selectedSummary = summarize(selectedEvents, selectedActivity);
+  // 日程与资金/任务事件合并，按发生时间排列；全天或跨日开始的日程排在当天最前。
+  const dayStart = new Date(`${selected}T00:00:00+08:00`).getTime();
+  const agenda: AgendaEntry[] = [
+    ...selectedEvents.map(item => ({ at: item.all_day ? dayStart - 1 : Math.max(dayStart, new Date(item.starts_at).getTime()), event: item })),
+    ...selectedActivity.map(item => ({ at: new Date(item.at).getTime(), activity: item })),
+  ].sort((a, b) => a.at - b.at);
+  const renderEvent = (item: calendar.CalendarEvent) => <li key={`event-${eventKey(item)}`} id={'calendar-event-' + eventKey(item)} tabIndex={-1}>
+    <div className="calendar-event-meta"><span>{describeTime(item)}</span><small>日程 · {item.source === 'ics' ? '导入' : '手动'}{item.recurring ? ' · 重复' : ''}</small></div>
+    <h3>{item.title}</h3>
+    {eventDate(item) !== selected && <small>开始于 {eventDate(item)}</small>}
+    {item.location && <p className="calendar-location">地点：{item.location}</p>}
+    {item.description && <p className="calendar-description">{item.description}</p>}
+    <button className="calendar-delete" disabled={busy||loading||!!loadError} onClick={() => setDeleting(item)}>删除{item.recurring ? '整个重复日程' : '事件'}</button>
+  </li>;
   const selectDay = (key: string) => {
     setSelected(key);
     const d = dayDate(key);
@@ -260,16 +329,26 @@ export default function Calendar({ revision, onContextChange, scheduledTasks }: 
         <div className="calendar-days">
           {days.map(day => {
             const key = dateKey(day);
-            const items = events.filter(event => onDay(event, day));
-            return <button key={key} aria-label={`${key}，${items.length} 个事件`} aria-pressed={selected === key} className={`calendar-day ${day.getMonth() !== month.getMonth() ? 'outside' : ''} ${selected === key ? 'selected' : ''} ${key === today ? 'today' : ''}`} onClick={() => selectDay(key)}>
+            const summary = summarize(events.filter(event => onDay(event, day)), activityByDay.get(key) ?? []);
+            const label = [`${key}`, `${summary.events} 个日程`, `${summary.tasks} 个任务`,
+              summary.actual !== null ? `资金流动 ${signed(summary.actual)}` : '',
+              summary.expected !== null ? `预计变动 ${signed(summary.expected)}` : ''].filter(Boolean).join('，');
+            const any = summary.events || summary.tasks || summary.actual !== null || summary.expected !== null;
+            return <button key={key} aria-label={label} title={label} aria-pressed={selected === key} className={`calendar-day ${day.getMonth() !== month.getMonth() ? 'outside' : ''} ${selected === key ? 'selected' : ''} ${key === today ? 'today' : ''}`} onClick={() => selectDay(key)}>
               <span className="calendar-day-number">{day.getDate()}</span>
-              {items.slice(0, 2).map(item => <span className={`calendar-chip ${item.source}`} key={eventKey(item)}>{item.all_day ? '全天' : timeText(item.starts_at)} {item.title}</span>)}
-              {items.length > 2 && <small>还有 {items.length - 2} 项</small>}
-              {items.length > 0 && <span className="calendar-mobile-dot" />}
+              {(summary.events > 0 || summary.tasks > 0) && <span className="calendar-day-counts">
+                {summary.events > 0 && <span className="calendar-count event">{summary.events} 日程</span>}
+                {summary.tasks > 0 && <span className="calendar-count task">{summary.tasks} 任务</span>}
+              </span>}
+              {summary.expected !== null && <span className="calendar-flow expected">{compact(summary.expected)}</span>}
+              {summary.actual !== null && <span className="calendar-day-money">
+                <span className={`calendar-flow ${flowTone(summary.actual)}`}>{compact(summary.actual)}</span>
+              </span>}
+              {any && <span className="calendar-mobile-dot" />}
             </button>;
           })}
         </div>
-        <p className="hint calendar-footnote">显示时区：{timeZone} · 导入的全天事件按原日期显示</p>
+        <p className="hint calendar-footnote calendar-legend"><span className="calendar-flow in">+ 净流入</span><span className="calendar-flow out">- 净流出</span><span className="calendar-flow expected">预计变动（订阅、已确认的定时转账）</span><span>显示时区：{timeZone}</span></p>
       </section>
       <div className="calendar-side">
       <aside className="card calendar-agenda">
@@ -277,15 +356,13 @@ export default function Calendar({ revision, onContextChange, scheduledTasks }: 
           <span className="calendar-refresh-status" role="status">{currentSnapshot&&loading?'正在更新…':currentSnapshot&&loadError?'上次日程':''}</span>
         </div>
         <label>选择日期<input aria-label="选择日历日期" type="date" value={selected} onChange={event => { if (event.target.value) selectDay(event.target.value); }} /></label>
-        {!currentSnapshot&&loading ? <p className="hint" role="status">正在加载日程…</p> : !currentSnapshot&&loadError ? <p className="hint">日程未能加载，请重试。</p> : selectedEvents.length === 0 ? <div className="calendar-empty"><strong>当天没有日程</strong><button className="secondary" disabled={busy} onClick={add}>添加当天事件</button></div> :
-          <ul className="calendar-event-list">{selectedEvents.map(item => <li key={eventKey(item)} id={'calendar-event-' + eventKey(item)} tabIndex={-1}>
-            <div className="calendar-event-meta"><span>{describeTime(item)}</span><small>{item.source === 'ics' ? '导入' : '手动'}{item.recurring ? ' · 重复' : ''}</small></div>
-            <h3>{item.title}</h3>
-            {eventDate(item) !== selected && <small>开始于 {eventDate(item)}</small>}
-            {item.location && <p className="calendar-location">地点：{item.location}</p>}
-            {item.description && <p className="calendar-description">{item.description}</p>}
-            <button className="calendar-delete" disabled={busy||loading||!!loadError} onClick={() => setDeleting(item)}>删除{item.recurring ? '整个重复日程' : '事件'}</button>
-          </li>)}</ul>}
+        {currentSnapshot && agenda.length > 0 && <p className="calendar-day-summary">
+          <span>{selectedSummary.events} 个日程</span><span>{selectedSummary.tasks} 个任务</span>
+          {selectedSummary.actual !== null && <span className={`calendar-flow ${flowTone(selectedSummary.actual)}`}>资金流动 {signed(selectedSummary.actual)}</span>}
+          {selectedSummary.expected !== null && <span className="calendar-flow expected">预计变动 {signed(selectedSummary.expected)}</span>}
+        </p>}
+        {!currentSnapshot&&loading ? <p className="hint" role="status">正在加载日程…</p> : !currentSnapshot&&loadError ? <p className="hint">日程未能加载，请重试。</p> : agenda.length === 0 ? <div className="calendar-empty"><strong>当天没有日程和资金变动</strong><button className="secondary" disabled={busy} onClick={add}>添加当天事件</button></div> :
+          <ul className="calendar-event-list">{agenda.map(entry => 'event' in entry ? renderEvent(entry.event) : <ActivityRow key={entry.activity.item_id} item={entry.activity} />)}</ul>}
       </aside>
       {scheduledTasks}
       </div>

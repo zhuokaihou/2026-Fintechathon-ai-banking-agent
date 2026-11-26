@@ -33,3 +33,19 @@ export const importCalendar = (file: File, timeZone: string) => {
     '/calendar/import', body, { headers: { 'Content-Type': 'multipart/form-data' } },
   ).then(r => r.data);
 };
+
+/** 日历中的资金与任务事件。money: actual=已发生资金流，expected=确定会发生的预计资金流，null=不计入。 */
+export interface CalendarActivity {
+  item_id: string;
+  kind: 'transaction' | 'subscription' | 'scheduled_transfer' | 'custom_task';
+  type: string;
+  at: string;
+  title: string;
+  detail: string | null;
+  status: string;
+  amount_fen: number | null;
+  money: 'actual' | 'expected' | null;
+}
+
+export const listActivity = (start: string, end: string) =>
+  apiClient.get<CalendarActivity[]>('/calendar/activity', { params: { start, end } }).then(r => r.data);

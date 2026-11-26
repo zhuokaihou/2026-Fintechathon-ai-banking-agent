@@ -52,3 +52,16 @@ class CalendarImportResult(BaseModel):
     updated: int
     skipped: int
     total: int
+
+
+class CalendarActivityView(BaseModel):
+    """日历中的资金与任务事件。money: actual=已发生资金流，expected=确定会发生的预计资金流，null=不计入。"""
+    item_id: str
+    kind: Literal["transaction", "subscription", "scheduled_transfer", "custom_task"]
+    type: str
+    at: datetime
+    title: str
+    detail: str | None = None
+    status: str
+    amount_fen: int | None = None
+    money: Literal["actual", "expected"] | None = None
