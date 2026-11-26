@@ -188,10 +188,13 @@ async def test_planner_uses_wire_shape_and_runner_receives_frozen_call(context, 
     assert executed == [arguments]
     definitions = next(message['content'] for message in model.graph_contexts[0]
                        if message['content'].startswith('工具参数定义。'))
-    shape = json.loads(definitions.split('\n', 1)[1])['manage_task_card']
-    assert {'action', 'card_type'} <= set(shape['required'])
-    assert shape['$defs']['TransferFieldValues']['properties']['amount_fen']['anyOf'][0]['type'] == 'integer'
-    assert 'recipient_phone' not in shape['$defs']['TransferFieldValues']['properties']
+    shapes = definitions.split('\n', 1)[1].splitlines()
+    assert 'namespace manage_task_card {' in shapes
+    signature = next(line for line in shapes if 'type Arguments = {action:' in line and 'card_type:' in line)
+    assert 'transfer?: TransferChanges | null' in signature
+    transfer_fields = next(line for line in shapes if 'type TransferFieldValues = ' in line)
+    assert 'amount_fen?: Integer | null' in transfer_fields
+    assert 'recipient_phone' not in transfer_fields
 
 
 def test_check_rejects_invalid_graphs_and_keeps_valid_domains():

@@ -438,33 +438,52 @@ def space_context(space: dict) -> list[dict]:
     return [_graph_context(graph) for graph in reversed(space['graphs']) if resumable(graph)]
 
 
-def _argument_shape(schema: dict) -> dict:
-    """Keep wire types and nesting without duplicating tool prompts in the planner."""
-    shape = {key: schema[key] for key in (
-        'type', 'required', 'enum', 'const', '$ref', 'format',
-    ) if key in schema}
-    for key in ('properties', '$defs'):
-        if key in schema:
-            shape[key] = {name: _argument_shape(value) for name, value in schema[key].items()}
-    for key in ('anyOf', 'oneOf', 'allOf'):
-        if key in schema:
-            shape[key] = [_argument_shape(value) for value in schema[key]]
-    if isinstance(schema.get('items'), dict):
-        shape['items'] = _argument_shape(schema['items'])
-    return shape
+def _argument_type(schema: dict) -> str:
+    """Render the native tool's JSON shape as a compact TypeScript signature."""
+    if "$ref" in schema:
+        return schema["$ref"].rsplit("/", 1)[-1]
+    if "const" in schema:
+        return json.dumps(schema["const"], ensure_ascii=False)
+    if "enum" in schema:
+        return " | ".join(json.dumps(value, ensure_ascii=False) for value in schema["enum"])
+    for modifier, joiner in (("anyOf", " | "), ("oneOf", " | "), ("allOf", " & ")):
+        if modifier in schema:
+            return joiner.join(_argument_type(option) for option in schema[modifier])
+    if "properties" in schema:
+        required = set(schema.get("required", ()))
+        fields = [f"{key}{'' if key in required else '?'}: {_argument_type(value)}"
+                  for key, value in schema["properties"].items()]
+        return "{" + "; ".join(fields) + "}"
+    kind = schema.get("type")
+    if kind == "array":
+        return f"Array<{_argument_type(schema.get('items', {}))}>"
+    if kind == "object":
+        extra = schema.get("additionalProperties")
+        return f"Record<string, {_argument_type(extra) if isinstance(extra, dict) else 'unknown'}>"
+    if kind == "integer":
+        return "Integer"
+    return kind or "unknown"
 
 
 @lru_cache(maxsize=8)
-def _planner_wire_shapes(names: tuple[str, ...]) -> str:
+def _planner_wire_signatures(names: tuple[str, ...]) -> str:
     from .nova import TOOL_REGISTRY
     from .task_cards import READ_ONLY_SCHEMA, TOOL_NAME
-    definitions = {
-        name: _argument_shape(TOOL_REGISTRY[name]['schema']['function']['parameters'])
+    schemas = {
+        name: TOOL_REGISTRY[name]['schema']['function']['parameters']
         for name in names if name in TOOL_REGISTRY
     }
-    if TOOL_NAME not in definitions:
-        definitions[TOOL_NAME] = _argument_shape(READ_ONLY_SCHEMA['function']['parameters'])
-    return json.dumps(definitions, ensure_ascii=False, separators=(',', ':'))
+    schemas.setdefault(TOOL_NAME, READ_ONLY_SCHEMA['function']['parameters'])
+    signatures = ["type Integer = number;"]
+    for name, schema in sorted(schemas.items()):
+        arguments = _argument_type(schema)
+        if not schema.get("$defs"):
+            signatures.append(f"type {name} = {arguments};")
+            continue
+        definitions = [f"  type {key} = {_argument_type(value)};"
+                       for key, value in schema["$defs"].items()]
+        signatures.extend([f"namespace {name} {{", f"  type Arguments = {arguments};", *definitions, "}"])
+    return "\n".join(signatures)
 
 
 async def update(client, messages: list[dict], catalog: dict, space: dict,
@@ -478,12 +497,14 @@ async def update(client, messages: list[dict], catalog: dict, space: dict,
     names.add('read_task_history')
     prompt = [*messages, {"role": "system", "content": "任务规划规则：" + load_skill("planning")},
               {"role": "system", "content": (
-                  "工具参数定义。tools[].arguments 必须使用对应工具的真实 JSON 字段与值类型。"
+                  "工具参数定义。以下 TypeScript 签名仅供阅读；tools[].arguments 输出 JSON 对象。"
+                  "命名空间中的 Arguments 是该工具的参数；? 表示可省略，Integer 表示整数。"
+                  "字段和值须符合对应签名。"
                   "已知业务字段应在此固定，未知对象 ID 省略，由后续可信查询补入。"
                   "manage_task_card 必须填 action 和 card_type；写卡字段放在与 card_type 同名的对象内。"
                   "有 set 的卡片将明确要填写的字段放在 set 内，amount_fen 表示整数分。"
                   "本人填写的敏感字段缺失时照样规划草稿，将该字段留空。\n"
-                  + _planner_wire_shapes(tuple(sorted(names))))},
+                  + _planner_wire_signatures(tuple(sorted(names))))},
               {"role": "system", "content": SPACE_PROMPT + (
         "未结束的任务图（可信执行状态，最近的在前）：" + json.dumps(open_graphs, ensure_ascii=False)
         if (open_graphs := space_context(space)) else
