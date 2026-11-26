@@ -10,63 +10,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...database.connection import AsyncSessionLocal
 from ...domain.time import as_utc
-from ...models.account import AccountORM
 from ...models.scheduled_task import ScheduledTaskORM
-from ...models.subscription import SubscriptionORM
-from ...models.transaction import TransactionORM
 from ...models.workflow import TransferPlanORM, TransferTaskORM
 from .. import scheduled_tasks
 from ..bank import scheduled_holds
-from ..bank.account_scope import isolated_account_ids
-from ..bank.bill_schedules import occurrences
-from ..bank.transaction_display import display_counterparty, transfer_counterparty_names
+from ..bank.calendar_activity import read_activity
 from .events import CalendarError
 
-INFLOW = {"transfer_in", "merchant_sale", "refund", "salary", "investment_redemption", "simulation_credit"}
-OUTFLOW = {"transfer_out", "purchase", "refund_out", "subscription", "investment_purchase"}
 # 本人已确认、等待或正在自动执行的定时转账才计入预计资金变动。
 CONFIRMED_TRANSFER = {"WAITING_EXECUTION", "EXECUTING", "RECONCILING"}
-CYCLES = {"WEEKLY", "MONTHLY", "QUARTERLY", "YEARLY"}
 # 定时转账在日历中不可修改，只能在执行前撤销；执行前前端仍按最新任务快照的 allowed_actions 核对。
 CANCELLABLE_TRANSFER = {"WAITING_CONFIRMATION", "WAITING_VERIFICATION", "READY", "WAITING_EXECUTION"}
 
 
 def _in_range(at: datetime, start: datetime, end: datetime) -> bool:
     return start <= at < end
-
-
-async def _transactions(db: AsyncSession, account_ids: list[str], start: datetime, end: datetime) -> list[dict]:
-    rows = (await db.scalars(select(TransactionORM).where(
-        TransactionORM.account_id.in_(account_ids), TransactionORM.status == "completed",
-        TransactionORM.timestamp >= start, TransactionORM.timestamp < end))).all()
-    names = await transfer_counterparty_names(db, rows)
-    items = []
-    for tx in rows:
-        sign = 1 if tx.type in INFLOW else -1 if tx.type in OUTFLOW else 0
-        items.append({"item_id": f"tx-{tx.tx_id}", "kind": "transaction", "type": tx.type,
-                      "at": as_utc(tx.timestamp, legacy_utc=True), "title": display_counterparty(tx, names),
-                      "detail": tx.note or None, "status": tx.status,
-                      "amount_fen": sign * tx.amount_fen if sign else None, "money": "actual" if sign else None})
-    return items
-
-
-async def _subscriptions(db: AsyncSession, user_id: str, start: datetime, end: datetime) -> list[dict]:
-    rows = (await db.scalars(select(SubscriptionORM).join(
-        AccountORM, AccountORM.account_id == SubscriptionORM.debit_account_id).where(
-        SubscriptionORM.user_id == user_id, AccountORM.user_id == user_id,
-        SubscriptionORM.status == "ACTIVE"))).all()
-    items = []
-    for sub in rows:
-        anchor = as_utc(sub.next_charge_at, legacy_utc=True)
-        dates = list(occurrences(anchor, sub.billing_cycle, start, end)) if sub.billing_cycle in CYCLES else \
-            [anchor] if _in_range(anchor, start, end) else []
-        for at in dates:
-            at = at.astimezone(timezone.utc)
-            items.append({"item_id": f"sub-{sub.subscription_id}-{at.date().isoformat()}", "kind": "subscription",
-                          "type": "subscription", "at": at, "title": sub.merchant_name,
-                          "detail": "订阅自动扣款", "status": sub.status,
-                          "amount_fen": -sub.amount_fen, "money": "expected"})
-    return items
 
 
 async def _scheduled_transfers(db: AsyncSession, user_id: str, own_accounts: set[str],
@@ -125,11 +83,8 @@ async def list_activity(user_id: str, start: datetime, end: datetime,
         async with AsyncSessionLocal() as owned:
             return await list_activity(user_id, start, end, session=owned)
     start, end = start.astimezone(timezone.utc), end.astimezone(timezone.utc)
-    account_ids = list((await session.scalars(select(AccountORM.account_id).where(
-        AccountORM.user_id == user_id, AccountORM.account_id.not_in(isolated_account_ids())))).all())
-    items = await _transactions(session, account_ids, start, end) if account_ids else []
-    items += await _subscriptions(session, user_id, start, end)
-    items += await _scheduled_transfers(session, user_id, set(account_ids), start, end)
+    account_ids, items = await read_activity(session, user_id, start, end)
+    items += await _scheduled_transfers(session, user_id, account_ids, start, end)
     items += await _custom_tasks(session, user_id, start, end)
     items.sort(key=lambda item: (item["at"], item["item_id"]))
     return items

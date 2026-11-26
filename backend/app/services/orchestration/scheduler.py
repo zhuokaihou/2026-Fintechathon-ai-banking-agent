@@ -11,12 +11,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from ...domain import TaskPhase
 from ...integrations.bank_api import BankApi
 from ...models.workflow import TransferPlanORM, TransferTaskORM
-from ...models.subscription import SubscriptionORM
 from .task_service import (
     EXPIRABLE_PHASES, SCHEDULE_EXPIRED_RELEASE_PENDING, TaskError, accept_task, expire_scheduled_task,
     release_expired_schedule_hold,
 )
-from ..bank.subscription_service import ACTIVE, simulate_subscription_charge
+from ..bank.subscription_service import due_monthly_subscriptions, simulate_subscription_charge
 from ..bank.transfer_service import BankError
 from ...domain.time import as_utc
 import hashlib
@@ -172,12 +171,7 @@ async def execute_due_subscription_charges(
 ) -> int:
     """Charge each due monthly cycle through the bank's locked, idempotent path."""
     current_time = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    due = (await db.execute(select(SubscriptionORM.subscription_id, SubscriptionORM.user_id,
-                                   SubscriptionORM.state_version, SubscriptionORM.next_charge_at).where(
-        SubscriptionORM.status == ACTIVE,
-        SubscriptionORM.billing_cycle == "MONTHLY",
-        SubscriptionORM.next_charge_at <= current_time,
-    ).order_by(SubscriptionORM.next_charge_at, SubscriptionORM.subscription_id).limit(1000))).all()
+    due = await due_monthly_subscriptions(db, current_time)
     charged = 0
     for subscription_id, user_id, version, raw_due_at in due:
         due_at = as_utc(raw_due_at, legacy_utc=True)

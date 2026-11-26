@@ -12,9 +12,9 @@ from typing import Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
 
 from ...audit.spans import audited
+from ...bank.contacts import list_contacts
 from ...bank.phone import mask_phone
 from ....domain.phone import PHONE
 from .base import (CardContext, TaskCardError, bump, card_result, check_version, copy_state, find_entry,
@@ -66,16 +66,6 @@ class ContactChanges(BaseModel):
 
 
 # --------------------------------------------------------------------------- 卡片视图
-
-async def contact_rows(db, user_id: str) -> list[dict]:
-    from ....models.contact import ContactORM
-    rows = (await db.scalars(select(ContactORM).where(ContactORM.user_id == user_id)
-                             .order_by(ContactORM.name, ContactORM.contact_id))).all()
-    return [{"contact_id": row.contact_id, "name": row.name, "nickname": row.nickname,
-             "phone_masked": mask_phone(row.phone) if row.phone_known else None,
-             "card_masked": f"**** **** **** {row.account_number[-4:]}" if row.card_known else None}
-            for row in rows]
-
 
 def _matches(entry: dict, rows: list[dict]) -> list[dict]:
     target = (entry.get("target_name") or "").strip().casefold()
@@ -262,7 +252,7 @@ async def apply_changes(context: CardContext, *, card_id: str | None, expected_v
     if previous:
         return await card_result(cc, row, VIEW_GROUP, ID, previous.response["card_id"],
                                  changed=previous.response.get("changed", []), replayed=True)
-    rows = await contact_rows(cc.db, cc.user_id)
+    rows = await list_contacts(cc.user_id, session=cc.db)
     state = copy_state(row)
     entries = list(state.get(GROUP, []))
     created = False
@@ -292,7 +282,7 @@ async def apply_changes(context: CardContext, *, card_id: str | None, expected_v
         entry.pop("phone", None)
         entry.pop("card_number", None)
         changed.append(ACTION_LABELS[entry["action"]] + "已完成")
-        rows = await contact_rows(cc.db, cc.user_id)
+        rows = await list_contacts(cc.user_id, session=cc.db)
     if not changed:
         result = await card_result(cc, row, VIEW_GROUP, ID, entry[ID], changed=[], rejected=rejected,
                                    error="CONTACT_CARD_NO_CHANGE", message="卡片上已是这些内容，没有修改。")
@@ -327,7 +317,7 @@ async def cancel(context: CardContext, *, card_id: str, expected_version: int | 
     record_receipt(cc, receipt_id, payload_digest, {"card_id": card_id})
     await cc.db.commit()
     result = await card_result(cc, row, VIEW_GROUP, ID, card_id)
-    result["card"] = card_view(entry, await contact_rows(cc.db, cc.user_id))
+    result["card"] = card_view(entry, await list_contacts(cc.user_id, session=cc.db))
     return result
 
 
@@ -372,6 +362,6 @@ def reply(result: dict, rejected: list[str]) -> str:
 async def chat_contact_tasks(db, user_id: str, state: dict) -> list[dict]:
     """联系人任务卡的会话视图；card 是本人与 NOVA 共同读写的统一卡片视图。"""
     entries = [dict(item) for item in state.get(GROUP, []) if not item.get("closed")]
-    rows = await contact_rows(db, user_id) if entries else []
+    rows = await list_contacts(user_id, session=db) if entries else []
     return [{ID: entry[ID], "origin_request_id": entry["origin_request_id"], "action": entry["action"],
              "status": _status(entry), "card": card_view(entry, rows)} for entry in entries]
