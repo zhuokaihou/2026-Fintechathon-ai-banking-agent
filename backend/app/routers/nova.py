@@ -124,7 +124,7 @@ async def _prepare(
         if recorded is not None:
             return request, [], [], recorded
     from ..services.ai.scheduled_funding import validate_dispatch_session
-    await validate_dispatch_session(db, user_id, request.request_id, request.session_id)
+    await validate_dispatch_session(db, user_id, request.request_id, request.session_id, request.message)
     if request.session_id:
         conversation = await bank_conversations.get(db, user_id, request.session_id)
     else:

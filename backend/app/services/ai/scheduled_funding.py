@@ -2,12 +2,14 @@
 from sqlalchemy import select
 
 from ...models.scheduled_task import ScheduledTaskFundingORM, ScheduledTaskORM, ScheduledTransferFundingORM
+from ..bank import nova_conversations
 from ..bank.transfer_service import BankError
 from ..scheduled_tasks import dispatch_session_id
 
 
-async def validate_dispatch_session(db, user_id: str, request_id: str | None, session_id: str | None) -> None:
-    """Scheduled dispatches may only run in the conversation selected by the bank."""
+async def validate_dispatch_session(db, user_id: str, request_id: str | None,
+                                    session_id: str | None, message: str) -> None:
+    """Bind the first dispatched turn to its saved task and dedicated conversation."""
     if not request_id:
         return
     task = await db.scalar(select(ScheduledTaskORM).where(
@@ -18,6 +20,10 @@ async def validate_dispatch_session(db, user_id: str, request_id: str | None, se
     expected = funding.session_id if funding and funding.session_id else dispatch_session_id(task)
     if task.status != "STARTED" or expected != session_id:
         raise BankError("请从原定时任务打开办理对话", "SCHEDULED_SESSION_MISMATCH", 409)
+    description = nova_conversations.redact_proof(nova_conversations._decrypt(task.description_ciphertext))
+    if description != message:
+        raise BankError("任务启动内容与已保存的描述不一致，请从日历重新打开任务",
+                        "SCHEDULED_DESCRIPTION_MISMATCH", 409)
 
 
 async def running_funding(db, user_id: str, session_id: str | None) -> ScheduledTaskFundingORM | None:

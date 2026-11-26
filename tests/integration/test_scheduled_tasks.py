@@ -150,7 +150,7 @@ async def test_custom_task_locks_cash_spent_only_by_its_conversation_and_returns
         assert started["status"] == "RUNNING" and started["can_finish"] and not started["completed"]
         task_session_id = started["dispatch_session_id"]
         assert started["dispatch_pending"]
-        await validate_dispatch_session(db, "U1", started["dispatch_request_id"], task_session_id)
+        await validate_dispatch_session(db, "U1", started["dispatch_request_id"], task_session_id, started["description"])
 
         # Free cash is 400; the task's own payment of 500 draws 500 from the lock.
         assert (await pay(await prepare_payment("in-task", task_funding=True), "in-task"))["outcome"] == "SUCCEEDED"
@@ -208,10 +208,16 @@ async def test_scheduled_tasks_open_separate_conversations_and_resume_without_re
         assert (await running_funding(db, "U1", key)).task_id == view["task_id"]
         assert await running_funding(db, "U2", key) is None
     with pytest.raises(BankError) as wrong:
-        await validate_dispatch_session(db, "U1", first["dispatch_request_id"], second["dispatch_session_id"])
+        await validate_dispatch_session(db, "U1", first["dispatch_request_id"], second["dispatch_session_id"], first["description"])
     assert wrong.value.code == "SCHEDULED_SESSION_MISMATCH"
+    await validate_dispatch_session(db, "U1", first["dispatch_request_id"],
+                                    first["dispatch_session_id"], first["description"])
+    with pytest.raises(BankError) as changed:
+        await validate_dispatch_session(db, "U1", first["dispatch_request_id"],
+                                        first["dispatch_session_id"], second["description"])
+    assert changed.value.code == "SCHEDULED_DESCRIPTION_MISMATCH"
     await nova_conversations.append_turn(db, "U1", first["dispatch_session_id"],
-                                         first["dispatch_request_id"], "准备礼物", "等待本人选择")
+                                         first["dispatch_request_id"], first["description"], "等待本人选择")
     resumed = await scheduled_tasks.start_custom_task(db, user_id="U1", task_id="SCT-gift")
     assert resumed["dispatch_session_id"] == first["dispatch_session_id"]
     assert resumed["dispatch_pending"] is False
