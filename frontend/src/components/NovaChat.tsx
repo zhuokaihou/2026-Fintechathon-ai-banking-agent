@@ -11,7 +11,7 @@ import {appendVoiceText, NOVA_MAX_INPUT} from '../utils/voiceInput';
 import {getNovaExecutionQueue,advanceNovaExecutionQueue,stopNovaExecutionQueue,type NovaExecutionQueue} from '../services/nova';
 import {createPortal} from 'react-dom';
 import {getNovaWealthCards,deleteNovaConversation,deleteAllNovaConversations,type NovaWealthCard as WealthCard} from '../services/nova';
-import { Component, FormEvent, type ReactNode, type ComponentProps, type ComponentPropsWithoutRef, type MutableRefObject, type RefObject, useEffect, useLayoutEffect, useRef, useState, lazy, Suspense } from 'react';
+import { FormEvent, type ComponentProps, type ComponentPropsWithoutRef, type MutableRefObject, type RefObject, useEffect, useLayoutEffect, useRef, useState, lazy, Suspense } from 'react';
 import NovaTransferCard from './NovaTransferCard';
 import NovaCollectionCard from './NovaCollectionCard';
 import NovaCardOperationCard from './NovaCardOperationCard';
@@ -25,6 +25,7 @@ import NovaBillCard from './NovaBillCard';
 import {getNovaBillResults,getNovaWealthViews,type NovaWealthProductView,getNovaTaskGraphs,type NovaBillResult,type BillResultTarget,type NovaTaskGraph as TaskGraph} from '../services/nova';
 import NovaTaskGraph from './NovaTaskGraph';
 import NovaTurnAudit from './NovaTurnAudit';
+import ContentBoundary from './ContentBoundary';
 import { getNovaBillActions, type NovaBillAction, type NovaPromptRequest } from '../services/nova';
 import { formatYuanText } from '../utils/money';
 import { streamNova, continueNovaTaskSpace, getNovaVoiceReply, getNovaTaskSession, listNovaConversations, createNovaConversation, getNovaConversation, NovaConversation, NovaMessage, NovaReply, NovaPageContext, NovaStreamEvent, NovaTransferTask, NovaTaskRequest, NovaTaskSession, NovaCollectionCard as CollectionCard, NovaChatCardTask, NovaChatSubscriptionTask, NovaChatCalendarTask, NovaChatShopTask, NovaChatScheduledTask, NovaPaymentRequestTask, NovaChatContactTask } from '../services/nova';
@@ -37,23 +38,12 @@ const NovaBillResults=lazy(()=>import('./NovaBillResults'));
 const NovaWealthProductView=lazy(()=>import('./NovaWealthProductView'));
 const NovaWealthCard=lazy(()=>import('./NovaWealthCard'));
 
-class ReplyFormatBoundary extends Component<{ text: string; children: ReactNode }, { fallback: boolean }> {
-  state = { fallback: false };
-  static getDerivedStateFromError() { return { fallback: true }; }
-
-  render() {
-    return this.state.fallback
-      ? <p className="nova-plain-reply">{this.props.text}</p>
-      : this.props.children;
-  }
-}
-
 function NovaMarkdown(props: ComponentProps<typeof MarkdownReply>) {
-  return <ReplyFormatBoundary text={props.content}>
+  return <ContentBoundary fallback={<p className="nova-plain-reply">{props.content}</p>}>
     <Suspense fallback={<p aria-busy="true">正在呈现回复…</p>}>
       <MarkdownReply {...props}/>
     </Suspense>
-  </ReplyFormatBoundary>;
+  </ContentBoundary>;
 }
 
 type Entry = NovaMessage & { details?: NovaReply; streaming?: boolean; status?: string };
@@ -1013,8 +1003,25 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
             })[entry.details.grounding.status]}</small>}
             {visibleToolCalls(entry.details).map((call, callIndex) => <details key={callIndex}><summary>{TOOL_LABELS[call.name]}{!call.result.error ? '' : String(call.result.error).endsWith('_NO_CHANGE') ? '（无需修改）' : '（失败）'}</summary><p>{queryRecord(call)}</p></details>)}
             </div>}
-            {entry.role==='assistant'&&billResults.filter(card=>card.request_id===entry.request_id).map(card=><Suspense key={card.result_id} fallback={<p role="status">正在加载账单图表…</p>}><NovaBillResults card={card} onNavigate={onBillNavigate}/></Suspense>)}
-            {entry.role==='assistant'&&wealthViews.filter(view=>view.request_id===entry.request_id).sort((a,b)=>a.position-b.position).map(view=><Suspense key={view.view_id} fallback={<p role="status">正在加载产品详情…</p>}><NovaWealthProductView view={view}/></Suspense>)}
+            {entry.role==='assistant'&&billResults.filter(card=>card.request_id===entry.request_id).map(card=>
+              <ContentBoundary key={card.result_id} fallback={<section className="nova-bill-result">
+                <p role="alert">账单结果卡暂时无法显示。</p>
+                <p>{card.summary}</p>
+                <button type="button" className="secondary" onClick={() => onBillNavigate(card.target)}>到工作台查看最新数据</button>
+              </section>}>
+                <Suspense fallback={<p role="status">正在加载账单结果…</p>}>
+                  <NovaBillResults card={card} onNavigate={onBillNavigate}/>
+                </Suspense>
+              </ContentBoundary>)}
+            {entry.role==='assistant'&&wealthViews.filter(view=>view.request_id===entry.request_id).sort((a,b)=>a.position-b.position).map(view=>
+              <ContentBoundary key={view.view_id} fallback={<section className="card">
+                <p role="alert">理财产品资料暂时无法显示。</p>
+                <button type="button" className="secondary" onClick={() => onNavigate('wealth')}>前往理财工作台</button>
+              </section>}>
+                <Suspense fallback={<p role="status">正在加载产品详情…</p>}>
+                  <NovaWealthProductView view={view}/>
+                </Suspense>
+              </ContentBoundary>)}
             {entry.role === 'assistant' && billActions.filter(card => positionFor('bill:'+card.action_id,card.request_id)===index).map(card => <NovaTaskSlot key={'bill:'+card.action_id} meta={metaFor('bill:'+card.action_id,card.title,'insights',card.status!=='pending')}><NovaBillCard key={card.action_id} card={card} disabled={busy || loadingConversation || queueBusy}
               onUpdated={updated => { if (billSession.current === updated.session_id) setBillActions(items => items.map(item => item.action_id === updated.action_id ? updated : item)); }} onActivity={onCardActivity} /></NovaTaskSlot>)}
             {taskGroups.get(index)?.map(task => <div key={task.chat_task_id} className="nova-task-anchor"

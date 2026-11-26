@@ -1,5 +1,6 @@
 import type {NovaBillAction} from './services/nova';
 import WorkspaceScrollbar from './components/WorkspaceScrollbar';
+import ContentBoundary from './components/ContentBoundary';
 import {focusWorkspaceTarget} from './utils/workspaceFocus';
 import Modal from './components/Modal';
 import TransferTiming from './components/TransferTiming';
@@ -48,6 +49,13 @@ const wealthConsumerPreviewEnabled = import.meta.env.DEV && new URLSearchParams(
 const CardManagement = lazy(() => import('./components/CardManagement'));
 const ThirdPartyServices = lazy(() => import('./components/ThirdPartyServices'));
 const MerchantDashboard = lazy(() => import('./components/MerchantDashboard'));
+
+function WorkspaceUnavailable() {
+  return <section className="card">
+    <p role="alert">此工作台暂时无法打开。</p>
+    <button type="button" className="secondary" onClick={() => window.location.reload()}>刷新页面</button>
+  </section>;
+}
 
 function positionAuthMask(app: HTMLElement) {
   const width = document.documentElement.clientWidth, height = window.innerHeight;
@@ -976,9 +984,9 @@ function App() {
     busy={isAuthenticating} status={status} onPhone={setPhone} onPassword={setPassword} onName={setName}
     onSubmit={authenticate} onMode={() => { setLoginMode(loginMode === 'login' ? 'register' : 'login'); setStatus(''); }} />;
 
-  if (['U007', 'U008'].includes(user.user_id)) return <><BeijingClock /><button className="secondary" onClick={() => setBankingSection(section => section === 'audit' ? 'home' : 'audit')}>{bankingSection === 'audit' ? '返回商户工作台' : '操作记录'}</button><Suspense fallback={<main className="auth"><section className="card"><p>正在加载商户工作台…</p></section></main>}>
+  if (['U007', 'U008'].includes(user.user_id)) return <><BeijingClock /><button className="secondary" onClick={() => setBankingSection(section => section === 'audit' ? 'home' : 'audit')}>{bankingSection === 'audit' ? '返回商户工作台' : '操作记录'}</button><ContentBoundary key={bankingSection} fallback={<WorkspaceUnavailable />}><Suspense fallback={<main className="auth"><section className="card"><p>正在加载商户工作台…</p></section></main>}>
     {bankingSection === 'audit' ? <Audit key={user.user_id} /> : <MerchantDashboard user={user} accounts={accounts} transactions={transactions} revision={bankRevision} accountsLoading={overviewLoading} accountError={overviewError} onRefresh={load} onLogout={logout} />}
-  </Suspense></>;
+  </Suspense></ContentBoundary></>;
 
   const confirmationCard = activeTask?.confirmation_card;
   const payerCardTail = confirmationCard?.payer_card_masked?.slice(-4)
@@ -1041,6 +1049,7 @@ function App() {
         <SecurityNotice userId={user.user_id} />
         {status && !(appView === 'banking' && bankingSection === 'subscriptions') && <p className="notice global-notice">{status}</p>}
         <div className="workspace-content" ref={setWorkbenchInert}>
+        <ContentBoundary key={appView === 'thirdParty' ? appView : bankingSection} fallback={<WorkspaceUnavailable />}>
         {appView==='banking'&&bankingSection==='wealth'&&import.meta.env.DEV&&import.meta.env.VITE_B6_BROWSER_TEST==='true'&&<p className="notice" role="status">B6 理财验收环境 · 固定方案与独立账户</p>}
         {appView === 'thirdParty' ? <Suspense fallback={<section className="card"><p>正在加载第三方服务…</p></section>}>
           <ThirdPartyServices requestedTab={manualService} onContextChange={updateThirdPartyPageContext} revision={bankRevision} onGoBank={goToBankPayment}
@@ -1182,6 +1191,7 @@ function App() {
 
       }} />}
     </>}
+        </ContentBoundary>
         </div>
       </div>
     </div>
