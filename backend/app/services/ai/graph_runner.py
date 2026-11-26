@@ -367,20 +367,9 @@ async def run(context: ToolContext, client, space: dict, catalog: dict, allowed:
     if not result['reply'] and len(called) == 1 and not failed:
         result['reply'] = called[0]['result'].get('trusted_reply') or ''
     if not result['reply']:
-        try:
-            with perf_timing.span("生成总结回复"):
-                response = await client.generate_text(messages=[*_flatten(messages), {'role': 'system', 'content':
-                    '依据本轮对话中的可信工具结果和任务图节点状态回答用户；未完成或等待本人确认的节点不能说已完成。'
-                    '已生成的任务卡若仍缺字段，说明请本人在卡片上补填。'
-                    '状态为 failed 的节点按其 error_reason 如实说明没能完成及原因，并告诉用户可以说“重试”；'
-                    '状态为 skipped 的节点说明因前置步骤未完成而没有执行。任务图：' +
-                    json.dumps(result['task_graphs'], ensure_ascii=False)}], max_tokens=MAX_REPLY_TOKENS,
-                    on_delta=_delta_sink(result, on_event))
-            result['reply'] = response.data
-        except LLMError as error:
-            # 业务步骤已按任务图执行并保存；这里只是总结回复没能生成，不能说成任务状态异常。
-            task_graph.logger.warning('NOVA graph summary reply unavailable: %s', error.code)
-            result['reply'] = _status_reply(result['task_graphs'], user_reason(error.code) + '，总结回复没能生成')
+        # The public reply is rendered from bank evidence by ground_reply.
+        # A second model summary would not supply any additional facts.
+        result['reply'] = _status_reply(result['task_graphs'])
     return result
 
 
@@ -406,12 +395,6 @@ def _status_reply(graphs: list[dict], reason: str | None = None) -> str:
     tail = '\n\n未能完成的步骤可以说“重试”再试一次；已生成的任务卡以卡片上的内容为准。' if retry else ''
     return (head + ('\n' + '\n'.join(lines) if lines else '') + tail).strip() or \
         '这一轮没能完成，请稍后重试。'
-
-
-def _delta_sink(result: dict, on_event, prefix: str = ''):
-    """Buffer model text until server grounding is complete."""
-    # nova.chat emits the completed, grounded reply. Unverified tokens stay private.
-    return None
 
 
 def _correction(error: LLMError) -> str:
@@ -505,8 +488,7 @@ class _Run:
         try:
             response = await self.client.generate_text(messages=[*_flatten(self.messages), marker,
                 *([related] if related else []),
-                {'role': 'system', 'content': instruction}], max_tokens=MAX_REPLY_TOKENS,
-                on_delta=_delta_sink(self.result, self.on_event, '\n\n' if self.result['reply'] else ''))
+                {'role': 'system', 'content': instruction}], max_tokens=MAX_REPLY_TOKENS)
         except LLMError as error:
             # 只有这个文字节点失败；前置节点的结果已保存，图中其他节点照常推进。
             task_graph.logger.warning('NOVA graph text node %s/%s unavailable: %s',

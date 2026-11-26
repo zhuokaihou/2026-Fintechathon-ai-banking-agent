@@ -165,3 +165,21 @@ def test_new_graph_read_tools_render_bank_facts_without_model_claims(name, data)
     result = ground_reply({'reply': '8888', 'mode': 'model', 'tool_calls': [{'name': name, 'result': data}]}, '查询')
     assert result['grounding']['status'] == 'grounded'
     assert '3.21 CNY' in result['reply'] and '8888' not in result['reply']
+
+
+def test_successful_bank_read_does_not_hide_failed_or_skipped_graph_steps():
+    actual = {'data': {'totals': {'consumption_fen': 12345}}}
+    reply = {
+        'reply': '所有步骤已完成',
+        'mode': 'model',
+        'tool_calls': [{'name': 'get_bill_analysis', 'result': actual}],
+        'task_graphs': [{'nodes': [
+            {'status': 'done'}, {'status': 'failed'}, {'status': 'skipped'}
+        ]}],
+    }
+    output = ground_reply(reply, '查账单和办理后续事项')
+    assert '123.45 CNY' in output['reply']
+    assert '步骤 2：未能完成' in output['reply'] and '步骤 3：前置步骤未完成，未执行' in output['reply']
+    assert '所有步骤已完成' not in output['reply']
+    assert output['grounding']['status'] == 'partial'
+    assert output['grounding']['reason_codes'] == ['TASK_STEP_FAILED', 'TASK_STEP_SKIPPED']

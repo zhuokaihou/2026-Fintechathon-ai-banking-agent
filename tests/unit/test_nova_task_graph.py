@@ -954,7 +954,7 @@ async def test_truncated_answer_fails_only_its_node_and_keeps_query_result(conte
 
 
 @pytest.mark.asyncio
-async def test_summary_reply_failure_does_not_report_graph_state_error(context, monkeypatch):
+async def test_completed_queries_need_no_additional_model_summary(context, monkeypatch):
     async def card_states(_context):
         return {}
 
@@ -963,7 +963,7 @@ async def test_summary_reply_failure_does_not_report_graph_state_error(context, 
 
     class UnavailableModel(GraphModel):
         async def generate_text(self, **kwargs):
-            raise LLMError('MODEL_TIMEOUT')
+            raise AssertionError('an extra model summary cannot supply additional bank evidence')
 
     monkeypatch.setattr(task_graph_status, 'card_states', card_states)
     monkeypatch.setattr(nova, 'execute_tool', execute)
@@ -973,8 +973,7 @@ async def test_summary_reply_failure_does_not_report_graph_state_error(context, 
         'n2': [PlannedCall(name='get_budget_status', arguments={})]})
     result = await nova_runtime.chat('查账单和预算', [], model=model, context=context)
     assert statuses(only(result)) == {'n1': 'done', 'n2': 'done'}
-    # 总结回复失败时按节点状态兜底：说明原因，并如实列出各步骤已完成。
-    assert '总结回复没能生成' in result['reply'] and '查询账单：已完成' in result['reply']
+    assert '查询账单：已完成' in result['reply'] and '查询预算：已完成' in result['reply']
     assert '状态暂时无法核对' not in result['reply']
 
 
@@ -1660,13 +1659,13 @@ async def test_summary_and_answer_tokens_are_buffered_until_grounded(context, mo
         await nova._stream_reply(on_event, result)
         return result, [event for event in events if event['type'] in {'delta', 'reset'}]
 
-    # Two queries end in the summary reply, streamed piece by piece and not resent afterwards.
+    # The server renders results from both queries without asking the model to recap them.
     result, events = await run(draft(node('n1', '汇总本月支出', domains=['bills']),
                                      node('n2', '查看现有预算', domains=['planning'])), 'r-stream-1')
     assert '123.45 CNY' in result['reply'] and '1200' not in result['reply']
     assert ''.join(event['text'] for event in events) == result['reply']
 
-    # An answer node streams its own text; the summary is then not generated.
+    # The unverified text of a model answer node is kept out of every user-visible event.
     result, events = await run(draft(node('n1', '汇总本月支出', domains=['bills']),
                                      node('n2', '说明支出', kind='answer', depends_on=['n1'])), 'r-stream-2')
     assert '123.45 CNY' in result['reply'] and '1200' not in result['reply']
@@ -1755,7 +1754,7 @@ async def test_invalid_model_output_in_a_node_is_corrected_and_retried(context, 
 
 @pytest.mark.asyncio
 async def test_a_failed_node_does_not_stop_the_rest_and_the_reply_explains_it(context, monkeypatch):
-    """某个节点的模型调用失败只让这个节点失败（记下原因），后续节点照常执行；总结也失败时按节点状态兜底回复。"""
+    """保留失败节点的原因与其他节点的已完成事实。"""
     async def execute(call, _context):
         return {'data': {'total_fen': 1}}
 
@@ -1768,7 +1767,7 @@ async def test_a_failed_node_does_not_stop_the_rest_and_the_reply_explains_it(co
             return await super().generate_with_tools(**kwargs)
 
         async def generate_text(self, **kwargs):
-            raise LLMError('MODEL_HTTP_402')
+            raise AssertionError('no extra summary is needed after persisting graph states')
 
     plan = draft(node('n1', '汇总本月支出', domains=['bills']),
                  node('n2', '查看现有预算', domains=['planning'], depends_on=['n1']))
@@ -1778,5 +1777,5 @@ async def test_a_failed_node_does_not_stop_the_rest_and_the_reply_explains_it(co
     failed = next(n for n in only(result)['nodes'] if n['id'] == 'n1')
     assert failed['error'] == 'MODEL_HTTP_503' and failed['error_reason'] == '模型服务暂时繁忙或网络不稳定'
     reply = result['reply']
-    assert reply.startswith('智能服务额度不足') and '汇总本月支出：未能完成（模型服务暂时繁忙或网络不稳定）' in reply
+    assert '汇总本月支出：未能完成（模型服务暂时繁忙或网络不稳定）' in reply
     assert '查看现有预算：已完成' in reply and '重试' in reply

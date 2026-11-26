@@ -987,7 +987,9 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
             {entry.streaming && <p className="hint" role="status">{entry.status ? `${entry.status}…` : entry.content ? '▍' : '正在理解你的需求…'}</p>}
             {entry.details && <small>{entry.details.mode === 'offline' ? '离线规则' : '模型回答'}{visibleToolCalls(entry.details).length > 0 && ` · 处理记录 ${visibleToolCalls(entry.details).length} 项`}</small>}
             {entry.details?.grounding && <small className="hint">{({
-              grounded: '依据后端结果生成', partial: '部分结果未核实，请查看处理记录',
+              grounded: '依据后端结果生成',
+              partial: entry.details.grounding.reason_codes.some(code => code === 'TASK_STEP_FAILED' || code === 'TASK_STEP_SKIPPED')
+                ? '部分步骤未完成，可展开任务规划核对' : '部分结果未核实，请查看处理记录',
               abstained: '尚无可核验的业务结果', blocked: '本次请求已停止处理',
             })[entry.details.grounding.status]}</small>}
             {visibleToolCalls(entry.details).map((call, callIndex) => <details key={callIndex}><summary>{TOOL_LABELS[call.name]}{!call.result.error ? '' : String(call.result.error).endsWith('_NO_CHANGE') ? '（无需修改）' : '（失败）'}</summary><p>{queryRecord(call)}</p></details>)}
