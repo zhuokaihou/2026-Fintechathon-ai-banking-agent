@@ -473,7 +473,7 @@ async def prepare(db, user_id, portfolio_id, request, bank, source):
     catalog = {p['product_id']: p for p in products}
     # The preceding reads are detached facts. End their SQLite read snapshot
     # before acquiring the existing writer lock; another prepare/revision may
-    # have committed in the meantime. The locked post-precheck reread below
+    # have committed in the meantime. The post-precheck reread below
     # still rejects changed plans, assets and execution mappings.
     await db.rollback()
     await lock_profile(db, user_id)
@@ -481,6 +481,7 @@ async def prepare(db, user_id, portfolio_id, request, bank, source):
     await lock_profile(db, user_id)
     existing, run = await _previous_execution(db, user_id, portfolio_id, plan, snapshot, payment_account_id)
     if existing is not None:
+        await db.rollback()
         return existing
     if sum(len(h['items']) for h in run['history']) + len(actions) > MAX_EXECUTION_ITEMS:
         reject('完整执行历史超出接口容量；不会暗拆授权')
@@ -488,17 +489,20 @@ async def prepare(db, user_id, portfolio_id, request, bank, source):
     active = [a for a in actions if a['direction'] == ('redeem' if stage == 'SELL' else 'purchase')]
     await db.rollback()  # Bank HTTP uses its own transaction; hold no SQLite writer lock.
     items = await _precheck_items(bank, user_id, active, run['execution_id'], run['execution_version'])
-    # The user lock serializes prepare calls. Re-read both source and mapping after
-    # remote prechecks, so a concurrent revision cannot overwrite newer work.
-    await lock_profile(db, user_id)
+    # The bank can write quotes and audit records in a separate transaction.
+    # Complete its post-precheck reads before taking the local writer lock.
     current_plan = await source.owned_plan(db, user_id, portfolio_id)
     if current_plan != plan:
         reject('预检期间整体目标已修订', 'STALE_PORTFOLIO', 409)
     current_snapshot = await source.snapshot(db, user_id, plan['context_id'], bank)
     if current_snapshot['snapshot_id'] != snapshot['snapshot_id']:
         reject('预检期间银行资产已变化，请重新修订', 'STALE_SNAPSHOT', 409)
+    await db.rollback()
+    # Serialize the local mapping and keep a concurrent prepare's newer version.
+    await lock_profile(db, user_id)
     existing, row = await _bind_execution_row(db, user_id, portfolio_id, plan, run)
     if existing is not None:
+        await db.rollback()
         return existing
     await _require_accounts_writable(db, user_id, items)
     profile = await db.get(WealthProfileORM, user_id)
