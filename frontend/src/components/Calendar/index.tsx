@@ -43,7 +43,7 @@ const TASK_KINDS = new Set(['custom_task', 'scheduled_transfer']);
 const STATUS_LABELS: Record<string, string> = {
   SCHEDULED: '等待时间', READY: '可以开始', STARTED: '已启动 Agent', RUNNING: '进行中', FINISHED: '已完成',
   WAITING_CONFIRMATION: '待确认转账', WAITING_VERIFICATION: '待验证转账', WAITING_EXECUTION: '等待自动转账',
-  EXECUTING: '转账中', RECONCILING: '核对转账结果', SUCCEEDED: '转账成功', FAILED: '转账失败',
+  EXECUTING: '转账中', RECONCILING: '核对转账结果', SUCCEEDED: '转账成功', FAILED: '转账失败', EXPIRED: '已过期，未执行',
 };
 const kindLabel = (item: calendar.CalendarActivity) =>
   item.kind === 'custom_task' ? '定时任务' : item.kind === 'scheduled_transfer' ? '定时转账'
@@ -99,7 +99,8 @@ function ActivityRow({ item, now, disabled, onAction }: {
     {item.detail && <p className="calendar-description">{item.detail}</p>}
     {item.lock && <small className="calendar-activity-note">{lockText(item.lock)}</small>}
     {item.kind === 'scheduled_transfer' && item.amount_fen !== null && item.money === null && <small className="calendar-activity-note">
-      {item.status === 'SUCCEEDED' ? '已执行，实际金额计入当天资金流动' : '尚未确认或未执行，不计入预计变动'}</small>}
+      {item.status === 'SUCCEEDED' ? '已执行，实际金额计入当天资金流动'
+        : item.status === 'EXPIRED' ? '超过预定时间仍未完成确认或验证，已过期作废，锁定资金已退回' : '尚未确认或未执行，不计入预计变动'}</small>}
     {item.kind === 'scheduled_transfer' && item.actions.includes('cancel') && <small className="calendar-activity-note">定时转账不能修改，如需调整请撤销后重新设置</small>}
     {item.kind === 'custom_task' && <small className="calendar-activity-note">任务描述中提到的金额不计入资金变动</small>}
     {actions.length > 0 && <div className="calendar-item-actions">{actions.map(action =>

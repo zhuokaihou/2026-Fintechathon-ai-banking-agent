@@ -15,7 +15,8 @@ class TaskErrorBoundary extends Component<{children:ReactNode},{error:boolean}>{
  componentDidCatch(error:unknown){console.error('任务卡渲染失败',error);}
  render(){return this.state.error?<p role="alert">这张任务卡暂时无法显示，请刷新页面后重试；卡片上的内容已保存，不会丢失。</p>:this.props.children;}
 }
-export type TaskMeta={key:string;session:string;label:string;destination:string;ready?:boolean;blocked?:boolean;service?:'flower'|'cake';finished?:boolean;summary?:string;released?:{mode:string;message:string;draft?:Record<string,unknown>;handoff?:Record<string,unknown>}|null};
+// settled：业务已保存但任务未结束（如已创建的定时任务），首次进入该状态时默认折叠，仍可展开操作。
+export type TaskMeta={key:string;session:string;label:string;destination:string;ready?:boolean;blocked?:boolean;service?:'flower'|'cake';finished?:boolean;settled?:boolean;summary?:string;released?:{mode:string;message:string;draft?:Record<string,unknown>;handoff?:Record<string,unknown>}|null};
 type RecordItem={meta:TaskMeta;node:ReactNode;host:HTMLDivElement;anchor:HTMLElement;collapsed?:boolean;completed?:boolean;handedOff?:boolean;handoff?:Record<string,unknown>;ended?:boolean;uncertain?:boolean;uncertainMode?:'manual'|'cancel';draft:Record<string,unknown>};
 const TaskCompletionContext=createContext<(()=>void)|null>(null);
 export const useTaskCompletion=()=>useContext(TaskCompletionContext);
@@ -99,7 +100,7 @@ export function NovaPresentationProvider({children}:{children:ReactNode}){
   const fingerprint=(value:RecordItem)=>JSON.stringify({meta:value.meta,props:isValidElement(value.node)?value.node.props:value.node});
   const previous=recordsRef.current.get(item.meta.key);
   if(!previous||!previous.ended&&fingerprint(previous)!==fingerprint(item))capture();
-  setRecords(old=>{const next=new Map(old),prior=next.get(item.meta.key);if(prior?.ended)return old;if(prior&&fingerprint(prior)===fingerprint(item))return old;next.set(item.meta.key,{...item,collapsed:item.meta.finished&&!prior?.meta.finished?true:prior?.collapsed??!!item.meta.finished,completed:prior?.completed&&(!isValidElement(prior.node)||!isValidElement(item.node)||prior.node.key===item.node.key),uncertain:prior?.uncertain,uncertainMode:prior?.uncertainMode,host:prior?.host??item.host,draft:prior?.draft??item.meta.released?.draft??item.draft});return next;});
+  setRecords(old=>{const next=new Map(old),prior=next.get(item.meta.key);if(prior?.ended)return old;if(prior&&fingerprint(prior)===fingerprint(item))return old;next.set(item.meta.key,{...item,collapsed:(item.meta.finished&&!prior?.meta.finished)||(item.meta.settled&&!prior?.meta.settled)?true:prior?.collapsed??(!!item.meta.finished||!!item.meta.settled),completed:prior?.completed&&(!isValidElement(prior.node)||!isValidElement(item.node)||prior.node.key===item.node.key),uncertain:prior?.uncertain,uncertainMode:prior?.uncertainMode,host:prior?.host??item.host,draft:prior?.draft??item.meta.released?.draft??item.draft});return next;});
   return()=>{queueMicrotask(()=>{if(registrations.current.get(item.meta.key)!==ticket)return;setRecords(old=>{const prior=old.get(item.meta.key);if(!prior||prior.anchor!==item.anchor)return old;const next=new Map(old);next.delete(item.meta.key);return next;});});};
  },[]);
  const candidate=(session:string)=>selectHandoffCandidate(recordsRef.current.values(),session,focused.current);
@@ -203,6 +204,6 @@ export function NovaPresentationProvider({children}:{children:ReactNode}){
 export function NovaTaskSlot({meta,children}:{meta:TaskMeta;children:ReactNode}){
  const {register}=useNovaPresentation(),anchor=useRef<HTMLDivElement>(null),host=useRef<HTMLDivElement>(),draft=useRef<Record<string,unknown>>({});
  if(!host.current){host.current=document.createElement('div');host.current.className='nova-task-host';}
- useLayoutEffect(()=>{if(!anchor.current)return;return register({meta,node:children,host:host.current!,anchor:anchor.current,draft:draft.current});},[meta.key,meta.session,meta.finished,meta.released,children,register]);
+ useLayoutEffect(()=>{if(!anchor.current)return;return register({meta,node:children,host:host.current!,anchor:anchor.current,draft:draft.current});},[meta.key,meta.session,meta.finished,meta.settled,meta.released,children,register]);
  return <div className="nova-task-anchor" ref={anchor}/>;
 }

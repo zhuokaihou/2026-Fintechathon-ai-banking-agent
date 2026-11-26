@@ -129,7 +129,7 @@ async def check(message: str, history: list[dict], *, context, model=None) -> di
     """Return an early reply, a scope note, or None to hand the unchanged input to NOVA.
 
     带 reply 的结果表示本轮由护栏直接回复；只带 scope_note 的结果照常交给 NOVA，
-    并把护栏的结构化判断（所问内容相关但未接入）交给后续节点与回复。
+    并把护栏的结构化判断（所问内容相关但未接入，或业务请求夹带超范围目标）交给后续节点与回复。
     """
     configuration_error = False
     try:
@@ -171,6 +171,13 @@ async def check(message: str, history: list[dict], *, context, model=None) -> di
             if decision.action == 'guide' and decision.reason == 'adjacent_unavailable':
                 disposition = 'pass_with_note'
                 return {'scope_note': {'reason': decision.reason, 'explanation': decision.explanation,
+                                       'guidance_targets': list(decision.guidance_targets)}}
+            if decision.action == 'partial' and decision.reason == 'mixed':
+                # 夹带请求：业务部分照常办理，另一目标交给回复阶段说明范围，不代为完成。
+                disposition = 'pass_with_note'
+                return {'scope_note': {'reason': decision.reason,
+                                       'allowed_goals': list(decision.allowed_goals),
+                                       'explanation': decision.explanation,
                                        'guidance_targets': list(decision.guidance_targets)}}
             disposition = 'pass_original'
             return None

@@ -82,7 +82,7 @@ async def _scheduled_transfers(db: AsyncSession, user_id: str, own_accounts: set
         if not params.get("scheduled_at"):
             continue
         at = as_utc(datetime.fromisoformat(params["scheduled_at"]), legacy_utc=True)
-        status = task.phase if task.phase != "FINISHED" else task.outcome
+        status = scheduled_tasks.transfer_status(task)
         if status == "CANCELLED" or not _in_range(at, start, end):
             continue
         amount = params.get("amount_fen") if isinstance(params.get("amount_fen"), int) else None

@@ -12,7 +12,10 @@ from ...domain import TaskPhase
 from ...integrations.bank_api import BankApi
 from ...models.workflow import TransferPlanORM, TransferTaskORM
 from ...models.subscription import SubscriptionORM
-from .task_service import TaskError, accept_task
+from .task_service import (
+    EXPIRABLE_PHASES, SCHEDULE_EXPIRED_RELEASE_PENDING, TaskError, accept_task, expire_scheduled_task,
+    release_expired_schedule_hold,
+)
 from ..bank.subscription_service import ACTIVE, simulate_subscription_charge
 from ..bank.transfer_service import BankError
 from ...domain.time import as_utc
@@ -105,16 +108,56 @@ async def execute_due_scheduled_transfers(
     return executed
 
 
+async def expire_overdue_scheduled_transfers(
+    db: AsyncSession,
+    bank: BankApi,
+    *,
+    now: datetime | None = None,
+) -> int:
+    """预定时间过后宽限期内仍未执行的定时转账标记为过期并退回锁定资金；重试上次未退回成功的锁定。"""
+    current_time = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    expired = 0
+    task_ids = (await db.execute(select(TransferTaskORM.task_id).where(
+        TransferTaskORM.phase.in_(EXPIRABLE_PHASES)))).scalars().all()
+    for task_id in task_ids:
+        try:
+            expired += await expire_scheduled_task(db, bank, task_id=task_id, now=current_time)
+        except Exception:
+            await db.rollback()
+            logger.exception("Scheduled transfer %s expiry failed", task_id)
+    pending = (await db.execute(select(TransferTaskORM).where(
+        TransferTaskORM.phase == TaskPhase.FINISHED,
+        TransferTaskORM.error_code == SCHEDULE_EXPIRED_RELEASE_PENDING))).scalars().all()
+    for task in pending:
+        try:
+            await release_expired_schedule_hold(db, bank, task)
+        except Exception:
+            await db.rollback()
+            logger.exception("Scheduled transfer %s hold release failed", task.task_id)
+    return expired
+
+
 async def scheduled_transfer_loop(
     session_factory: async_sessionmaker[AsyncSession],
     bank: BankApi,
     *,
     interval_seconds: float = 2.0,
+    expiry_interval_seconds: float = 60.0,
 ) -> None:
-    """Scan due transfers while the FastAPI process is running."""
+    """Scan due transfers while the FastAPI process is running; one failed scan never stops the loop."""
+    loop = asyncio.get_running_loop()
+    next_expiry = 0.0
     while True:
-        async with session_factory() as db:
-            await execute_due_scheduled_transfers(db, bank)
+        try:
+            async with session_factory() as db:
+                await execute_due_scheduled_transfers(db, bank)
+                if loop.time() >= next_expiry:
+                    next_expiry = loop.time() + expiry_interval_seconds
+                    await expire_overdue_scheduled_transfers(db, bank)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Scheduled transfer scan failed; retrying next round")
         await asyncio.sleep(interval_seconds)
 
 

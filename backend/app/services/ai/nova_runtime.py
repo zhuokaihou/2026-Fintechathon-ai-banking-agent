@@ -77,7 +77,7 @@ SPOKEN_NUMBER_RULES = (
     "幺读作1、两读作2，零和〇是0，“N个X”表示把数字X连续写N次；"
     "金额里“一千二”指一千二百、“两万五”指两万五千、“三块五”指三元五角、“五毛”指五角，再换算成整数分；"
     "时间里“一刻”是15分、“半”是30分、“差N分M点”是M点前N分钟，“上午/下午/晚上”按24小时制换算，"
-    "相对日期（明天、下周三、月底等）按当前时间换算成具体日期。")
+    "相对日期（明天、下周三、月底等）按 system_status.server_time 的北京时间换算成具体日期。")
 CARD_FOLLOWUP_PROMPT += SPOKEN_NUMBER_RULES
 VOICE_INPUT_NOTE = ("本轮消息来自语音识别：人名、地名、商户名可能被识别成读音相同或相近的字，数字和单位也可能识别有误。"
                     "结合任务卡、卡片候选和上下文理解；对象名称拿不准时，以卡片候选和本人的选择为准；"
@@ -87,7 +87,8 @@ SYSTEM_PROMPT += "\n" + CARD_FOLLOWUP_PROMPT
 GRAPH_SYSTEM_PROMPT = (
     "你是 NOVA 银行智能体。系统会提供业务能力目录和当前对话中的任务图状态。"
     "整个对话共享一个任务空间，每一轮都是对它的增量更新：继续已有任务图、更新已有节点、在旧图中新增节点或新建任务图；目标不明确时追问；"
-    "与任何任务都无关的问候、能力介绍或一般问答不更新任务空间，直接回答。"
+    "与任何任务都无关的问候、能力介绍或银行金融常识等一般问答不更新任务空间，直接回答；"
+    "与银行和已接入生活服务都无关的独立任务（如文学创作、写代码）不代为完成，说明服务范围即可。"
     "继续旧任务时保留原图和已执行结果，只运行尚未完成的节点。"
     "每个节点只使用该节点允许的工具，读取真实工具结果后再决定下一步；本人确认、验证和付款只能由用户完成。"
     "未完成任务卡可以同时保留，包括同一业务的多张卡；引用旧卡时依据可信任务状态确认目标。"
@@ -219,6 +220,17 @@ async def llm_finish_tool(context: ToolContext, trace: list[dict], *, waiting_us
             "read_task_count": len(reads), "outcome": state["last_finish"]["outcome"]}
 
 
+WEEKDAYS = ("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
+
+
+def server_time_status() -> dict:
+    """每轮写入 system_status 的服务端当前北京时间，供换算相对日期和时间。"""
+    from ...domain.time import BEIJING, BUSINESS_TIMEZONE, utc_now
+    now = utc_now().astimezone(BEIJING)
+    return {"beijing_time": now.isoformat(timespec="seconds"), "weekday": WEEKDAYS[now.weekday()],
+            "timezone": BUSINESS_TIMEZONE}
+
+
 # 不规划任务节点时也可使用的基础工具：无副作用、不读取本人账户或业务数据。
 DIRECT_TOOLS = ('get_current_time',)
 MAX_DIRECT_STEPS = 3
@@ -267,6 +279,13 @@ SCOPE_NOTE_PROMPT = (
     '范围核对结果（护栏模型的结构化判断，仅供参考）：用户所问的内容与银行业务相关，但其中有当前未接入的服务。'
     '回答时先用一句话如实说明哪部分暂不支持，再介绍可以提供的相关服务；不要把替代服务说成用户所问的东西本身，'
     '也不要编造未接入的功能。如果查询结果表明用户所问其实已经支持，以工具结果为准。判断：')
+MIXED_SCOPE_NOTE_PROMPT = (
+    '范围核对结果（护栏模型的结构化判断，仅供参考）：本轮同时包含 NOVA 能办理的目标（allowed_goals）'
+    '和超出 NOVA 服务范围或当前未接入的另一目标。只办理并回答 allowed_goals 对应的部分；'
+    '另一目标不要代为完成，也不要给出它的内容或部分内容，只用一句话说明这部分不在 NOVA 的服务范围内'
+    '（若属于语义相关但未接入的服务，说明暂未接入），再回到可以办理的部分。'
+    '如果查询结果表明另一目标其实已经支持，以工具结果为准。判断：')
+SCOPE_NOTE_PROMPTS = {'mixed': MIXED_SCOPE_NOTE_PROMPT}
 
 
 class ScopeBlocked(Exception):
@@ -291,10 +310,11 @@ async def chat(message: str, history: list[dict], *, model=None,
         nonlocal blocked, noted
         reply = await scope_gate() if scope_gate is not None else None
         if reply is not None and 'scope_note' in reply and 'reply' not in reply:
-            # 护栏放行但判断所问内容相关、当前未接入：从这里起的节点执行与回复都看到这条说明（只加一次）。
+            # 护栏放行但判断有未接入或超范围的部分：从这里起的节点执行与回复都看到这条说明（只加一次）。
             if not noted:
                 noted = True
-                messages.append({'role': 'system', 'content': SCOPE_NOTE_PROMPT
+                prompt = SCOPE_NOTE_PROMPTS.get(reply['scope_note'].get('reason'), SCOPE_NOTE_PROMPT)
+                messages.append({'role': 'system', 'content': prompt
                                  + json.dumps(reply['scope_note'], ensure_ascii=False)})
                 debug_trace.record('scope_note', reply['scope_note'])
             return
@@ -323,7 +343,8 @@ async def chat(message: str, history: list[dict], *, model=None,
     debug_trace.record("capability_catalog", catalog)
     with perf_timing.span("读取未完成任务 inspect_active_tasks"):
         active_tasks = await inspect_active_tasks(context)
-    status = {"recent_turns": history[-10:],
+    status = {"server_time": server_time_status(),
+              "recent_turns": history[-10:],
               "target_execute_task_ids": active_tasks["target_execute_task_ids"],
               "unfinished_execute_tasks": active_tasks["unfinished_execute_tasks"]}
     if context.history_index:

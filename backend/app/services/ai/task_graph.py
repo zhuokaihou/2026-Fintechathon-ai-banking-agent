@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .llm import LLMError
 from . import debug_trace
+from .skill_registry import load_skill
 
 logger = logging.getLogger(__name__)
 MAX_NODES = 8          # nodes one turn may add
@@ -70,7 +71,7 @@ class SpaceDelta(BaseModel):
         "业务细节缺失或范围待确认不属于此处，应规划为节点。填写时不得同时修改任务空间"))
     direct_reply: bool = Field(default=False, description=(
         "本轮既不办理或查询业务，也不续接、修改任何已有任务（如问候、致谢、询问 NOVA 能做什么、"
-        "与银行账户无关的一般问答、询问现实当前时间）时为 true，表示无需更新任务空间、直接回答用户，"
+        "不涉及本人账户的银行金融常识或服务渠道问答、询问暂未接入的服务、询问现实当前时间）时为 true，表示无需更新任务空间、直接回答用户，"
         "回答时可使用当前时间等基础工具；"
         "为 true 时不得同时修改任务空间或填写 clarification"))
     rationale: str = Field(max_length=200, description="本轮为何这样更新任务空间")
@@ -428,7 +429,8 @@ async def update(client, messages: list[dict], catalog: dict, space: dict,
 
     Returns (space, clarification, direct_reply); direct_reply means the model judged the turn
     unrelated to any task, so the space stays as it is and NOVA answers directly."""
-    prompt = [*messages, {"role": "system", "content": SPACE_PROMPT + (
+    prompt = [*messages, {"role": "system", "content": "任务规划规则：" + load_skill("planning")},
+              {"role": "system", "content": SPACE_PROMPT + (
         "未结束的任务图（可信执行状态，最近的在前）：" + json.dumps(open_graphs, ensure_ascii=False)
         if (open_graphs := space_context(space)) else
         "目前没有未结束的任务图；本轮涉及业务时新建任务图，不涉及任务时填写 direct_reply。")}]

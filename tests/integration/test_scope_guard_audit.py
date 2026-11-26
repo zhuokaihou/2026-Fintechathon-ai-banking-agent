@@ -179,7 +179,8 @@ async def test_non_off_topic_keeps_original_and_server_history(scope_http,value)
     assert 'PRIVATE_STORED_HISTORY_' in json.dumps(f['calls'],ensure_ascii=False)
     assert 'FORGED_CLIENT_HISTORY' not in json.dumps(f['calls'],ensure_ascii=False)
     events=await scope_events(f)
-    assert len(events)==1 and events[0]['facts']['decision']=='pass_original'
+    expected='pass_original' if value.action=='clarify' else 'pass_with_note'
+    assert len(events)==1 and events[0]['facts']['decision']==expected
     assert events[0]['facts']['decision_type']==value.action
     assert events[0]['facts']['reason_code']==value.reason
 

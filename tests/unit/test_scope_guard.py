@@ -60,9 +60,9 @@ def enabled_guard(monkeypatch):
 @pytest.mark.parametrize('answer, expected', [
     (verdict(), 'pass_original'),
     (verdict('allow','banking_knowledge'), 'pass_original'),
-    (verdict('guide','adjacent_unavailable'), 'pass_original'),
+    (verdict('guide','adjacent_unavailable'), 'pass_with_note'),
     (verdict('clarify','unclear','general'), 'pass_original'),
-    (verdict('partial','mixed'), 'pass_original'),
+    (verdict('partial','mixed'), 'pass_with_note'),
     (verdict('guide','off_topic','general'), 'scope_guidance'),
 ])
 async def test_only_whole_request_off_topic_returns_early(enabled_guard, answer, expected):
@@ -78,7 +78,11 @@ async def test_only_whole_request_off_topic_returns_early(enabled_guard, answer,
         events = [e for e in audit.pending if e['action'] == 'agent.scope_check']
     assert len(model.calls) == len(events) == 1
     assert (result is None) == (expected == 'pass_original')
-    if result:
+    if expected == 'pass_with_note':
+        note = result['scope_note']
+        assert 'reply' not in result and note['reason'] == answer.reason
+        assert note.get('allowed_goals', []) == list(answer.allowed_goals) if answer.action == 'partial' else 'allowed_goals' not in note
+    elif result:
         assert result['scope_guard']['status'] == 'off_topic'
         assert result['tool_calls'] == [] and result.get('grounding',{}).get('status') != 'blocked'
     assert ctx.reference_results == before

@@ -12,7 +12,7 @@ from .agent_guard import security_event
 
 ROOT = Path(__file__).resolve().parents[1] / 'skills'
 MANIFEST = Path(__file__).with_name('skill_hashes.json')
-NAMES = frozenset({'transfer', 'collection', 'wealth', 'card', 'subscription', 'calendar', 'calendar_query', 'shop', 'bills', 'scheduled', 'contact'})
+NAMES = frozenset({'transfer', 'collection', 'wealth', 'card', 'subscription', 'calendar', 'calendar_query', 'shop', 'bills', 'scheduled', 'contact', 'planning'})
 
 
 def _read(name: str) -> bytes:

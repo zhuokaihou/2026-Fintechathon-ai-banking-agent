@@ -125,7 +125,7 @@ _CAPABILITIES = (
             {"tool": "list_scheduled_tasks", "description": "本人自定义定时任务和定时转账的时间、状态及锁定资金", "skill": "scheduled"},
         ],
         "operations": [
-            {"tool": "manage_task_card", "description": "新建到时由 NOVA 办理的自定义定时任务（可锁定活期资金），或显示已有任务卡以便本人开始、完成或取消", "skill": "scheduled"},
+            {"tool": "manage_task_card", "description": "新建到时由 NOVA 办理的自定义定时任务（可锁定活期资金；到时要办的事整体写入任务内容，本轮只建卡不办理），或显示已有任务卡以便本人开始、完成或取消", "skill": "scheduled"},
         ],
     },
     {

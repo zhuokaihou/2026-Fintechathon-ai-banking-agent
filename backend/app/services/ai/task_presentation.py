@@ -49,6 +49,27 @@ async def save_draft(ctx,key,draft):
     return {'saved':True}
 
 
+def _scheduled_state(item) -> tuple[bool, str]:
+    """定时任务卡的完成状态与标题小字：草稿看是否缺字段，已保存时写出北京时间的执行时间。"""
+    from datetime import datetime
+    from ...domain.time import BEIJING, utc_now
+    task = item.get('task')
+    if item.get('closed'):
+        return True, '已取消'
+    if task is None:
+        return False, '待补充' if (item.get('card') or {}).get('missing_fields') else '待保存'
+    if task.get('completed'):
+        return True, '已取消' if task.get('status') == 'CANCELLED' else '已完成'
+    if task.get('status') == 'READY':
+        return False, '已到执行时间，待开始'
+    if task.get('status') == 'RUNNING':
+        return False, '执行中'
+    at = task['scheduled_at']
+    at = (datetime.fromisoformat(at.replace('Z', '+00:00')) if isinstance(at, str) else at).astimezone(BEIJING)
+    day = f'{at.month}月{at.day}日' if at.year == utc_now().astimezone(BEIJING).year else f'{at.year}年{at.month}月{at.day}日'
+    return False, f'已预约 · {day} {at:%H:%M} 执行'
+
+
 async def released(ctx):
     _, data = await task_flow.load(ctx)
     return data.get('released', {})
@@ -100,6 +121,8 @@ async def inventory(ctx):
                     summary='已预约'
                 if item.get('deleted'):summary='已删除'
                 if kind=='shop':summary={'PAYMENT_CLOSED':'付款已关闭','REFUNDED':'已退款'}.get((item.get('order') or {}).get('status'),summary)
+            if kind == 'scheduled':
+                finished, summary = _scheduled_state(item)
             result.append({'key': key, 'type': kind, 'id': item[field], 'label': label,
                            'destination': destination, 'finished': bool(finished),
                            'released': data.get('released', {}).get(key),

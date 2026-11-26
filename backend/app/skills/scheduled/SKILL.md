@@ -8,7 +8,7 @@
 
 1. 用户要安排一件到时由 NOVA 办理的事时，调用统一任务卡工具 `manage_task_card`（`card_type=scheduled`、`action=create`），在 `scheduled.set` 中按语义填写：
    - `description`：到时要办理的事，用用户的意思完整表述，作为日后发给 NOVA 的指令。
-   - `run_date`、`run_time`：按消息中的服务端当前时间和时区换算；“下周一早上九点”为具体日期和 09:00。
+   - `run_date`、`run_time`：按消息 `system_status.server_time` 中的服务端当前北京时间换算；“下周一早上九点”为具体日期和 09:00。
    - `lock_amount_fen`（整数分）、`lock_account_id`（卡片 `options.lock_accounts` 中的 `option_id`）：只有用户要求为任务留出、锁定或预留资金时才填。用户只有一个活期账户时可以不填账户。
 2. 用户没说的不要猜，例如只说“下周”没说哪天或几点。直接新建任务卡，空出的项由用户在卡上填写；回复中说明还缺什么。用户后续补充时用 `action=update` 和该卡 `card_id`。
 3. 本人说要办什么时只把内容和时间写进卡片；只有本人明确要求创建或提交、且时间在未来时才设 `scheduled.submit=true` 创建任务。若填写了锁定金额，会立刻从活期账户锁定；可自由支配的余额不足时任务不会创建，卡上字段保留，原因写在卡片提示里。回复要复述任务内容、具体执行时间和锁定金额，便于用户发现换算错误。

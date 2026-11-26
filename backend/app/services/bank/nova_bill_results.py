@@ -103,13 +103,7 @@ def build(item, evidence, request_id):
         points=[{'label':text(c['label']),'value_fen':c['amount_fen'],'target':target('transactions',query={**query_target,'category':c['category']})} for c in d['categories']]
         card['charts'].append(chart('消费分类 · 原额','bar',[{'name':'消费原额','points':points}]))
         card['charts'].append(chart('消费趋势','line',[{'name':'消费原额','points':[{'label':p['date'],'value_fen':p['consumption_fen']} for p in d['trend']]}]))
-        drivers=d.get('change_explanation',{})
-        card['rows']=[row(r['merchant'],r['explanation'],'消费变化',metrics(r,[('current_fen','本期'),('previous_fen','上期'),('change_fen','变化')]),target('transactions',query=query_target,tx_ids=[t['tx_id'] for t in r['current_evidence']][:200]) if r['current_evidence'] else None) for r in drivers.get('drivers',[])[:5]]
-        if drivers.get('drivers_has_more') or len(drivers.get('drivers',[]))>5:
-            card['notices'].append('当前展示主要变化商户，完整变化依据可在账单工作台查看。')
         pending=[r for r in d.get('anomalies',[]) if r.get('review_status','pending')=='pending']
-        for r in pending[:3]:
-            card['rows'].append(row(r['title'],r['reason'],'待核对提示',target=target('checks','anomalies',query=query_target)))
         if pending:card['notices'].append('当前返回的异常中有 '+str(len(pending))+' 项待核对；异常提示不认定欺诈。')
         card['target']=target('transactions',query=query_target)
     elif kind in {'transactions','transaction'}:
@@ -211,6 +205,14 @@ def build_cards(reply, request_id):
     return cards
 
 
+def _without_drivers(card):
+    """概览卡不再展示商户消费变化行和待核对提示行；旧快照读取时同样去掉这些行。"""
+    if card.get('kind')=='analysis':
+        card['rows']=[]
+        card['notices']=[n for n in card.get('notices',[]) if n!='当前展示主要变化商户，完整变化依据可在账单工作台查看。']
+    return card
+
+
 async def owned(db,user_id,session_id):
     from ...models.nova_conversation import NovaConversationORM
     owner=await db.get(NovaConversationORM,session_id)
@@ -228,7 +230,7 @@ async def save(db,user_id,session_id,request_id,reply):
         key='BR-'+hashlib.sha256((user_id+':'+session_id+':'+card['result_id']).encode()).hexdigest()[:32]
         stored=await db.get(Snapshot,key)
         if stored:
-            card.update(json.loads(conversations._decrypt(stored.payload_ciphertext)))
+            card.update(_without_drivers(json.loads(conversations._decrypt(stored.payload_ciphertext))))
             continue
         card['result_id']=key
         db.add(Snapshot(result_id=key,user_id=user_id,session_id=session_id,request_id=request_id,created_at=captured_at,
@@ -242,4 +244,4 @@ async def cards(db,user_id,session_id):
     rows=(await db.scalars(select(Snapshot).where(Snapshot.user_id==user_id,Snapshot.session_id==session_id)
         .order_by(Snapshot.created_at,Snapshot.result_id))).all()
     decoded=[(row.created_at,BillResultCard.model_validate_json(conversations._decrypt(row.payload_ciphertext)).model_dump(mode='json')) for row in rows]
-    return [card for _,card in sorted(decoded,key=lambda pair:(pair[0],pair[1]['position'],pair[1]['result_id']))]
+    return [_without_drivers(card) for _,card in sorted(decoded,key=lambda pair:(pair[0],pair[1]['position'],pair[1]['result_id']))]

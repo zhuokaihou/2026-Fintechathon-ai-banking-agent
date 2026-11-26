@@ -990,7 +990,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
               onUpdated={tasks => setTaskSession(previous => previous ? { ...previous, card_operations: tasks } : previous)}
               onActivity={onCardActivity} /></NovaTaskSlot>)}
             {scheduledGroups.get(index)?.map(task => <NovaTaskSlot key={'scheduled:'+task.entry_id}
-              meta={metaFor('scheduled:'+task.entry_id,'定时任务','calendar',!!task.task?.completed)}><NovaScheduledTaskCard key={'scheduled:'+task.entry_id}
+              meta={{...metaFor('scheduled:'+task.entry_id,'定时任务','calendar',!!task.task?.completed),settled:!!task.task}}><NovaScheduledTaskCard key={'scheduled:'+task.entry_id}
               task={task} sessionId={taskSession!.session_id} disabled={busy || loadingConversation}
               onNavigate={onScheduledNavigate}
               onUpdated={tasks => setTaskSession(previous => previous ? { ...previous, scheduled_tasks: tasks } : previous)}

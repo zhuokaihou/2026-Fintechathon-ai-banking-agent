@@ -568,6 +568,7 @@ async def accept_task(
 
     await serialize_risk_subject(db, user_id)
     phone_binding = plan.params.get("recipient_phone")
+    # 定时转账的风险等级与身份验证在设定时完成；到点执行不再重新评级，验证通过即按时转出。
     try:
         bank_validation = await bank.validate_transfer(
             subject_user_id=user_id,
@@ -577,7 +578,7 @@ async def accept_task(
         )
     except BankApiError as error:
         raise TaskError(error.message, error.status_code, error.code) from error
-    latest_risk = await _checked_risk_level(
+    latest_risk = authorization.risk_level if scheduled_at else await _checked_risk_level(
         db,
         user_id=user_id,
         amount_fen=operation.amount_fen,
@@ -977,6 +978,82 @@ async def cancel_task(
         except BankApiError as error:
             raise TaskError("任务已取消，但锁定资金退回待重试", 502, error.code) from error
     return await task_snapshot(db, task_id, user_id)
+
+
+SCHEDULE_EXPIRED = "SCHEDULE_EXPIRED"
+# 过期后退回锁定资金失败时先记为待退回，调度器下一轮重试。
+SCHEDULE_EXPIRED_RELEASE_PENDING = "SCHEDULE_EXPIRED_RELEASE_PENDING"
+SCHEDULE_GRACE = timedelta(hours=24)
+EXPIRABLE_PHASES = {TaskPhase.WAITING_INPUT, TaskPhase.WAITING_CONFIRMATION, TaskPhase.WAITING_VERIFICATION,
+                    TaskPhase.READY, TaskPhase.WAITING_EXECUTION}
+
+
+async def _operation_or_none(db: AsyncSession, task: TransferTaskORM) -> TransferOperationORM | None:
+    try:
+        return await _current_operation(db, task)
+    except TaskError as error:
+        if error.code == "OPERATION_MISSING":
+            return None
+        raise
+
+
+async def release_expired_schedule_hold(db: AsyncSession, bank: BankApi, task: TransferTaskORM) -> bool:
+    """退回过期定时转账的锁定资金（按任务编号定位）；成功后清除待退回标记。"""
+    try:
+        operation = await _operation_or_none(db, task)
+        if operation is not None:
+            await bank.release_payment_request(operation_id=operation.operation_id, subject_user_id=task.user_id)
+        await _release_schedule_hold(bank, task, task.user_id, scheduled=True)
+    except BankApiError as error:
+        logger.warning("Expired scheduled transfer %s hold release pending: %s", task.task_id, error.code)
+        return False
+    task.error_code = SCHEDULE_EXPIRED
+    await db.commit()
+    return True
+
+
+@audited("transfer", skip_empty=True)
+async def expire_scheduled_task(db: AsyncSession, bank: BankApi, *, task_id: str, now: datetime) -> bool:
+    """预定时间过后宽限期内仍未能执行（未确认、未验证或执行受阻）的定时转账标记为过期，作废授权并退回锁定资金。"""
+    task = await db.get(TransferTaskORM, task_id, populate_existing=True)
+    if task is None or task.phase not in EXPIRABLE_PHASES or task.outcome != TaskOutcome.NONE:
+        return False
+    raw = (await _current_plan(db, task)).params.get("scheduled_at")
+    try:
+        execute_at = datetime.fromisoformat(raw).astimezone(timezone.utc) if raw else None
+    except (TypeError, ValueError):
+        execute_at = None
+    if execute_at is None or execute_at + SCHEDULE_GRACE > now:
+        return False
+    # 到期后再加锁复核，避免与本人同时确认、撤销或调度执行冲突。
+    task = await db.get(TransferTaskORM, task_id, with_for_update=True, populate_existing=True)
+    if task.phase not in EXPIRABLE_PHASES or task.outcome != TaskOutcome.NONE or (
+            await _current_plan(db, task)).params.get("scheduled_at") != raw:
+        await db.rollback()
+        return False
+    # 历史数据可能缺少操作记录：此时没有授权可作废，仍结束任务并退回锁定资金。
+    operation = await _operation_or_none(db, task)
+    if operation is not None and operation.status not in {OperationStatus.DRAFT, OperationStatus.READY}:
+        await db.rollback()
+        return False
+    before = {"phase": task.phase, "operation": operation.status if operation else None}
+    if operation is not None:
+        operation.status = OperationStatus.CANCELLED
+        operation.state_version += 1
+        (await _step(db, operation.step_id)).status = StepStatus.CANCELLED
+        authorization = await _authorization(db, operation.operation_id)
+        if authorization.status not in {AuthorizationStatus.CONSUMED, AuthorizationStatus.EXPIRED, AuthorizationStatus.REVOKED}:
+            authorization.status = AuthorizationStatus.EXPIRED
+    task.phase = TaskPhase.FINISHED
+    task.outcome = TaskOutcome.FAILED
+    task.error_code = SCHEDULE_EXPIRED_RELEASE_PENDING
+    task.state_version += 1
+    await _event(db, task_id=task_id, operation_id=operation.operation_id if operation else None, request_id=None,
+                 event_type="SCHEDULE_EXPIRED", actor="scheduler", before=before,
+                 after={"phase": task.phase, "outcome": task.outcome, "operation": operation.status if operation else None})
+    await db.commit()
+    await release_expired_schedule_hold(db, bank, task)
+    return True
 
 
 @audited("transfer")
@@ -1382,6 +1459,10 @@ async def task_snapshot(db: AsyncSession, task_id: str, user_id: str) -> dict:
             if task.outcome == TaskOutcome.SUCCEEDED
             else "转账已取消"
             if task.outcome == TaskOutcome.CANCELLED
+            else "定时转账已过期，未执行，锁定资金已退回"
+            if task.error_code == SCHEDULE_EXPIRED
+            else "定时转账已过期，未执行，锁定资金正在退回"
+            if task.error_code == SCHEDULE_EXPIRED_RELEASE_PENDING
             else "转账失败"
         ),
     }.get(TaskPhase(task.phase), "正在整理转账信息")

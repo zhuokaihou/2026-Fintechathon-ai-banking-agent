@@ -154,6 +154,13 @@ async def end_custom_task(db: AsyncSession, *, user_id: str, task_id: str, finis
     return custom_view(row, now, await task_lock(db, user_id, task_id) or lock_view(released))
 
 
+def transfer_status(task: TransferTaskORM) -> str:
+    """进行中显示阶段，结束后显示结果；到期未能执行的定时转账显示为 EXPIRED。"""
+    if task.phase != "FINISHED":
+        return task.phase
+    return "EXPIRED" if (task.error_code or "").startswith("SCHEDULE_EXPIRED") else task.outcome
+
+
 def transfer_view(task: TransferTaskORM, plan: TransferPlanORM) -> dict:
     params = plan.params or {}
     amount = params.get("amount_fen")
@@ -161,7 +168,7 @@ def transfer_view(task: TransferTaskORM, plan: TransferPlanORM) -> dict:
     return {"task_id": task.task_id, "task_type": "transfer",
             "description": f"向{recipient}定时转账" + (f" ¥{amount / 100:,.2f}" if isinstance(amount, int) else ""),
             "scheduled_at": datetime.fromisoformat(params["scheduled_at"]),
-            "status": task.phase if task.phase != "FINISHED" else task.outcome,
+            "status": transfer_status(task),
             "completed": task.phase == "FINISHED",
             "can_start": False, "can_finish": False, "can_cancel": False,
             "dispatch_request_id": None, "started_at": None}

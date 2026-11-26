@@ -112,7 +112,8 @@ async def prepare(context: ToolContext, history: list[dict]) -> Continuation | N
     moved = {mark.rsplit(':', 1)[0] for mark in marks}
     finished_ids = [card for graph in synced['graphs'] for node in graph['nodes']
                     if f"{graph['graph_id']}/{node['id']}" in moved for card in node.get('task_ids', [])]
-    status = {'recent_turns': context.conversation_history[-10:],
+    status = {'server_time': runtime.server_time_status(),
+              'recent_turns': context.conversation_history[-10:],
               'finished_cards': await graph_runner.card_results(context, finished_ids),
               'target_execute_task_ids': active_tasks['target_execute_task_ids'],
               'unfinished_execute_tasks': active_tasks['unfinished_execute_tasks']}
