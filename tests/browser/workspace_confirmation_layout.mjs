@@ -1589,9 +1589,11 @@ try{
       await purchaseReview.getByText(/已填写申购金额合计.*150/).waitFor();
       assert.equal(await purchaseReview.getByRole('button',{name:/统一申购全部已选/}).isEnabled(),true);
     }
+    const savedRiskAssessment=riskAssessment;
     for(const [kind,products] of [
       ['assets',[]],['detail',[fund]],['compare',[fund,tieredFund]],['assessment',[]],['positions',[]],
     ]){
+      riskAssessment=kind==='assessment'?savedRiskAssessment:null;
       activeWealthCard={...novaRedemption,version:1,command:{...novaRedemption.command,kind,
         products:products.map(product=>({product_id:product.product_id,product_version:product.version}))},
         view_context:{completed_stages:[],selected_products:[]}};
@@ -1611,7 +1613,9 @@ try{
       }
       if(kind==='assessment')await card.getByRole('button',{name:'重新评估风险'}).waitFor();
       if(kind==='positions')await card.getByRole('region',{name:'勾选要赎回的持仓'}).getByText(fund.name,{exact:true}).waitFor();
+      if(kind!=='assessment')assert.equal(await card.getByRole('region',{name:'本人风险评估',exact:true}).count(),0);
     }
+    riskAssessment=savedRiskAssessment;
 
     // Exercise the actual header handoff with a live draft and then with an already prepared task.
     autosavedTransfer=undefined;

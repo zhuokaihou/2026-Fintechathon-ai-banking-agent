@@ -3,7 +3,7 @@ import type {ReactNode} from 'react';
 import WorkspaceTabs from '../WorkspaceTabs';
 import type { ManualPrefill } from '../../services/manualPrefill';
 import AgentStepCard,{WealthStepContext,useStepInstruction,useStepReady,useStepVisible,PICKING_STAGES} from './AgentStepCard';
-import type {NovaWealthView,NovaWealthCommand,NovaWealthCard} from '../../services/nova';
+import {isWealthReadCommand,type NovaWealthView,type NovaWealthCommand,type NovaWealthCard} from '../../services/nova';
 import {ManualDraftStore} from '../../services/wealthManualDraft';
 import {emptyProductSelection,selectRefs,displayedShare,type ProductSelectionState} from './productSelection';
 import {wealthFeedback,wealthRequestFailure} from '../../utils/wealthFeedback';
@@ -64,6 +64,7 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentV
   const commandApplied=useRef<string|null>(null);
   const [facts,setFacts]=useState<{owner:string;assets:w.Assets;products:w.Product[];tasks:w.WealthTask[];accountId:string}|null>(null);
   const ready=facts?.owner===userId?facts:null;
+  const needsCatalogue = !agentCommand || agentCommand.kind === 'compare' || !isWealthReadCommand(agentCommand.kind);
   const contextId=ready?.assets.context_id??'legacy-v1';
   const shared=useManualDraft(ready?draftScope(userId,contextId,ready.assets.cash.map(a=>a.account_id)):null,contextId,draftStore);
   const [candidateGroups,setCandidateGroups]=shared('candidateGroups');
@@ -254,14 +255,13 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentV
     if(agentContext&&assets.context_id!==agentContext)throw new Error('理财任务的账户范围已变化，请重新生成任务。');
     const context=assets.context_id??'legacy-v1';const cached=displayCatalogue.current;
     const requestScope=userId+':'+context;
-    const needsCatalogue=agentCommand?.kind!=='returns';
     if(needsCatalogue&&!(cached?.user===userId&&cached.context===context) && catalogueRequest.current?.scope!==requestScope){
       const promise=w.get<w.Product[]>('/products').catch(e=>{if(catalogueRequest.current?.scope===requestScope)catalogueRequest.current=null;throw e;});
       catalogueRequest.current={scope:requestScope,promise};
     }
     const products=!needsCatalogue?[]:cached?.user===userId&&cached.context===context?cached.products:await catalogueRequest.current!.promise;
     if(!active)return;
-    displayCatalogue.current={user:userId,context,products};
+    if(needsCatalogue)displayCatalogue.current={user:userId,context,products};
     draftStore.bind(draftScope(userId,assets.context_id??'legacy-v1',assets.cash.map(a=>a.account_id)),assets.context_id??'legacy-v1');
     const nextScope=draftScope(userId,assets.context_id??'legacy-v1',assets.cash.map(a=>a.account_id));
     if(factScope.current!==nextScope){setActivityNotice('');setDetailView(null);setCompareView(false);setResults({});setActionErrors({});setConfirm(null);setReviewing(false);client.current.setContext(null);}
@@ -283,7 +283,7 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentV
     factScope.current=nextScope;
     client.current.setContext(assets.context_id??'legacy-v1');
     setFacts({owner:userId,assets,products,tasks:tasks.items,accountId:contexts.selected===context?contexts.items.find(c=>c.context_id===context)?.account_id??'':''});
-  }).catch(()=>{if(active){client.current.setContext(null);setDetailView(null);setCompareView(false);setFacts(null);setError('账户资料读取失败，请重试。');}}).finally(()=>{if(active)setReading(false);});return()=>{active=false;};},[userId,revision,reload]);
+  }).catch(()=>{if(active){client.current.setContext(null);setDetailView(null);setCompareView(false);setFacts(null);setError('账户资料读取失败，请重试。');}}).finally(()=>{if(active)setReading(false);});return()=>{active=false;};},[userId,revision,reload,agentContext,needsCatalogue]);
   useEffect(()=>{const refresh=()=>{if(document.visibilityState==='visible')setReload(n=>n+1);};window.addEventListener('focus',refresh);return()=>window.removeEventListener('focus',refresh);},[]);
   const blockedAccounts=ready?.tasks.filter(t=>!['COMPLETED','PARTIAL_COMPLETED','CANCELLED','FAILED'].includes(t.status)&&(t.control_mode!=='AGENT'||t.status==='PAUSED')).map(t=>t.account_id)??[];
   scope.current=ready?.assets.context_id??null;

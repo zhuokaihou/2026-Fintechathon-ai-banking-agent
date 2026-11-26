@@ -447,6 +447,9 @@ export interface NovaWealthCommand {
  redemption_value?:string|null; redemption_mode:'standard'|'quick';
  period:'day'|'month'|'year'|'cumulative'; anchor_date?:string|null; question:string;
 }
+export const isWealthReadCommand = (kind: NovaWealthCommand['kind']) =>
+  ['assets', 'positions', 'returns', 'detail', 'compare'].includes(kind);
+
 export interface NovaWealthCard {
  parent_task_id?:string;
  origin_kind?:'positions';
