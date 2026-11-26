@@ -593,10 +593,34 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
       if (voiceOutput) scheduleVoiceReply(finished, reply.voice_reply);
       refreshConversationList();
     } catch (failure: unknown) {
-      if (!controller.signal.aborted && graphSession.current === session) {
-        setError(requestFeedback(failure));
-        if (requestId) setMessages(previous => previous[previous.length - 1]?.streaming ? previous.slice(0, -1) : previous);
+      const isCurrent = () => request.current === controller && !controller.signal.aborted && graphSession.current === session;
+      if (!isCurrent()) return;
+      if (requestId) {
+        const originalId = requestId;
+        updateDraft(current => current.request_id === originalId
+          ? { ...current, content: '', status: '连接已中断，正在核对原回复' }
+          : current);
+        const saved = await getNovaConversation(session)
+          .then(conversation => conversation.messages.find(entry => entry.role === 'assistant' && entry.request_id === originalId))
+          .catch(() => undefined);
+        if (!isCurrent()) return;
+        refreshTaskGraphs();
+        setBusinessFailure({sessionId:session,requestId:originalId});
+        if (saved) {
+          updateDraft(current => current.request_id === originalId ? saved : current);
+          setError('');
+          refreshConversationList();
+          void getNovaBillResults(session).then(items => {
+            if (graphSession.current === session) mergeBillResults(items.filter(item => item.request_id === originalId));
+          }).catch(() => {});
+          void getNovaWealthViews(session).then(items => {
+            if (graphSession.current === session) mergeWealthViews(items.filter(item => item.request_id === originalId));
+          }).catch(() => {});
+          return;
+        }
+        setMessages(previous => previous.filter(entry => entry.request_id !== originalId || !entry.streaming));
       }
+      setError(requestFeedback(failure));
     } finally {
       if (request.current === controller) { request.current = null; setBusy(false); }
       setResuming(false);
@@ -1068,7 +1092,8 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
               onActivity={onCardActivity} /></NovaTaskSlot>)}
             {calendarGroups.get(index)?.map(task => <NovaTaskSlot key={'calendar:'+task.entry_id} meta={metaFor('calendar:'+task.entry_id,'日程','calendar',!!task.event || !!task.deleted || task.status === 'COMPLETED')}><NovaCalendarCard key={task.entry_id}
               task={task} sessionId={taskSession!.session_id} disabled={busy || loadingConversation}
-              onUpdated={tasks => setTaskSession(previous => previous ? { ...previous, calendar_tasks: tasks } : previous)} /></NovaTaskSlot>)}
+              onUpdated={tasks => setTaskSession(previous => previous ? { ...previous, calendar_tasks: tasks } : previous)}
+              onActivity={onCardActivity} /></NovaTaskSlot>)}
             {subscriptionGroups.get(index)?.map(task => <NovaTaskSlot key={'subscription:'+task.entry_id} meta={metaFor('subscription:'+task.entry_id,'取消订阅','subscriptions',task.subscription?.status==='CANCELLED')}><NovaSubscriptionCancelCard key={task.entry_id}
               task={task} sessionId={taskSession!.session_id} disabled={busy || loadingConversation}
               onUpdated={tasks => setTaskSession(previous => previous ? { ...previous, subscription_tasks: tasks } : previous)}
