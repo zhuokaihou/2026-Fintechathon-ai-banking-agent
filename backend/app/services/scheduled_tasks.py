@@ -4,9 +4,10 @@ A task may lock cash in a current account when it is set up; the lock stays unti
 ends, and only payments from the task's NOVA conversation may spend it once started.
 """
 from datetime import datetime, timezone
-from uuid import NAMESPACE_URL, uuid4, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..domain.time import as_utc
@@ -98,6 +99,42 @@ async def create_custom_task(db: AsyncSession, *, user_id: str, description: str
                    else error.message)
         raise ScheduledTaskError(message, error.code, error.status_code) from error
     return custom_view(task, now, lock_view([hold]))
+
+
+async def create_manual_task(db: AsyncSession, *, user_id: str, description: str, scheduled_at: datetime,
+                             lock_amount_fen: int | None, lock_account_id: str | None,
+                             request_id: UUID | None) -> dict:
+    if request_id is None:
+        return await create_custom_task(db, user_id=user_id, description=description, scheduled_at=scheduled_at,
+                                        lock_amount_fen=lock_amount_fen, lock_account_id=lock_account_id)
+
+    task_id = "SCT" + uuid5(NAMESPACE_URL, f"nova-manual-scheduled:{user_id}:{request_id}").hex
+
+    async def replay() -> dict | None:
+        task = await db.get(ScheduledTaskORM, task_id, populate_existing=True)
+        if task is None:
+            return None
+        funding = await db.get(ScheduledTaskFundingORM, task_id)
+        lock = (funding.account_id, funding.amount_fen) if funding is not None else (None, None)
+        if (task.user_id != user_id or chats._decrypt(task.description_ciphertext) != description
+                or as_utc(task.scheduled_at, legacy_utc=True) != scheduled_at
+                or lock != (lock_account_id, lock_amount_fen)):
+            raise ScheduledTaskError("该请求已用于一个定时任务，请在日历核对原任务", "SCHEDULE_REQUEST_CONFLICT")
+        return custom_view(task, datetime.now(timezone.utc), await task_lock(db, user_id, task_id))
+
+    existing = await replay()
+    if existing is not None:
+        return existing
+    try:
+        return await create_custom_task(db, user_id=user_id, description=description, scheduled_at=scheduled_at,
+                                        lock_amount_fen=lock_amount_fen, lock_account_id=lock_account_id, task_id=task_id)
+    except IntegrityError:
+        # A concurrent retry may have committed the same task and hold first.
+        await db.rollback()
+        existing = await replay()
+        if existing is None:
+            raise
+        return existing
 
 
 async def update_custom_task(db: AsyncSession, *, user_id: str, task_id: str,

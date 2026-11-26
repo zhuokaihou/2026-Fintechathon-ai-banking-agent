@@ -1,5 +1,6 @@
 """Unified scheduled-task list and owner-scoped custom dispatch."""
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -89,6 +90,67 @@ async def test_scheduled_tasks_list_transfer_create_custom_and_start_once(tmp_pa
                                                        task["task_id"], "TASK-FINISHED"]
         assert [item["completed"] for item in grouped] == [False, False, True, True]
     await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_manual_create_retry_reads_original_task_and_hold_after_due(db, monkeypatch):
+    from backend.app.services import scheduled_tasks
+    from backend.app.services.bank.available_funds import held_cash
+
+    now = datetime.now(timezone.utc)
+    due = now + timedelta(minutes=2)
+    clock = now
+
+    class TestClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock.astimezone(tz) if tz else clock.replace(tzinfo=None)
+
+    monkeypatch.setattr(scheduled_tasks, "datetime", TestClock)
+    app = FastAPI()
+    app.include_router(router)
+
+    async def test_session():
+        yield db
+
+    app.dependency_overrides[get_db] = test_session
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": "U1"}
+    payload = {
+        "description": "核对一次任务资金",
+        "scheduled_at": due.isoformat(),
+        "lock_amount": "6.78",
+        "lock_account_id": "A1",
+        "request_id": str(uuid4()),
+    }
+    path = "/api/v1/scheduled-tasks"
+    before = await held_cash(db, "A1")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        created = await client.post(path, json=payload)
+        assert created.status_code == 201, created.text
+        task = created.json()
+        assert task["status"] == "SCHEDULED"
+        assert await held_cash(db, "A1") == before + 678
+
+        clock = due + timedelta(seconds=1)
+        recovered = await client.post(path, json=payload)
+        assert recovered.status_code == 201, recovered.text
+        assert recovered.json()["task_id"] == task["task_id"]
+        assert recovered.json()["status"] == "READY"
+        assert await held_cash(db, "A1") == before + 678
+
+        conflict = await client.post(path, json={**payload, "lock_amount": "7.00"})
+        assert conflict.status_code == 409
+        assert conflict.json()["detail"]["code"] == "SCHEDULE_REQUEST_CONFLICT"
+        assert await held_cash(db, "A1") == before + 678
+        assert len((await client.get(path)).json()["items"]) == 1
+
+        cancelled = await client.post(f"{path}/{task['task_id']}/cancel")
+        assert cancelled.status_code == 200
+        assert cancelled.json()["lock"]["returned_fen"] == 678
+        status = (await client.post(path, json=payload)).json()
+        assert status["status"] == "CANCELLED"
+        assert status["task_id"] == task["task_id"]
+        assert await held_cash(db, "A1") == before
 
 
 @pytest.mark.asyncio
