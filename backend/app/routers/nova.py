@@ -6,7 +6,7 @@ from datetime import datetime
 from uuid import uuid4
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -203,11 +203,12 @@ async def _attach_state(user_id: str, db: AsyncSession, session_id: str, request
 
 @router.get('/conversations/{session_id}/replies/{request_id}/audit-trace')
 async def conversation_reply_audit(session_id: str, request_id: str = Path(min_length=1, max_length=64),
+                                   cursor: str | None = Query(None, max_length=4096),
                                    user: dict = Depends(get_current_user),
                                    db: AsyncSession = Depends(get_db)):
     """Resolve a saved turn's server-generated trace scoped to its authenticated owner."""
     from ..models.audit_event import AuditEventORM
-    from ..services.audit.query import query_events
+    from ..services.audit.query import AuditQueryError, query_events
     owner = user['user_id']
     conversation = await db.get(NovaConversationORM, session_id)
     if conversation is None or conversation.user_id != owner:
@@ -219,7 +220,10 @@ async def conversation_reply_audit(session_id: str, request_id: str = Path(min_l
     ))
     if trace_id is None:
         raise HTTPException(404, detail={'code': 'TURN_TRACE_NOT_FOUND', 'message': '这条回复没有可查看的处理记录。'})
-    page = await query_events(db, owner, trace_id=trace_id, view='business', limit=50)
+    try:
+        page = await query_events(db, owner, trace_id=trace_id, view='business', cursor=cursor, limit=50)
+    except AuditQueryError as error:
+        raise HTTPException(422, detail={'code': 'AUDIT_QUERY_INVALID', 'message': str(error)}) from None
     page['items'].reverse()
     return JSONResponse(jsonable_encoder(page), headers={'Cache-Control': 'no-store'})
 
