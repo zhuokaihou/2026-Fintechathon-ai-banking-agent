@@ -56,7 +56,14 @@
 .third-party .calendar-event-list h3 { margin: 8px 0; font-size: 16px; line-height: 1.5; overflow-wrap: anywhere; }
 .third-party .calendar-location, .third-party .calendar-description { font-size: 13px; line-height: 1.7; color: #667085; white-space: pre-wrap; overflow-wrap: anywhere; }
 .third-party .calendar-description { max-height: 200px; overflow: auto; }
-.third-party .calendar-delete { background: #fff; color: #b42318; border-color: #efccc9; margin: 8px 0 0 8px; }
+.third-party .calendar-delete { background: #fff; color: #b42318; border-color: #efccc9; }
+.third-party .calendar-item-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.third-party .calendar-item-actions button { min-height: 32px; padding: 4px 12px; font-size: 13px; }
+.third-party .calendar-item-actions button:not(.secondary):not(.calendar-delete) { background: #287544; border-color: #287544; }
+.third-party .calendar-lock { min-width: 0; border: 1px solid #e7e9f0; border-radius: 10px; padding: 12px; margin: 0; display: grid; gap: 10px; }
+.third-party .calendar-lock legend { color: #536176; font-size: 13px; padding: 0 4px; }
+.third-party .calendar-lock small { color: #667085; font-size: 12px; line-height: 1.6; }
+.third-party .calendar-link { background: none; border: 0; padding: 0; min-height: 0; color: #287544; text-decoration: underline; font: inherit; cursor: pointer; }
 .third-party .calendar-empty { padding: 28px 0 8px; }
 .third-party .calendar-empty p { color: #667085; font-size: 13px; line-height: 1.7; }
 .third-party .calendar-error { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding: 14px; background: #fff0ed; color: #b42318; border-radius: 10px; font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }

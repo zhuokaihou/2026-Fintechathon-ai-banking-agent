@@ -2,10 +2,10 @@ import {focusWorkspaceTarget} from '../../utils/workspaceFocus';
 import Modal from '../Modal';
 import WorkspaceTabs from '../WorkspaceTabs';
 import { beijingTime } from '../../utils/time';
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import * as flowerShop from '../../services/flowerShop';
 import * as cakeShop from '../../services/cakeShop';
-import Calendar from '../Calendar';
+import Calendar, { type CalendarProps } from '../Calendar';
 import type { NovaPageContext } from '../../services/nova';
 import './styles.css';
 import { formatYuan } from '../../utils/money';
@@ -17,7 +17,8 @@ type ServiceTab = typeof services[number][0];
 interface Props {
   requestedTab?: { tab: ServiceTab };
   revision: number;
-  scheduledTasks: ReactNode;
+  /** 日历中定时任务所需的银行账户与回调。 */
+  calendar: Omit<CalendarProps, 'revision' | 'onContextChange'>;
   onContextChange?: (context: NovaPageContext) => void;
   onGoBank: (paymentRequestId?: string, accountId?: string) => void;
 }
@@ -41,7 +42,7 @@ const statusText: Record<flowerShop.FlowerOrder['status'], string> = {
   PARTIALLY_REFUNDED: '部分退款',
 };
 
-export default function ThirdPartyServices({ revision, onGoBank, onContextChange, requestedTab, scheduledTasks }: Props) {
+export default function ThirdPartyServices({ revision, onGoBank, onContextChange, requestedTab, calendar }: Props) {
   const [tab, setTab] = useState<ServiceTab>(requestedTab?.tab ?? 'calendar');
   useEffect(()=>{if(requestedTab)setTab(requestedTab.tab);},[requestedTab]);
   useEffect(() => {
@@ -53,7 +54,7 @@ export default function ThirdPartyServices({ revision, onGoBank, onContextChange
       <div key={service} role="tabpanel" id={'services-panel-' + service}
         aria-labelledby={'services-tab-' + service} hidden={tab !== service}>
         {tab === service && (service === 'calendar'
-          ? <Calendar revision={revision} onContextChange={onContextChange} scheduledTasks={scheduledTasks} />
+          ? <Calendar revision={revision} onContextChange={onContextChange} {...calendar} />
           : <Storefront shopType={service} revision={revision} onGoBank={onGoBank} onContextChange={onContextChange} />)}
       </div>
     ))}

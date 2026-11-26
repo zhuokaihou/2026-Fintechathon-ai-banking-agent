@@ -97,6 +97,29 @@ async def create_custom_task(db: AsyncSession, *, user_id: str, description: str
     return custom_view(task, now, lock_view([hold]))
 
 
+async def update_custom_task(db: AsyncSession, *, user_id: str, task_id: str,
+                             description: str, scheduled_at: datetime) -> dict:
+    """尚未开始的任务可改描述和执行时间；锁定资金保持不变。"""
+    now = datetime.now(timezone.utc)
+    description = description.strip()
+    if not description:
+        raise ScheduledTaskError("请填写任务描述", "DESCRIPTION_REQUIRED", 422)
+    if scheduled_at.tzinfo is None or scheduled_at.utcoffset() is None:
+        raise ScheduledTaskError("执行时间须包含时区", "SCHEDULE_TIMEZONE_REQUIRED", 422)
+    scheduled_at = scheduled_at.astimezone(timezone.utc)
+    if scheduled_at <= now:
+        raise ScheduledTaskError("执行时间必须晚于当前时间", "SCHEDULE_TIME_IN_PAST", 422)
+    row = await db.get(ScheduledTaskORM, task_id, with_for_update=True, populate_existing=True)
+    if row is None or row.user_id != user_id:
+        raise ScheduledTaskError("定时任务不存在", "SCHEDULED_TASK_NOT_FOUND", 404)
+    if row.status != "SCHEDULED":
+        raise ScheduledTaskError("任务已开始或已结束，不能再修改", "SCHEDULED_TASK_STATE", 409)
+    row.description_ciphertext = chats._encrypt(description)
+    row.scheduled_at = scheduled_at
+    await db.commit()
+    return await owned_view(db, user_id, task_id)
+
+
 async def start_custom_task(db: AsyncSession, *, user_id: str, task_id: str) -> dict:
     now = datetime.now(timezone.utc)
     result = await db.execute(update(ScheduledTaskORM).where(

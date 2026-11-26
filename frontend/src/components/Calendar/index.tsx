@@ -1,12 +1,17 @@
 import {focusWorkspaceTarget} from '../../utils/workspaceFocus';
 import Modal from '../Modal';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import * as calendar from '../../services/calendar';
 import {changeNovaTaskCard,confirmNovaCalendarTask,type NovaChatCalendarTask,type NovaPageContext} from '../../services/nova';
 import { beijingTime, beijingInput } from '../../utils/time';
 import './styles.css';
 import { useManualPrefill } from '../../services/manualPrefill';
 import { transactionTypeLabel } from '../../utils/transactionLabels';
+import * as bank from '../../services/bank';
+import type { NovaChatScheduledTask } from '../../services/nova';
+import { fenToYuanText } from '../../utils/money';
+import { CustomTaskDialog, type CustomTaskDraft } from './TaskDialogs';
+import { cancelTransfer, errorMessage, yuanText } from './shared';
 
 const pad = (n: number) => String(n).padStart(2, '0');
 const dateKey = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -36,7 +41,7 @@ function describeTime(event: calendar.CalendarEvent) {
 const activityDate = (item: calendar.CalendarActivity) => beijingTime(item.at).split(' ')[0];
 const TASK_KINDS = new Set(['custom_task', 'scheduled_transfer']);
 const STATUS_LABELS: Record<string, string> = {
-  SCHEDULED: '等待时间', STARTED: '已启动 Agent', FINISHED: '已完成',
+  SCHEDULED: '等待时间', READY: '可以开始', STARTED: '已启动 Agent', RUNNING: '进行中', FINISHED: '已完成',
   WAITING_CONFIRMATION: '待确认转账', WAITING_VERIFICATION: '待验证转账', WAITING_EXECUTION: '等待自动转账',
   EXECUTING: '转账中', RECONCILING: '核对转账结果', SUCCEEDED: '转账成功', FAILED: '转账失败',
 };
@@ -64,34 +69,60 @@ function summarize(events: calendar.CalendarEvent[], activity: calendar.Calendar
 
 type AgendaEntry = { at: number; event: calendar.CalendarEvent } | { at: number; activity: calendar.CalendarActivity };
 
-function ActivityRow({ item }: { item: calendar.CalendarActivity }) {
+type ActivityAction = calendar.CalendarActivity['actions'][number];
+const ACTION_LABELS: Record<ActivityAction, string> = {
+  start: '开始执行', finish: '完成任务', edit: '修改', cancel: '取消任务',
+};
+// 到点的自定义任务即可开始；后端开始时会再核对时间。
+const activityActions = (item: calendar.CalendarActivity, now: number): ActivityAction[] =>
+  item.kind === 'custom_task' && item.status === 'SCHEDULED' && new Date(item.at).getTime() <= now && !item.actions.includes('start')
+    ? ['start', ...item.actions] : item.actions;
+
+function lockText(lock: bank.ScheduledLock) {
+  if (lock.status === 'HELD') return `已锁定活期 ${yuanText(lock.amount_fen)}${lock.used_fen ? ` · 已用 ${yuanText(lock.used_fen)} · 剩余 ${yuanText(lock.remaining_fen)}` : ''}`;
+  return `锁定 ${yuanText(lock.amount_fen)} · 已用 ${yuanText(lock.used_fen)}${lock.returned_fen ? ` · 已退回 ${yuanText(lock.returned_fen)}` : ''}`;
+}
+
+function ActivityRow({ item, now, disabled, onAction }: {
+  item: calendar.CalendarActivity; now: number; disabled: boolean; onAction: (item: calendar.CalendarActivity, action: ActivityAction) => void;
+}) {
   const tone = item.amount_fen === null ? '' : item.money === 'expected' ? 'expected' : item.money === 'actual' ? flowTone(item.amount_fen) : 'flat';
-  return <li className={`calendar-activity ${item.kind}`}>
+  const actions = activityActions(item, now);
+  const label = (action: ActivityAction) => action !== 'cancel' ? ACTION_LABELS[action]
+    : item.kind === 'scheduled_transfer' ? '撤销转账' : item.lock?.status === 'HELD' ? '取消任务并退回资金' : '取消任务';
+  return <li className={`calendar-activity ${item.kind}`} id={`calendar-item-${item.item_id}`} tabIndex={-1}>
     <div className="calendar-event-meta"><span>{timeText(item.at)}</span><small>{kindLabel(item)}{STATUS_LABELS[item.status] ? ` · ${STATUS_LABELS[item.status]}` : ''}</small></div>
     <div className="calendar-activity-row">
       <h3>{item.title}</h3>
       {item.amount_fen !== null && <strong className={`calendar-flow ${tone}`}>{signed(item.amount_fen)}</strong>}
     </div>
     {item.detail && <p className="calendar-description">{item.detail}</p>}
+    {item.lock && <small className="calendar-activity-note">{lockText(item.lock)}</small>}
     {item.kind === 'scheduled_transfer' && item.amount_fen !== null && item.money === null && <small className="calendar-activity-note">
       {item.status === 'SUCCEEDED' ? '已执行，实际金额计入当天资金流动' : '尚未确认或未执行，不计入预计变动'}</small>}
+    {item.kind === 'scheduled_transfer' && item.actions.includes('cancel') && <small className="calendar-activity-note">定时转账不能修改，如需调整请撤销后重新设置</small>}
     {item.kind === 'custom_task' && <small className="calendar-activity-note">任务描述中提到的金额不计入资金变动</small>}
+    {actions.length > 0 && <div className="calendar-item-actions">{actions.map(action =>
+      <button key={action} type="button" disabled={disabled} className={action === 'cancel' ? 'calendar-delete' : action === 'edit' ? 'secondary' : ''}
+        onClick={() => onAction(item, action)}>{label(action)}</button>)}</div>}
   </li>;
 }
 
-function errorMessage(error: unknown) {
-  const detail = (error as { response?: { data?: { detail?: string | { message?: string } | { msg?: string }[] } } })?.response?.data?.detail;
-  if (typeof detail === 'string') return detail;
-  if (Array.isArray(detail)) return detail[0]?.msg || '请检查事件信息';
-  if (detail?.message) return detail.message;
-  return error instanceof Error ? error.message : '日历暂时不可用，请稍后重试';
-}
-
-export default function Calendar({ revision, onContextChange, scheduledTasks }: {
+export interface CalendarProps {
   revision: number;
   onContextChange?: (context: NovaPageContext) => void;
-  scheduledTasks: ReactNode;
-}) {
+  accounts: bank.Account[];
+  /** 锁定或退回资金后刷新银行账户。 */
+  onFundsChanged?: () => void;
+  /** 开始执行自定义任务后交给 NOVA 办理。 */
+  onDispatch: (task: bank.ScheduledTask) => void;
+  onGoTransfer: () => void;
+  /** NOVA 要求定位某个定时任务。 */
+  focusRequest?: { taskId: string };
+  onFocused?: () => void;
+}
+
+export default function Calendar({ revision, onContextChange, accounts, onFundsChanged, onDispatch, onGoTransfer, focusRequest, onFocused }: CalendarProps) {
   const today = beijingTime(new Date()).split(' ')[0];
   const timeZone = 'Asia/Shanghai';
   const [selected, setSelected] = useState(today);
@@ -112,6 +143,12 @@ export default function Calendar({ revision, onContextChange, scheduledTasks }: 
   const [location, setLocation] = useState('');
   const [formError, setFormError] = useState('');
   const [deleting, setDeleting] = useState<calendar.CalendarEvent | null>(null);
+  const [editingEvent, setEditingEvent] = useState<calendar.CalendarEvent | null>(null);
+  const [taskDraft, setTaskDraft] = useState<CustomTaskDraft | null>(null);
+  const [ending, setEnding] = useState<{ item: calendar.CalendarActivity; action: 'cancel' | 'finish' } | null>(null);
+  const [focusItemId, setFocusItemId] = useState<string>();
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 15_000); return () => window.clearInterval(timer); }, []);
   const fileRef = useRef<HTMLInputElement>(null);
   const [selectedEventKey, setSelectedEventKey] = useState<string | null>(null);
   useEffect(() => { setSelectedEventKey(null); }, [selected]);
@@ -155,7 +192,7 @@ export default function Calendar({ revision, onContextChange, scheduledTasks }: 
 
   useEffect(() => {
     const close = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !busy) { setOpen(false); setDeleting(null); }
+      if (event.key === 'Escape' && !busy) { setOpen(false); setDeleting(null); setEnding(null); }
     };
     window.addEventListener('keydown', close);
     return () => window.removeEventListener('keydown', close);
@@ -176,7 +213,10 @@ export default function Calendar({ revision, onContextChange, scheduledTasks }: 
     {eventDate(item) !== selected && <small>开始于 {eventDate(item)}</small>}
     {item.location && <p className="calendar-location">地点：{item.location}</p>}
     {item.description && <p className="calendar-description">{item.description}</p>}
-    <button className="calendar-delete" disabled={busy||loading||!!loadError} onClick={() => setDeleting(item)}>删除{item.recurring ? '整个重复日程' : '事件'}</button>
+    <div className="calendar-item-actions">
+      {item.source === 'manual' && <button type="button" className="secondary" disabled={busy||loading||!!loadError} onClick={() => editEvent(item)}>修改</button>}
+      <button className="calendar-delete" disabled={busy||loading||!!loadError} onClick={() => setDeleting(item)}>删除{item.recurring ? '整个重复日程' : '事件'}</button>
+    </div>
   </li>;
   const selectDay = (key: string) => {
     setSelected(key);
@@ -189,9 +229,87 @@ export default function Calendar({ revision, onContextChange, scheduledTasks }: 
     setSelected(dateKey(next));
   };
   const add = () => {
+    setEditingEvent(null); setMutation(undefined);
     setTitle(''); setKind('point'); setStarts(`${selected}T09:00`); setEnds(`${selected}T10:00`);
     setDescription(''); setLocation(''); setFormError(''); setOpen(true);
   };
+  const editEvent = (item: calendar.CalendarEvent) => {
+    setEditingEvent(item); setMutation(undefined);
+    setTitle(item.title); setKind(item.ends_at ? 'range' : 'point');
+    setStarts(beijingInput(new Date(item.starts_at))); setEnds(item.ends_at ? beijingInput(new Date(item.ends_at)) : '');
+    setDescription(item.description); setLocation(item.location); setFormError(''); setOpen(true);
+  };
+  const closeForm = () => { setOpen(false); setMutation(undefined); setEditingEvent(null); };
+  const addTask = () => {
+    const at = new Date(Math.max(Date.now() + 5 * 60_000, new Date(`${selected}T09:00:00+08:00`).getTime()));
+    setTaskDraft({ description: '', scheduledAt: beijingInput(at), lockAmount: '', lockAccount: '' });
+  };
+  const changed = (message: string, fundsChanged = false) => {
+    setNotice(message); setRefresh(value => value + 1);
+    if (fundsChanged) onFundsChanged?.();
+  };
+  const latestTransfer = async (item: calendar.CalendarActivity, action: string) => {
+    const task = await bank.getTask(item.task_id!);
+    if (!task.allowed_actions.includes(action)) throw new Error('这笔定时转账的状态已变化，请刷新后查看');
+    return task;
+  };
+  const runAction = async (item: calendar.CalendarActivity, action: ActivityAction) => {
+    if (busy || !item.task_id) return;
+    if (action === 'edit') {
+      if (item.kind === 'custom_task') setTaskDraft({ taskId: item.task_id, description: item.title, scheduledAt: beijingInput(new Date(item.at)), lockAmount: '', lockAccount: '' });
+      return;
+    }
+    // 取消、撤销和完成先请本人在确认窗口中再次确认。
+    if ((action === 'cancel' || action === 'finish') && ending?.item !== item) { setEnding({ item, action }); return; }
+    setBusy(true); setNotice('');
+    try {
+      if (item.kind === 'custom_task') {
+        if (action === 'start') {
+          const started = await bank.startScheduledTask(item.task_id);
+          onDispatch(started); changed('任务已启动，请在 NOVA 查看进度。');
+        } else {
+          const ended = action === 'finish' ? await bank.finishScheduledTask(item.task_id) : await bank.cancelScheduledTask(item.task_id);
+          changed(`${action === 'finish' ? '任务已完成' : '任务已取消'}${ended.lock?.returned_fen ? `，${yuanText(ended.lock.returned_fen)} 已退回活期` : ''}。`, !!ended.lock);
+        }
+      } else if (action === 'cancel') {
+        const result = await cancelTransfer(await latestTransfer(item, 'cancel'));
+        changed(result.outcome === 'CANCELLED' ? '定时转账已撤销' : '撤销请求已提交，请稍后查看结果', true);
+      }
+    } catch (error) { setNotice(errorMessage(error, '操作失败，请刷新后重试')); }
+    finally { setBusy(false); setEnding(null); }
+  };
+  // NOVA 交给本页的定时任务：已创建的定位到对应日期，草稿则打开添加定时任务窗口。
+  const focusTask = (taskId: string, scheduledAt: string) => {
+    selectDay(beijingTime(scheduledAt).split(' ')[0]);
+    setFocusItemId(taskId);
+  };
+  useManualPrefill(['scheduled'], ({ draft, task }) => {
+    const scheduled = task as Partial<NovaChatScheduledTask>;
+    if (scheduled.task) { focusTask(scheduled.task.task_id, scheduled.task.scheduled_at); return; }
+    const fields = scheduled.card?.fields;
+    const text = (value: unknown, fallback = '') => typeof value === 'string' ? value : fallback;
+    const day = text(draft.day, fields?.run_date ?? ''), time = text(draft.start, fields?.run_time ?? '');
+    setTaskDraft({ description: text(draft.description, fields?.description ?? ''), scheduledAt: day && time ? `${day}T${time.slice(0, 5)}` : '',
+      lockAmount: text(draft.lockAmount, fenToYuanText(fields?.lock_amount_fen)), lockAccount: text(draft.lockAccount, fields?.lock_account_id ?? '') });
+  });
+  useEffect(() => {
+    if (!focusRequest) return;
+    let live = true;
+    bank.scheduledTasks().then(items => {
+      const task = items.find(item => item.task_id === focusRequest.taskId);
+      if (!live) return;
+      if (task) focusTask(task.task_id, task.scheduled_at);
+      onFocused?.();
+    }).catch(() => { if (live) onFocused?.(); });
+    return () => { live = false; };
+    // focusTask 只使用稳定的 setter。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusRequest, onFocused]);
+  useEffect(() => {
+    if (!focusItemId || loading || !currentSnapshot) return;
+    const item = activity.find(entry => entry.task_id === focusItemId && activityDate(entry) === selected);
+    if (item && focusWorkspaceTarget(`calendar-item-${item.item_id}`)) setFocusItemId(undefined);
+  }, [focusItemId, activity, loading, currentSnapshot, selected]);
   // 人工接管：把 NOVA 中填写的日程内容填入本页新建事件表单。
   const [mutation,setMutation]=useState<{sessionId:string;task:NovaChatCalendarTask;edited:Record<string,string>}>();
   useManualPrefill(['calendar'], ({ draft, task, sessionId }) => {
@@ -278,8 +396,10 @@ export default function Calendar({ revision, onContextChange, scheduledTasks }: 
     }
     setBusy(true); setFormError('');
     try {
-      await calendar.createEvent({ title: title.trim(), description, location, starts_at: startDate.toISOString(), ends_at: endDate?.toISOString() ?? null });
-      setOpen(false); selectDay(beijingTime(startDate).split(' ')[0]); setRefresh(value => value + 1); setNotice('事件已添加');
+      const values = { title: title.trim(), description, location, starts_at: startDate.toISOString(), ends_at: endDate?.toISOString() ?? null };
+      if (editingEvent) await calendar.updateEvent(editingEvent.event_id, values);
+      else await calendar.createEvent(values);
+      setOpen(false); setEditingEvent(null); selectDay(beijingTime(startDate).split(' ')[0]); setRefresh(value => value + 1); setNotice(editingEvent ? '事件已修改' : '事件已添加');
     } catch (error) { setFormError(errorMessage(error)); }
     finally { setBusy(false); }
   };
@@ -312,6 +432,7 @@ export default function Calendar({ revision, onContextChange, scheduledTasks }: 
       <div className="calendar-actions">
         <button className="secondary" disabled={busy} onClick={() => fileRef.current?.click()}>{busy && !open && !deleting ? '正在导入…' : '导入 .ics'}</button>
         <button disabled={busy} onClick={add}>＋ 添加事件</button>
+        <button disabled={busy} onClick={addTask}>＋ 添加定时任务</button>
         <input ref={fileRef} type="file" accept=".ics,text/calendar" hidden aria-label="上传日历文件" onChange={event => {
           const file = event.target.files?.[0]; event.target.value = ''; void upload(file);
         }} />
@@ -362,16 +483,15 @@ export default function Calendar({ revision, onContextChange, scheduledTasks }: 
           {selectedSummary.expected !== null && <span className="calendar-flow expected">预计变动 {signed(selectedSummary.expected)}</span>}
         </p>}
         {!currentSnapshot&&loading ? <p className="hint" role="status">正在加载日程…</p> : !currentSnapshot&&loadError ? <p className="hint">日程未能加载，请重试。</p> : agenda.length === 0 ? <div className="calendar-empty"><strong>当天没有日程和资金变动</strong><button className="secondary" disabled={busy} onClick={add}>添加当天事件</button></div> :
-          <ul className="calendar-event-list">{agenda.map(entry => 'event' in entry ? renderEvent(entry.event) : <ActivityRow key={entry.activity.item_id} item={entry.activity} />)}</ul>}
+          <ul className="calendar-event-list">{agenda.map(entry => 'event' in entry ? renderEvent(entry.event) : <ActivityRow key={entry.activity.item_id} item={entry.activity} now={now} disabled={busy||loading||!!loadError} onAction={(item, action) => void runAction(item, action)} />)}</ul>}
       </aside>
-      {scheduledTasks}
       </div>
     </div>
     {open && <Modal scope="third-party" className="calendar-modal" role="dialog" aria-modal="true" aria-labelledby="calendar-form-title"
-      onDismiss={() => {setOpen(false);setMutation(undefined);}} dismissDisabled={busy}
-      dismissLabel={mutation?'关闭日程窗口':'关闭添加事件'}>
+      onDismiss={closeForm} dismissDisabled={busy}
+      dismissLabel={mutation||editingEvent?'关闭日程窗口':'关闭添加事件'}>
       <section className="card"><div className="calendar-toolbar"><h2 id="calendar-form-title">
-        {mutation?.task.action==='modify'?'修改日程':mutation?.task.action==='delete'?'删除日程':'添加事件'}</h2></div>
+        {mutation?.task.action==='modify'||editingEvent?'修改日程':mutation?.task.action==='delete'?'删除日程':'添加事件'}</h2></div>
         <form onSubmit={save}>
           {!!mutation?.task.targets?.length && <ul className="history">
             {mutation.task.targets.map(target=><li key={target.event_id}><span>{target.title}</span><small>{target.starts_at_local}{target.recurring?' · 整个重复日程':''}</small></li>)}
@@ -386,12 +506,23 @@ export default function Calendar({ revision, onContextChange, scheduledTasks }: 
           <p className="hint">按 {mutation?.task.timezone??timeZone} 保存。时间段可以跨越不同日期。</p>
           </>}
           {formError && <p className="error" role="alert">{formError}</p>}
-          <div className="calendar-actions"><button type="button" className="secondary" disabled={busy} onClick={() => {setOpen(false);setMutation(undefined);}}>取消</button><button disabled={busy} type="submit">{busy ? '正在处理…' : mutation?.task.action==='delete'?'确认删除':'保存事件'}</button></div>
+          <div className="calendar-actions"><button type="button" className="secondary" disabled={busy} onClick={closeForm}>取消</button><button disabled={busy} type="submit">{busy ? '正在处理…' : mutation?.task.action==='delete'?'确认删除':'保存事件'}</button></div>
         </form>
       </section>
     </Modal>}
     {deleting && <Modal scope="third-party" className="calendar-modal" role="dialog" aria-modal="true" aria-labelledby="calendar-delete-title"
       onDismiss={() => setDeleting(null)} dismissDisabled={busy}><section className="card confirmation-summary"><h2 id="calendar-delete-title">删除{deleting.recurring ? '整个重复日程' : '事件'}？</h2><ConfirmationHeading title={deleting.title} />{deleting.recurring && <p className="confirmation-meta">此操作会删除该日程的所有日期安排。</p>}<div className="confirmation-actions"><button className="secondary" disabled={busy} onClick={() => setDeleting(null)}>取消</button><button disabled={busy} onClick={remove}>{busy ? '正在删除…' : '确认删除'}</button></div></section></Modal>}
+    {ending && <Modal scope="third-party" className="calendar-modal" role="dialog" aria-modal="true" aria-labelledby="calendar-end-title"
+      onDismiss={() => setEnding(null)} dismissDisabled={busy}><section className="card confirmation-summary">
+      <h2 id="calendar-end-title">{ending.action === 'finish' ? '完成这个定时任务？' : ending.item.kind === 'scheduled_transfer' ? '撤销这笔定时转账？' : '取消这个定时任务？'}</h2>
+      <ConfirmationHeading title={ending.item.title} />
+      <p className="confirmation-meta">{ending.item.kind === 'scheduled_transfer' ? '撤销后这笔转账不会执行，已确认的计划作废。'
+        : ending.item.lock?.status === 'HELD' ? '任务结束后，锁定资金中未用完的部分退回活期。' : '任务结束后不能再开始执行。'}</p>
+      <div className="confirmation-actions"><button className="secondary" disabled={busy} onClick={() => setEnding(null)}>返回</button>
+        <button disabled={busy} onClick={() => void runAction(ending.item, ending.action)}>{busy ? '正在处理…' : ending.action === 'finish' ? '确认完成' : ending.item.kind === 'scheduled_transfer' ? '确认撤销' : '确认取消'}</button></div>
+    </section></Modal>}
+    {taskDraft && <CustomTaskDialog draft={taskDraft} accounts={accounts} onClose={() => setTaskDraft(null)} onGoTransfer={() => { setTaskDraft(null); onGoTransfer(); }}
+      onSaved={(message, day, funds) => { setTaskDraft(null); selectDay(day); changed(message, funds); }} />}
   </section>;
 }
 import { ConfirmationHeading } from '../ConfirmationSummary';

@@ -65,3 +65,7 @@ class CalendarActivityView(BaseModel):
     status: str
     amount_fen: int | None = None
     money: Literal["actual", "expected"] | None = None
+    # 定时任务/定时转账的编号与本页可执行操作（start/finish/cancel/edit；定时转账只有 cancel）。
+    task_id: str | None = None
+    actions: list[str] = []
+    lock: dict | None = None

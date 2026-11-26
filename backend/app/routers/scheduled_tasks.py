@@ -14,19 +14,10 @@ from ..services.scheduled_tasks import ScheduledTaskError
 router = APIRouter(prefix="/api/v1/scheduled-tasks", tags=["scheduled-tasks"])
 
 
-class CreateCustomTask(BaseModel):
+class UpdateCustomTask(BaseModel):
     model_config = ConfigDict(extra="forbid")
     description: str = Field(min_length=1, max_length=2000)
     scheduled_at: datetime
-    # 可选：设定时即从该活期账户锁定这笔资金，任务结束前不能被其他付款花掉。
-    lock_amount: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
-    lock_account_id: str | None = Field(default=None, min_length=1, max_length=32)
-
-    @model_validator(mode="after")
-    def lock_needs_account(self):
-        if (self.lock_amount is None) != (self.lock_account_id is None):
-            raise ValueError("锁定金额和锁定账户需同时填写")
-        return self
 
     @field_validator("description")
     @classmethod
@@ -42,6 +33,18 @@ class CreateCustomTask(BaseModel):
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("执行时间须包含时区")
         return value.astimezone(timezone.utc)
+
+
+class CreateCustomTask(UpdateCustomTask):
+    # 可选：设定时即从该活期账户锁定这笔资金，任务结束前不能被其他付款花掉。
+    lock_amount: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
+    lock_account_id: str | None = Field(default=None, min_length=1, max_length=32)
+
+    @model_validator(mode="after")
+    def lock_needs_account(self):
+        if (self.lock_amount is None) != (self.lock_account_id is None):
+            raise ValueError("锁定金额和锁定账户需同时填写")
+        return self
 
 
 @router.get("")
@@ -79,6 +82,16 @@ async def cancel_custom_task(task_id: str, current_user: dict = Depends(get_curr
                              db: AsyncSession = Depends(get_db)):
     try:
         return await tasks.end_custom_task(db, user_id=current_user["user_id"], task_id=task_id, finished=False)
+    except ScheduledTaskError as error:
+        raise _http(error) from error
+
+
+@router.patch("/{task_id}")
+async def update_custom_task(task_id: str, body: UpdateCustomTask, current_user: dict = Depends(get_current_user),
+                             db: AsyncSession = Depends(get_db)):
+    try:
+        return await tasks.update_custom_task(db, user_id=current_user["user_id"], task_id=task_id,
+                                              description=body.description, scheduled_at=body.scheduled_at)
     except ScheduledTaskError as error:
         raise _http(error) from error
 

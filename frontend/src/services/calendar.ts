@@ -1,4 +1,5 @@
 import { apiClient } from './api';
+import type { ScheduledLock } from './bank';
 
 export interface CalendarEvent {
   event_id: string;
@@ -24,6 +25,8 @@ export const listEvents = (start: string, end: string, timeZone: string) =>
   apiClient.get<CalendarEvent[]>('/calendar/events', { params: { start, end, time_zone: timeZone } }).then(r => r.data);
 export const createEvent = (event: EventCreate) =>
   apiClient.post<CalendarEvent>('/calendar/events', event).then(r => r.data);
+export const updateEvent = (id: string, event: EventCreate) =>
+  apiClient.put<CalendarEvent>(`/calendar/events/${encodeURIComponent(id)}`, event).then(r => r.data);
 export const deleteEvent = (id: string) => apiClient.delete(`/calendar/events/${id}`);
 export const importCalendar = (file: File, timeZone: string) => {
   const body = new FormData();
@@ -45,6 +48,10 @@ export interface CalendarActivity {
   status: string;
   amount_fen: number | null;
   money: 'actual' | 'expected' | null;
+  /** 定时任务/定时转账编号，以及本页可执行的操作。 */
+  task_id: string | null;
+  actions: ('start' | 'finish' | 'cancel' | 'edit')[];
+  lock: ScheduledLock | null;
 }
 
 export const listActivity = (start: string, end: string) =>

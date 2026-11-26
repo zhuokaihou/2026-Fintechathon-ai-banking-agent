@@ -41,6 +41,8 @@ export const finishScheduledTask=(taskId:string)=>
   apiClient.post<ScheduledTask>(`/scheduled-tasks/${encodeURIComponent(taskId)}/finish`).then(r=>r.data);
 export const cancelScheduledTask=(taskId:string)=>
   apiClient.post<ScheduledTask>(`/scheduled-tasks/${encodeURIComponent(taskId)}/cancel`).then(r=>r.data);
+export const updateScheduledTask=(taskId:string,description:string,scheduled_at:string)=>
+  apiClient.patch<ScheduledTask>(`/scheduled-tasks/${encodeURIComponent(taskId)}`,{description,scheduled_at}).then(r=>r.data);
 export const startScheduledTask=(taskId:string)=>
   apiClient.post<ScheduledTask>(`/scheduled-tasks/${encodeURIComponent(taskId)}/start`).then(r=>r.data);
 export interface ConfirmationCard {

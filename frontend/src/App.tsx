@@ -48,7 +48,6 @@ const wealthConsumerPreviewEnabled = import.meta.env.DEV && new URLSearchParams(
 const CardManagement = lazy(() => import('./components/CardManagement'));
 const ThirdPartyServices = lazy(() => import('./components/ThirdPartyServices'));
 const MerchantDashboard = lazy(() => import('./components/MerchantDashboard'));
-const ScheduledTasks = lazy(() => import('./components/ScheduledTasks'));
 
 function positionAuthMask(app: HTMLElement) {
   const width = document.documentElement.clientWidth, height = window.innerHeight;
@@ -932,6 +931,7 @@ function App() {
     if (scheduled) setTransferMode('scheduled');
   };
   const reviewCardOperation = (operationId: string) => openSection('cards', false, () => setPendingCardOperationId(operationId));
+  const clearScheduledFocus = useCallback(() => setScheduledFocus(undefined), []);
   const dispatchScheduledTask = (task: bank.ScheduledTask) => {
     const id = task.dispatch_request_id;
     if (!id || !user) return;
@@ -1011,10 +1011,8 @@ function App() {
         {appView==='banking'&&bankingSection==='wealth'&&import.meta.env.DEV&&import.meta.env.VITE_B6_BROWSER_TEST==='true'&&<p className="notice" role="status">B6 理财验收环境 · 固定方案与独立账户</p>}
         {appView === 'thirdParty' ? <Suspense fallback={<section className="card"><p>正在加载第三方服务…</p></section>}>
           <ThirdPartyServices requestedTab={manualService} onContextChange={updateThirdPartyPageContext} revision={bankRevision} onGoBank={goToBankPayment}
-            scheduledTasks={<Suspense fallback={<section className="card"><p role="status">正在加载定时任务…</p></section>}>
-              <ScheduledTasks accounts={accounts} onFundsChanged={()=>{void load();}} onGoTransfer={()=>openTransfer('transfer', true)}
-                onDispatch={dispatchScheduledTask} focusRequest={scheduledFocus} onFocused={() => setScheduledFocus(undefined)} />
-            </Suspense>} />
+            calendar={{ accounts, onFundsChanged: () => { void load(); }, onGoTransfer: () => openTransfer('transfer', true),
+              onDispatch: dispatchScheduledTask, focusRequest: scheduledFocus, onFocused: clearScheduledFocus }} />
         </Suspense> : <>
         {bankingSection === 'home' && <><FinancialOverview key={user.user_id} userId={user.user_id} revision={bankRevision} accounts={accounts} subscriptions={subscriptions} loading={overviewLoading} error={overviewError} onRetry={() => void load()} assetSummary={assetSummary} onNavigate={openSection} onTransfer={openTransfer} />
     <section className="card transfer-ledger overview-ledger" id="overview-ledger" tabIndex={-1}><div className="transfer-heading"><h2>最近流水</h2>{transactions.length > 0 && <small>共 {transactions.length} 笔</small>}</div>

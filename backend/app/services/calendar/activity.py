@@ -15,7 +15,8 @@ from ...models.scheduled_task import ScheduledTaskORM
 from ...models.subscription import SubscriptionORM
 from ...models.transaction import TransactionORM
 from ...models.workflow import TransferPlanORM, TransferTaskORM
-from ..bank import nova_conversations as chats
+from .. import scheduled_tasks
+from ..bank import scheduled_holds
 from ..bank.account_scope import isolated_account_ids
 from ..bank.bill_schedules import occurrences
 from ..bank.transaction_display import display_counterparty, transfer_counterparty_names
@@ -26,6 +27,8 @@ OUTFLOW = {"transfer_out", "purchase", "refund_out", "subscription", "investment
 # 本人已确认、等待或正在自动执行的定时转账才计入预计资金变动。
 CONFIRMED_TRANSFER = {"WAITING_EXECUTION", "EXECUTING", "RECONCILING"}
 CYCLES = {"WEEKLY", "MONTHLY", "QUARTERLY", "YEARLY"}
+# 定时转账在日历中不可修改，只能在执行前撤销；执行前前端仍按最新任务快照的 allowed_actions 核对。
+CANCELLABLE_TRANSFER = {"WAITING_CONFIRMATION", "WAITING_VERIFICATION", "READY", "WAITING_EXECUTION"}
 
 
 def _in_range(at: datetime, start: datetime, end: datetime) -> bool:
@@ -87,7 +90,7 @@ async def _scheduled_transfers(db: AsyncSession, user_id: str, own_accounts: set
         internal = params.get("to_account") in own_accounts
         counted = amount is not None and status in CONFIRMED_TRANSFER and not internal
         items.append({"item_id": f"st-{task.task_id}", "kind": "scheduled_transfer", "type": "transfer_out",
-                      "at": at, "title": f"向{params.get('recipient_name') or '收款账户'}定时转账",
+                      "task_id": task.task_id, "actions": ["cancel"] if status in CANCELLABLE_TRANSFER else [], "at": at, "title": f"向{params.get('recipient_name') or '收款账户'}定时转账",
                       "detail": params.get("note") or None, "status": status,
                       "amount_fen": -amount if amount is not None else None,
                       "money": "expected" if counted else None})
@@ -98,9 +101,20 @@ async def _custom_tasks(db: AsyncSession, user_id: str, start: datetime, end: da
     rows = (await db.scalars(select(ScheduledTaskORM).where(
         ScheduledTaskORM.user_id == user_id, ScheduledTaskORM.status != "CANCELLED",
         ScheduledTaskORM.scheduled_at >= start, ScheduledTaskORM.scheduled_at < end))).all()
-    return [{"item_id": f"ct-{task.task_id}", "kind": "custom_task", "type": "custom_task",
-             "at": as_utc(task.scheduled_at, legacy_utc=True), "title": chats._decrypt(task.description_ciphertext),
-             "detail": None, "status": task.status, "amount_fen": None, "money": None} for task in rows]
+    locks = await scheduled_holds.holds_for(db, subject_user_id=user_id, purpose="custom_task",
+                                            reference_ids=[task.task_id for task in rows])
+    now = datetime.now(timezone.utc)
+    items = []
+    for task in rows:
+        view = scheduled_tasks.custom_view(task, now, scheduled_tasks.lock_view(locks.get(task.task_id)))
+        actions = [name for name, allowed in (("start", view["can_start"]), ("finish", view["can_finish"]),
+                                              ("cancel", view["can_cancel"]), ("edit", task.status == "SCHEDULED"))
+                   if allowed]
+        items.append({"item_id": f"ct-{task.task_id}", "kind": "custom_task", "type": "custom_task",
+                      "task_id": task.task_id, "actions": actions, "lock": view["lock"],
+                      "at": view["scheduled_at"], "title": view["description"], "detail": None,
+                      "status": view["status"], "amount_fen": None, "money": None})
+    return items
 
 
 async def list_activity(user_id: str, start: datetime, end: datetime,

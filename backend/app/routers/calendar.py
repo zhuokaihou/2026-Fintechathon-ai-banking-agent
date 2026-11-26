@@ -39,6 +39,14 @@ async def create_event(request: CalendarEventCreate, user: dict = Depends(get_cu
     return await events.create_event(user["user_id"], request)
 
 
+@router.put("/events/{event_id}", response_model=CalendarEventView)
+async def update_event(event_id: str, request: CalendarEventCreate, user: dict = Depends(get_current_user)):
+    try:
+        return await events.update_event(user["user_id"], event_id, request)
+    except events.CalendarError as error:
+        raise failure(error) from error
+
+
 @router.delete("/events/{event_id}", status_code=204)
 async def delete_event(event_id: str, user: dict = Depends(get_current_user)):
     try:

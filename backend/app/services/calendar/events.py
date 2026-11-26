@@ -220,6 +220,20 @@ def expand_events(rows: list[CalendarEventORM], start: datetime, end: datetime, 
 
 
 @audited("calendar")
+async def update_event(user_id: str, event_id: str, request: CalendarEventCreate) -> dict:
+    async with AsyncSessionLocal() as session:
+        event = await session.get(CalendarEventORM, event_id, with_for_update=True)
+        if event is None or event.user_id != user_id:
+            raise CalendarError("事件不存在", 404)
+        if event.ics_text:
+            raise CalendarError("导入日程暂不能修改", 409)
+        for key, value in request.model_dump().items():
+            setattr(event, key, value)
+        await session.commit()
+        return manual_view(event)
+
+
+@audited("calendar")
 async def delete_event(user_id: str, event_id: str) -> None:
     async with AsyncSessionLocal() as session:
         event = await session.get(CalendarEventORM, event_id)
