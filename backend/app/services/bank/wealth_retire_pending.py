@@ -39,6 +39,10 @@ async def retire(db,operation_id=None):
             db.add(WealthSettlementORM(event_id=event_id,operation_id=row.operation_id,kind='cash',
                 data={'cash_fen':cash,'policy':POLICY,'business_at':arrival.isoformat()},created_at=recorded_at))
             row.cash_date = arrival.astimezone(TZ).date()
+            record_bank_event(db, event_key=event_id, subject_user_id=row.user_id,
+                action='investment_cash', result='success',
+                facts={'operation_id': row.operation_id, 'cash_fen': cash, 'policy': POLICY},
+                decision_chain=['account_locked', 'priced_receivable_verified', 'cash_posted_atomically'])
             row.status='SETTLED';result['receivables_paid_fen']+=cash
         else:
             if row.details.get('actual'):raise BankError('历史已计价记录需要先核对','BANK_LEDGER_INVALID',503)

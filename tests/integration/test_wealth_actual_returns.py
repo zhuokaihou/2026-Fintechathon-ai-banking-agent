@@ -1,4 +1,5 @@
 """Actual bank settlements, isolated database only; no live account seeding."""
+from dataclasses import asdict
 from datetime import date, datetime, time, timezone
 
 import pytest
@@ -6,9 +7,10 @@ import pytest_asyncio
 from sqlalchemy import select, update, delete, func
 
 from backend.app.models import AccountORM, TransactionORM
-from backend.app.models.audit_log import AuditLogORM
+from backend.app.domain.time import utc_now
+from backend.app.domain.wealth import redeem
 from backend.app.models.wealth import (
-    WealthClockORM, WealthLotORM, WealthNavORM, WealthOrderORM, WealthProductORM,
+    WealthAuthorizationORM, WealthClockORM, WealthLotORM, WealthNavORM, WealthOrderORM, WealthProductORM,
     WealthProductVersionORM, WealthProfileORM, WealthSettlementORM,
 )
 from backend.app.models.wealth_research import WealthContextORM
@@ -17,6 +19,8 @@ from backend.app.schemas.wealth import InvestmentCommand
 from backend.app.schemas.wealth_returns import ReturnsQuery, WealthReturns
 from backend.app.services.bank import wealth_research as research
 from backend.app.services.bank import wealth_service as bank
+from backend.app.services.bank.audit_service import record_bank_event
+from backend.app.services.bank.wealth_reconciliation import reconcile
 from backend.app.services.bank.wealth_returns import read
 from tests.integration.test_wealth_bank import REAL_BUSINESS_NOW, assess, authorize, command, http_store, move
 from tests.integration.test_wealth_bank import store as bank_store
@@ -104,21 +108,41 @@ async def test_f21_receivable_arrival_closed_position_and_fee_once(store):
             WealthNavORM.version_id == 'MF001:1', WealthNavORM.nav_date >= date(2026, 10, 13),
         ).values(price='1.10000000'))
         await move(db, 13)
-        redeemed = await execute_trade(db, cmd)
-        actual = redeemed['details']['actual']
+        preview = await bank.precheck(db, 'U1', cmd)
+        bound = InvestmentCommand.model_validate(preview['command'])
+        authorization = await db.get(WealthAuthorizationORM, await authorize(db, bound))
+        authorization.status = 'CONSUMED'
+
+        # Restore a historical snapshot from the same bank pricing contract.
+        # The pricing record exists, with no cash entry or cash audit yet.
+        version = await db.get(WealthProductVersionORM, lot.version_id)
+        priced_at = await bank.business_now(db, lot.account_id)
+        rate = bank.redemption_rate(version.rules, (priced_at.date() - lot.acquired_date).days)
+        value = redeem(bound.units, preview['estimated_nav'], rate,
+                       lot_units=bound.units, lot_cost_fen=lot.cost_fen)
+        actual = asdict(value)
         expected, fee = actual['realized_pnl_fen'], actual['fee_fen']
         assert expected > 0 and fee > 0
-
-        # Restore a historical snapshot where pricing had removed the shares but no cash had arrived.
-        order = await db.get(WealthOrderORM, cmd.operation_id)
-        order.status = 'PENDING_CASH'
-        account = await db.get(AccountORM, order.account_id)
-        account.balance_fen -= actual['cash_fen']
-        await db.execute(delete(TransactionORM).where(TransactionORM.operation_id == cmd.operation_id))
-        await db.delete(await db.get(WealthSettlementORM, 'actual-sell:cash'))
-        await db.execute(delete(AuditLogORM).where(
-            AuditLogORM.session_id == 'actual-sell:cash', AuditLogORM.action == 'investment_cash',
+        actual['lots'] = [{'lot_id': lot.lot_id, 'units_scaled': lot.units_scaled,
+                           'units': bound.units, **asdict(value)}]
+        op = bound.operation_id
+        accepted = utc_now()
+        db.add(WealthOrderORM(
+            operation_id=op, user_id='U1', account_id=lot.account_id, version_id=lot.version_id,
+            direction='redeem', amount_fen=0, units_scaled=lot.units_scaled,
+            param_digest=authorization.param_digest, authorization_id=authorization.authorization_id,
+            plan_id=bound.plan_id, plan_version=bound.plan_version, status='PENDING_CASH',
+            accepted_at=accepted, pricing_date=priced_at.date(), confirm_date=priced_at.date(),
+            cash_date=date(2026, 10, 14), details={'actual': actual, 'business_at': priced_at.isoformat()},
         ))
+        lot.units_scaled = 0
+        lot.cost_fen = 0
+        await db.flush()
+        db.add(WealthSettlementORM(event_id=op + ':pricing', operation_id=op, kind='pricing',
+            data={**actual, 'business_at': priced_at.isoformat()}, created_at=accepted))
+        record_bank_event(db, event_key=op + ':pricing', subject_user_id='U1',
+            action='investment_pricing', result='success', facts={'operation_id': op, 'actual': actual},
+            decision_chain=['historical_redemption_fixture'])
         await db.commit()
     pending = await returns(store, period='cumulative')
     assert pending['summary']['cumulative_pnl_fen'] == expected, pending
@@ -140,6 +164,7 @@ async def test_f21_receivable_arrival_closed_position_and_fee_once(store):
         assert await db.scalar(select(func.count()).select_from(TransactionORM).where(
             TransactionORM.operation_id == 'actual-sell',
         )) == 1
+        assert (await reconcile(db))['rows'] == []
     arrived = await returns(store, period='day')
     assert arrived['summary']['period_pnl_fen'] == 0, arrived
     assert arrived['summary']['cumulative_pnl_fen'] == expected
