@@ -47,6 +47,12 @@ export default function PlanExecution({plan:initial,initialPreview=null,onActivi
   const refreshProgress=()=>act(async()=>{
     const current=await w.get<w.Plan>(`/plans/${plan.plan_id}/progress`);
     setPlan(current);onActivity();
+    const versionChanged=current.version!==plan.version;
+    if(versionChanged||current.items.some(item=>item.status!=='AWAITING_CONFIRMATION')){
+      setPreview(null);setConsent(false);setCode('');setStage('PREVIEW');
+      setReviewFailed(versionChanged&&current.status==='AWAITING_CONFIRMATION'&&
+        current.items.length>0&&current.items.every(item=>item.status==='AWAITING_CONFIRMATION'));
+    }
     if(current.items.length&&current.items.every(i=>i.status==='SETTLED'))onCompleted?.('全部成交已核实。');
   });
   const refreshButton=<button className="secondary" disabled={busy} onClick={refreshProgress}>刷新成交结果</button>;

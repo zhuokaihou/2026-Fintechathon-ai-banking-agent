@@ -179,13 +179,18 @@ def plan_view(row: WealthPlanORM) -> dict:
     return {"plan_id": row.plan_id, "version": row.version, "status": row.status, **row.data}
 
 
+def _settled_fact(item: dict) -> bool:
+    return item['status'] == 'SETTLED' and (item.get('bank_result') or {}).get('status') == 'SETTLED'
+
+
 async def progress(db: AsyncSession, user_id: str, plan_id: str, bank: HttpWealthBankApi) -> dict:
     """核对每一笔银行事实；404或网络问题不释放占款或伪造失败。"""
     row = await owned_plan(db, user_id, plan_id)
-    data, version = dict(row.data), row.version
-    items = [dict(item) for item in data["items"]]
+    version = row.version
+    original = row.data["items"]
+    observations = [dict(item) for item in original]
     await db.rollback()
-    for item in items:
+    for item in observations:
         if item["status"] in {"AWAITING_CONFIRMATION", "PAUSED", "REJECTED", "CANCELLED"}:
             continue
         try:
@@ -197,6 +202,11 @@ async def progress(db: AsyncSession, user_id: str, plan_id: str, bank: HttpWealt
     row = await owned_plan(db, user_id, plan_id)
     if row.version != version:
         raise WealthPolicyError("计划已更新", "STALE_PLAN")
+    # Bank reads are outside the profile lock. Keep facts saved by another
+    # request while these observations were in flight.
+    data = dict(row.data)
+    items = [observations[index] if index < len(original) and item == original[index] else item
+             for index, item in enumerate(data["items"])]
     statuses = {item["status"] for item in items}
     if items and statuses <= {"SETTLED"}:
         row.status = "AWAITING_CONFIRMATION" if data["stage"] == "SELL" and not data.get('manual_redemption') else "COMPLETED"
@@ -221,9 +231,14 @@ async def progress(db: AsyncSession, user_id: str, plan_id: str, bank: HttpWealt
 async def execute(db: AsyncSession, user_id: str, plan_id: str, version: int, bank: HttpWealthBankApi) -> dict:
     """纯申购全部原子占款，卖出逐笔执行；失败暂停剩余，不撤销成功。"""
     await lock_profile(db, user_id)
+    row = await owned_plan(db, user_id, plan_id)
+    items = row.data.get("items") or []
+    if row.version == version and row.status == "COMPLETED" and items and all(map(_settled_fact, items)):
+        result = plan_view(row)
+        await db.rollback()
+        return result
     from .trading import require_no_pending_backtrack
     await require_no_pending_backtrack(db,user_id,plan_id)
-    row = await owned_plan(db, user_id, plan_id)
     if row.version != version or row.status not in {"AWAITING_CONFIRMATION", "EXECUTING", "WAITING_SETTLEMENT"}:
         raise WealthPolicyError("旧版本或不可执行方案", "STALE_PLAN")
     data = dict(row.data)
@@ -263,9 +278,21 @@ async def execute(db: AsyncSession, user_id: str, plan_id: str, version: int, ba
     except BankApiError as error:
         await lock_profile(db, user_id)
         row = await owned_plan(db, user_id, plan_id)
+        current = list(row.data["items"])
+        if row.version != version:
+            raise WealthPolicyError("计划已更新", "STALE_PLAN")
+        if current and all(map(_settled_fact, current)):
+            result = plan_view(row)
+            await db.rollback()
+            return result
         if data["stage"] == "BUY" and not isinstance(error, BankResponseUnknown):
             data["items"] = [{**item, "status": "PAUSED"} if item["status"] == "SUBMITTING" else item for item in data["items"]]
-        row.data = {**data, "last_error": {"code": error.code, "message": error.message}}
+        stopped = {item["command"]["operation_id"]: item["status"] for item in data["items"]
+                   if item["status"] in {"PAUSED", "REJECTED"}}
+        for index, item in enumerate(current):
+            if item["status"] in {"SUBMITTING", "UNKNOWN"} and (status := stopped.get(item["command"]["operation_id"])):
+                current[index] = {**item, "status": status}
+        row.data = {**row.data, "items": current, "last_error": {"code": error.code, "message": error.message}}
         row.status = "PAUSED"
         await db.commit()
     return await progress(db, user_id, plan_id, bank)
