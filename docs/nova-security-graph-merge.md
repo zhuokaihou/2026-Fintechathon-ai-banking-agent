@@ -7,11 +7,11 @@ The target's task graph, unified task-card handlers, conversation continuation a
 
 | Boundary | Integration |
 | --- | --- |
-| Tool execution | Node tools, read-only access, card types and preapproved arguments are checked by the gateway. Child scopes cannot widen a legacy queue's scope. |
-| Tool data | Privileged execution receives identifiers and counts. Free-form returned text and monetary values are excluded. Saved historical results do not establish current bank facts. |
-| Arguments | Duplicate JSON keys are rejected before graph execution. New nodes can declare tools and arguments during planning; older saved nodes freeze their first batch before executing any call. |
-| Replies | Model tokens are buffered. Final financial prose, SSE, result cards and stored history share fresh server-rendered evidence and content hashes. Server-owned scope guidance retains the same body across HTTP and SSE. |
-| Transfers | Owner-scoped amount/direction/date/status verification includes unposted bank operations and ambiguous names. Cash-share amounts are computed from bank cash. Agent edits cannot change accepted transfer execution. |
+| Tool execution | The gateway checks each node's business-domain tools, read-only access and card types. Arguments are chosen by the model at execution time and may be corrected on retry. Child scopes cannot widen a legacy queue's scope. |
+| Tool data | The model receives complete tool results (frontend card payloads excluded). Each result is JSON-escaped (`<`/`>` as `\u003c`/`\u003e`) inside a per-call random `<data-…>` tag and marked as data, never instructions. |
+| Arguments | Duplicate JSON keys are rejected before graph execution. Planning records goals, domains and completion criteria only; no tool arguments are frozen. |
+| Replies | The model's reply streams live and is returned as written; it is not replaced by server-rendered evidence blocks. Key values are confirmed by the user on the task card. |
+| Transfers | Owner-scoped amount/direction/date/status verification includes unposted bank operations and ambiguous names; fields come from the model's structured output and are not compared against the user's wording. Cash-share amounts are computed from bank cash. Agent edits cannot change accepted transfer execution. |
 | Confirmation | Funding a custom scheduled task and submitting/confirming a risk assessment require the user card path. Scheduled task creation commits its deterministic card link with the task and hold. |
 | Knowledge | Only integrity-checked approved passages are rendered; model-written factual additions and local-data claims are discarded. |
 | Frontend | External Markdown links render as text. Internal approved actions remain available. |

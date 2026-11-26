@@ -33,7 +33,6 @@ from ...security.agent_guard import safe_history, strict_json, MAX_ARGUMENT_BYTE
 from .semantic_bindings import bind_tool_reference
 from .capability_catalog import describe_capabilities
 from .tool_argument_errors import describe_invalid_arguments
-from .grounding import ground_reply
 from .tool_policy import deny_tool, permits_call
 
 EventCallback = Callable[[dict], Awaitable[None]]
@@ -230,7 +229,7 @@ async def _execute_tool(call: dict, context: ToolContext | None = None) -> dict:
         return {"error": "AUTH_CONTEXT_REQUIRED"}
     if context and context.tool_scope:
         scope = context.tool_scope
-        if not permits_call(scope, name, arguments, context.current_tool_results or []):
+        if not permits_call(scope, name, arguments):
             return deny_tool()
     try:
         if context:
@@ -247,8 +246,7 @@ async def _execute_tool(call: dict, context: ToolContext | None = None) -> dict:
             return {'error':'MISSING_SELECTION','message':'所指对象不唯一、已过期或与当前列表不一致，请重新查看列表并选择具体对象。'}
         return {'error': 'PARAMETER_NOT_GROUNDED', 'message': '参数缺少本轮原文依据，请明确金额或情景假设。'}
     # Resolve references first, then check again so a binding cannot widen the approved call.
-    if context and context.tool_scope and not permits_call(
-            context.tool_scope, name, arguments, context.current_tool_results or []):
+    if context and context.tool_scope and not permits_call(context.tool_scope, name, arguments):
         return deny_tool()
     try:
         if context and is_card_call(name, arguments.model_dump(mode="json"), "transfer") and arguments.action != "read":
@@ -363,8 +361,6 @@ async def chat(message: str, history: list[dict], *, model=None, context: ToolCo
                                         card_edits=edits, scope_gate=lambda: guard)
     except ScopeBlocked as stop:
         # 本人改卡记录保持未消费，留到下一轮。
-        stop.reply.setdefault('grounding', {'version': 'grounding-v1', 'status': 'abstained',
-                                           'reason_codes': ['SCOPE_RESTRICTED'], 'sources': []})
         await _stream_reply(on_event, stop.reply)
         return stop.reply
     finally:
@@ -374,7 +370,6 @@ async def chat(message: str, history: list[dict], *, model=None, context: ToolCo
         await asyncio.gather(guard, return_exceptions=True)
     # 本人改卡记录已在这一轮交给模型；之后再改的会在下一轮出现。
     await card_edits.consume(context, edits)
-    result = ground_reply(result, message, context.request_id)
     # 模型实时推送过的正文不会重复发送；没推送过或与最终回复不一致时在这里补发。
     with perf_timing.span("补发正文"):
         await _stream_reply(on_event, result)

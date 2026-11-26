@@ -52,8 +52,6 @@ class TransferFieldValues(BaseModel):
         description="转账金额，人民币整数分；按余额比例时填 cash_share_percent，由服务端计算")
     cash_share_percent: str | None = Field(default=None, pattern=r'^\d{1,3}(?:\.\d{1,2})?$',
         description='可用现金的百分数，一半填50；与固定金额互斥')
-    cash_share_quote: str | None = Field(default=None, min_length=1, max_length=100,
-        description='用户要求按比例转账的逐字原文')
     payer_account_id: str | None = Field(default=None, min_length=1, max_length=64,
         description="付款账户：填卡片 options.payer_accounts 中对应账户的 option_id（用户按尾号、类型或“另一张卡”指代时从中选择）")
     note: str | None = Field(default=None, min_length=1, max_length=256, description="转账备注")
@@ -71,10 +69,8 @@ class TransferFieldValues(BaseModel):
 
     @model_validator(mode="after")
     def consistent(self):
-        if self.cash_share_percent is not None and (self.amount_fen is not None or not self.cash_share_quote):
-            raise ValueError('按比例转账须引用本轮原文，且不能同时提供固定金额')
-        if self.cash_share_percent is None and self.cash_share_quote is not None:
-            raise ValueError('比例原文须对应一个比例')
+        if self.cash_share_percent is not None and self.amount_fen is not None:
+            raise ValueError('按比例转账不能同时提供固定金额')
         if self.recipient_phone is not None and not re.fullmatch(PHONE, self.recipient_phone):
             raise ValueError("收款手机号格式不正确")
         if self.recipient_phone is not None and self.recipient_card is not None:
@@ -296,16 +292,15 @@ async def ground_agent_changes(cc: CardContext, changes: TransferChanges) -> tup
         account_id = values.payer_account_id or (accounts[0]['account_id'] if len(accounts) == 1 else None)
         account = next((item for item in accounts if item['account_id'] == account_id), {})
         available = account.get('available_fen')
-        if (values.cash_share_quote not in (cc.original_message or '') or not 0 < percent <= 100
-                or type(available) is not int or available <= 0):
-            rejected.append('可用资金比例（请核对原文和付款账户）')
+        if not 0 < percent <= 100 or type(available) is not int or available <= 0:
+            rejected.append('可用资金比例（请核对付款账户）')
         else:
             amount = int(Decimal(available) * percent / 100)
             if 0 < amount <= 2_000_000_000:
                 updates.update(amount_fen=amount, payer_account_id=account_id)
             else:
                 rejected.append('按比例计算的金额')
-        updates.update(cash_share_percent=None, cash_share_quote=None)
+        updates.update(cash_share_percent=None)
     grounded = values.model_copy(update=updates)
     return changes.model_copy(update={"set": grounded}), rejected
 

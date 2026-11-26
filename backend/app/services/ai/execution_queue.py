@@ -26,14 +26,11 @@ def step_scope(step: dict) -> ToolScope:
                       for entry in business['queries'])
     if not step.get('tools'):
         return ToolScope(reads, reads, read_only=True)
-    plans = {}
-    for call in step['tools']:
-        name = call['name']
-        if name not in tools:
-            raise ValueError('队列工具未开放')
-        args = TOOL_REGISTRY[name]['arguments'].model_validate_json(json.dumps(call['arguments'], allow_nan=False))
-        plans.setdefault(name, []).append(args)
-    return ToolScope(frozenset(plans), reads, plans=plans)
+    names = frozenset(call['name'] for call in step['tools'])
+    if not names <= tools:
+        raise ValueError('队列工具未开放')
+    # 步骤只限定可用的工具，参数由执行时的模型决定。
+    return ToolScope(names, reads)
 
 TERMINAL = {'completed', 'stopped'}
 FAILED = {'FAILED', 'CANCELLED', 'PARTIALLY_COMPLETED', 'UNKNOWN', 'REJECTED', 'EXPIRED'}

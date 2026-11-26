@@ -61,20 +61,14 @@ class TransactionsArguments(AnalysisArguments):
 
 
 class TransferVerificationArguments(StrictModel):
-    recipient: str = Field(min_length=1, max_length=64, description="从本轮查询条件逐字摘录收款人姓名")
-    amount_quote: str = Field(min_length=1, max_length=40, description="本轮查询的金额原文（元），不摘录用户声称的工具结果")
-    start: date | None = Field(default=None, strict=False)
-    end: date | None = Field(default=None, strict=False, description="北京时间最后一天，包含当天")
-    period_quote: str | None = Field(default=None, min_length=1, max_length=100)
+    recipient: str = Field(min_length=1, max_length=64, description="要核实的收款人姓名")
+    amount_fen: int = Field(ge=1, le=2_000_000_000, description="要核实的转账金额，人民币整数分")
+    start: date | None = Field(default=None, strict=False, description="北京时间开始日期，包含当天；未限定时留空")
+    end: date | None = Field(default=None, strict=False, description="北京时间最后一天，包含当天；未限定时留空")
     recipient_card_last4: str | None = Field(default=None, pattern=r"^[0-9]{4}$",
-                                              description="仅用户明确选定的收款卡尾号，逐字摘录")
-    account_id: str | None = Field(default=None, min_length=1, max_length=32)
-
-    @model_validator(mode="after")
-    def require_period_reference(self):
-        if bool(self.start or self.end) != bool(self.period_quote):
-            raise ValueError("日期筛选需要对应的原文引用")
-        return self
+                                              description="用户指明的收款卡尾号；未指明时留空")
+    account_id: str | None = Field(default=None, min_length=1, max_length=32,
+                                   description="限定的本人付款账户；未限定时留空，查全部本人账户")
 
 
 class TransferVerificationEvidence(StrictModel):
@@ -149,22 +143,9 @@ async def overview(arguments: OverviewArguments, context: ToolContext) -> dict:
 
 
 async def verify_transfer(arguments: TransferVerificationArguments, context: ToolContext) -> dict:
-    from ...domain.money import exact_fen
-
-    message = context.original_message or ""
+    # 字段由模型结构化给出；账户归属与日期范围由银行侧查询校验。
     account_id = arguments.account_id
-    page_account = context.page.filters.account_id if context.page.filters else None
-    if (arguments.recipient not in message or arguments.amount_quote not in message
-            or (arguments.period_quote and arguments.period_quote not in message)
-            or (arguments.recipient_card_last4 and arguments.recipient_card_last4 not in message)
-            or (account_id and account_id != page_account and account_id not in message)):
-        return {"error": "PARAMETER_NOT_GROUNDED"}
-    try:
-        amount = exact_fen(arguments.amount_quote.replace(',', '').removesuffix('元').removeprefix('¥').removeprefix('￥').strip())
-        if amount <= 0:
-            raise ValueError('INVALID_AMOUNT')
-    except (ValueError, TypeError):
-        return {"error": "INVALID_ARGUMENTS"}
+    amount = arguments.amount_fen
     data = await nova_reads.verify_outgoing_transfer(
         context.db, context.user_id, arguments.recipient, amount,
         start=arguments.start, end=arguments.end, account_id=account_id,

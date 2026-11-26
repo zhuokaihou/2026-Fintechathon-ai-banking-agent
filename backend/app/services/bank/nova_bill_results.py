@@ -182,17 +182,17 @@ def build(item, evidence, request_id):
 
 
 def build_cards(reply, request_id):
-    from ..ai.grounding import evidence_for
+    from ..ai.grounding import collect, evidence_for
     trace=reply.get('tool_calls',[])
-    selected = {item['content_hash'] for item in reply.get('grounding', {}).get('sources', [])
-                if item.get('outcome') == 'success' and 'content_hash' in item}
-    if not selected:
+    try:
+        selected={e.evidence_id for e in collect(trace)}
+    except (KeyError,TypeError,ValueError):
         return []
     cards=[]
     for index,item in enumerate(trace):
         if item.get('name') not in TOOLS:continue
         evidence=evidence_for(index,item)
-        if not evidence or evidence.content_hash not in selected or evidence.outcome!='success':continue
+        if not evidence or evidence.evidence_id not in selected or evidence.outcome!='success':continue
         try:
             card=build(item,evidence,request_id)
             card['position']=index

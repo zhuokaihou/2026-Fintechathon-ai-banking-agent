@@ -14,8 +14,8 @@ from backend.app.domain.time import utc_now
 
 
 def reply(trace):
-    from backend.app.services.ai.grounding import ground_reply
-    return ground_reply({'reply':'查询完成','mode':'model','tool_calls':trace}, '查询')
+    # 与任务图运行时返回的回复结构一致：模型正文 + 本轮工具调用。
+    return {'reply':'查询完成','mode':'model','tool_calls':trace}
 
 
 @pytest.mark.asyncio
@@ -36,8 +36,8 @@ async def test_real_queries_build_typed_cards_without_changing_ledger(db,tool,ar
     cards=await results.save(db,'U1',ctx.session_id,ctx.request_id,response)
     assert len(cards)==1,(tool,response)
     card=cards[0]
-    # Only successfully grounded evidence may produce a compact result card.
-    assert card['kind']==kind and card['as_of']==trace['as_of'] and card['compact_reply']
+    # 任务图运行时的回复不带 grounding 字段，卡片不会标记为精简回复。
+    assert card['kind']==kind and card['as_of']==trace['as_of'] and not card['compact_reply']
     assert card['content_hash']
     if kind=='analysis':
         assert card['metrics'][0]['amount_fen']==12000

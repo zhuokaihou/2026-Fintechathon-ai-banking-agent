@@ -138,8 +138,6 @@ async def execute(continuation: Continuation, *, model=None, on_event=None) -> d
                 {'role': 'system', 'content': '业务能力目录：' + json.dumps(catalog, ensure_ascii=False)}]
     result = await graph_runner.run(continuation.context, model or llm, continuation.space, catalog,
                                     business_tools | {'describe_bank_capabilities', 'read_task_history'}, messages, on_event)
-    from .grounding import ground_reply
-    result = ground_reply(result, continuation.context.original_message or '', continuation.context.request_id)
     await _stream_reply(on_event, result)
     return result
 

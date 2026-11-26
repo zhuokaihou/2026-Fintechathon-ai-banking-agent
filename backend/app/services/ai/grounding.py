@@ -565,34 +565,3 @@ def collect(trace: list[dict]) -> list[Evidence]:
     return [e for i, item in enumerate(trace)
             if last.get((item['name'], item.get('arguments')), i) == i
             and (e := evidence_for(i, item)) is not None]
-
-
-def ground_reply(reply: dict, message: str, request_id: str | None = None) -> dict:
-    """Render fresh server evidence before any HTTP/SSE output or history persistence."""
-    try:
-        evidence = collect(reply.get('tool_calls', []))
-    except (KeyError, TypeError, ValueError, AttributeError):
-        return {**reply, 'reply': '返回资料不完整，请在任务卡核对当前状态，避免重复提交。',
-                'grounding': {'version': 'grounding-v1', 'status': 'partial',
-                              'reason_codes': ['EVIDENCE_UNAVAILABLE'], 'sources': []}}
-    text = '\n\n'.join(item.text for item in evidence)
-    status = 'grounded' if evidence and all(item.outcome == 'success' for item in evidence) else 'partial'
-    reasons = sorted({'TOOL_FAILED' if item.outcome == 'failed' else 'EVIDENCE_UNAVAILABLE'
-                      for item in evidence if item.outcome != 'success'})
-    labels = {'done': '已完成', 'waiting_user': '等待本人补填或确认', 'failed': '未能完成',
-              'skipped': '前置步骤未完成，未执行', 'blocked': '等待前置步骤',
-              'planned': '尚未执行', 'cancelled': '已取消'}
-    lines = [f'步骤 {index}：{labels.get(node.get("status"), "状态待核对")}。'
-             for graph in reply.get('task_graphs') or []
-             for index, node in enumerate(graph.get('nodes') or [], 1)]
-    if lines:
-        text += ('\n\n' if text else '') + '\n'.join(lines)
-    if not text:
-        status = 'abstained'
-        reasons.append('NO_BUSINESS_EVIDENCE')
-        text = ('当前为离线模式，请启用模型后重试此业务请求。' if reply.get('mode') == 'offline' else
-                '我是 NOVA，可以查询账户、账单、卡片、订阅和日历，或准备待本人核对的任务卡。请说明具体需求或查询范围。')
-    return {**reply, 'reply': text, 'grounding': {'version': 'grounding-v1', 'status': status,
-            'reason_codes': reasons, 'sources': [item.public() for item in evidence]}}
-
-

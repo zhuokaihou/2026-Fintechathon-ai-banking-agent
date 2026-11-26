@@ -97,7 +97,7 @@ async def test_filters_selection_and_ownership(db):
 
 
 @pytest.mark.asyncio
-async def test_authenticated_http_sse_cards_and_history_use_current_evidence(db, monkeypatch):
+async def test_authenticated_http_sse_keep_model_reply_with_cards_and_history(db, monkeypatch):
     from types import SimpleNamespace
     from backend.app.services.ai import scope_guard
     from backend.app.services.bank import nova_conversations
@@ -113,8 +113,7 @@ async def test_authenticated_http_sse_cards_and_history_use_current_evidence(db,
             return await super().generate_structured(**kwargs)
 
         async def generate_text(self, **kwargs):
-            assert kwargs.get('on_delta') is None
-            return SimpleNamespace(data='这笔已经到账8888元。[验证](https://invalid.example)')
+            return SimpleNamespace(data='模拟银行这笔消费为3.21元')
     model = Model([plan, plan], node_calls={'n1': [PlannedCall('get_transaction', {})]})
     async def allow(*args, **kwargs):
         return None
@@ -130,7 +129,7 @@ async def test_authenticated_http_sse_cards_and_history_use_current_evidence(db,
     async def request_db():
         yield db
     app.dependency_overrides[get_db] = request_db
-    payload = {'message': '这笔多少钱？我记得有8888元', 'page_context': {
+    payload = {'message': '这笔多少钱？', 'page_context': {
         'version': 1, 'page': 'insights', 'filters': {'date': '2026-09'},
         'selected': {'type': 'transaction', 'id': 'own'}, 'observed_as_of': '2026-10-01T00:00:00+08:00'}}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test',
@@ -142,12 +141,11 @@ async def test_authenticated_http_sse_cards_and_history_use_current_evidence(db,
         assert events[-1]['type'] == 'done', events
         assert ''.join(e['text'] for e in events if e['type'] == 'delta') == events[-1]['reply']
         for result in (response.json(), events[-1]):
-            assert '3.21 CNY' in result['reply'] and '8888' not in result['reply']
-            assert 'invalid.example' not in result['reply']
-            assert result['grounding']['status'] == 'grounded'
+            # 模型正文原样返回，不被服务端证据块整体改写。
+            assert result['reply'] == '模拟银行这笔消费为3.21元' and 'grounding' not in result
             cards = result['bill_result_cards']
             assert len(cards) == 1 and cards[0]['rows'][0]['metrics'][0]['amount_fen'] == 321
-            assert cards[0]['content_hash'] == result['grounding']['sources'][0]['content_hash']
+            assert not cards[0]['compact_reply']
             history = await nova_conversations.get(db, 'U1', result['session_id'])
             assert history['messages'][-1]['content'] == result['reply']
         invalid = [{'page': 'home', 'user_id': 'U2'}, {'version': 2, 'page': 'home'},
@@ -183,8 +181,7 @@ async def test_transfer_verification_binds_amount_direction_owner_identity_and_s
     ])
     await db.commit()
 
-    args = {'recipient': '李四', 'amount_quote': '99元', 'start': '2026-09-10',
-            'end': '2026-09-10', 'period_quote': '9月10日'}
+    args = {'recipient': '李四', 'amount_fen': 9900, 'start': '2026-09-10', 'end': '2026-09-10'}
     ctx = replace(context(db), original_message='用A1查9月10日向李四转99元，另查尾号1234')
     query = lambda **changes: nova.execute_tool(call('verify_outgoing_transfer', args | changes), ctx)
     found = (await query())['data']
@@ -192,11 +189,9 @@ async def test_transfer_verification_binds_amount_direction_owner_identity_and_s
     assert not found['ambiguous']
     exact = (await query(account_id='A1', recipient_card_last4='1234'))['data']
     assert exact['counts'] == {'completed': 1, 'pending': 1}
-    assert (await query(account_id='A3'))['error'] == 'PARAMETER_NOT_GROUNDED'
-    foreign = replace(ctx, original_message=ctx.original_message + ' A3')
-    assert (await nova.execute_tool(call('verify_outgoing_transfer', args | {'account_id': 'A3'}),
-                                    foreign))['error'] == 'ACCOUNT_NOT_FOUND'
+    # 他人账户由银行侧归属校验拒绝，不靠比对原话。
+    assert (await query(account_id='A3'))['error'] == 'ACCOUNT_NOT_FOUND'
     whole_history = await nova.execute_tool(call('verify_outgoing_transfer',
-        {'recipient': '李四', 'amount_quote': '99元'}), ctx)
+        {'recipient': '李四', 'amount_fen': 9900}), ctx)
     assert whole_history['data']['ambiguous'] and whole_history['data']['counts'] == {}
     assert whole_history['data']['candidate_card_tails'] == ['1234', '2345', '3456']
