@@ -1,4 +1,6 @@
 """模拟花店/蛋糕店只读投影；订单价格用下单快照，付款事实由银行读取。"""
+from unicodedata import normalize
+
 from sqlalchemy import select
 from ..domain.time import as_utc
 
@@ -22,9 +24,18 @@ class ShopReadError(Exception):
         super().__init__(message)
 
 
-def products(shop):
-    return [{key: value for key, value in item.items() if key not in ('price', 'image_key')}
-            for item in SHOPS[shop]['catalog'].list_products()]
+def _catalog_term(text: str) -> str:
+    return "".join(normalize("NFKC", text).casefold().split())
+
+
+def products(shop, *, keyword: str | None = None):
+    items = SHOPS[shop]['catalog'].list_products(include_aliases=bool(keyword))
+    if keyword:
+        term = _catalog_term(keyword)
+        items = [item for item in items if any(term in _catalog_term(value) for value in
+                 (item['name'], item['description'], item['product_id'], *item.get('search_aliases', ())))]
+    return [{key: value for key, value in item.items() if key not in ('price', 'image_key', 'search_aliases')}
+            for item in items]
 
 
 def product(shop, product_id):

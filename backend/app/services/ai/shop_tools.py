@@ -85,9 +85,7 @@ def paginate(items, page, size):
 
 async def list_products(arguments, context):
     shop = resolve_shop(arguments, context)
-    items = shop_reads.products(shop)
-    if arguments.keyword:
-        items = [item for item in items if arguments.keyword.casefold() in (item['name'] + ' ' + item['description']).casefold()]
+    items = shop_reads.products(shop, keyword=arguments.keyword)
     if arguments.min_price_fen is not None:
         items = [item for item in items if item['price_fen'] >= arguments.min_price_fen]
     if arguments.max_price_fen is not None:

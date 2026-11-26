@@ -57,6 +57,13 @@ async def test_catalog_and_selected_quantity_quote_are_read_only(store, shop, ca
         result = await nova.execute_tool(call('list_shop_products', {'max_price_fen': 10000}), ctx)
         assert result['data']['total'] == 1 and result['data']['items'][0]['price_fen'] == 9900
         assert result['data']['items'][0]['description'] == catalog.list_products()[0]['description']
+        alias = {'flower': '红玫瑰 花束', 'cake': '草莓奶油蛋糕'}[shop]
+        found = await nova.execute_tool(call('list_shop_products', {'keyword': alias}), ctx)
+        matches = found['data']['items']
+        assert len(matches) == 1 and matches[0]['product_id'] == SHOPS[shop][2]
+        assert matches[0]['price_fen'] == 9900 and 'search_aliases' not in matches[0]
+        above_budget = await nova.execute_tool(call('list_shop_products', {'keyword': alias, 'max_price_fen': 9800}), ctx)
+        assert above_budget['data']['total'] == 0
         detail = await nova.execute_tool(call('get_shop_product'), ctx)
         assert detail['data']['estimated_total_fen'] == 19800 and detail['data']['quote_only']
         assert detail['data']['requested_quantity'] == 2
