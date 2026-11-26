@@ -666,7 +666,7 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentV
       </fieldset>
     </div>}
     {/* 聊天中的产品详情卡：卡片要展示的产品资料与净值图内联在卡内，不弹出浮层，也不能关掉。 */}
-    {agentCommand?.kind==='detail'&&agentCommand.products[0]&&<ProductDetail inline productId={agentCommand.products[0].product_id} productVersion={agentCommand.products[0].product_version} loadDetail={loadDetail} onClose={()=>{}}
+    {agentVisible&&ready&&!reading&&agentCommand?.kind==='detail'&&agentCommand.products[0]&&<ProductDetail inline productId={agentCommand.products[0].product_id} productVersion={agentCommand.products[0].product_version} onClose={()=>{}}
       chartPeriod={agentCard?.view_context?.chart_period??'1y'} onChartPeriod={displayForm?period=>change({chart_period:period}):undefined}/>}
     {detailView&&!(agentCommand?.kind==='detail'&&agentCommand.products[0]?.product_id===detailView.id&&agentCommand.products[0]?.product_version===detailView.version)&&<ProductDetail productId={detailView.id} productVersion={detailView.version} loadDetail={loadDetail} onClose={()=>setDetailView(null)}
       chartPeriod={displayForm?agentCard?.view_context?.chart_period??'1y':detailView.period} onChartPeriod={displayForm?period=>change({chart_period:period}):undefined}/>}
