@@ -39,7 +39,8 @@ async def publish_test_quotes(db, dataset, codes):
         if code not in codes:
             continue
         saved = max(product['history'], key=lambda row: row['date'])
-        db.add(WealthNavORM(nav_id=f'{code}:1:{TEST_NAV_DATE}', version_id=f'{code}:1',
+        version_id = f"{code}:{product['product_version']}"
+        db.add(WealthNavORM(nav_id=f'{version_id}:{TEST_NAV_DATE}', version_id=version_id,
             nav_date=TEST_NAV_DATE, price=saved['nav'], available_at=BASE - timedelta(minutes=1)))
     await db.commit()
 

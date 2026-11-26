@@ -2,6 +2,7 @@
 import pytest
 from sqlalchemy import select
 from tests.integration.test_wealth_bank import store, command, assess, authorize
+from tests.integration.test_wealth_shared_accounts import seed_legacy_purchase_hold
 from backend.app.models.wealth import WealthTaskNodeORM, WealthAuthorizationORM
 from backend.app.services.orchestration.wealth import tasks
 from backend.app.services.orchestration.wealth.lifecycle import tick
@@ -67,9 +68,10 @@ async def test_reset_preserves_accepted_order_holds_and_other_users(store):
         await assess(db)
         old=command('reset-accepted-order')
         task=await tasks.create_command(db,'U1','accepted-window','legacy-v1',old)
-        aid=await authorize(db,old)
-        await bank.accept_many(db,'U1',[(old,aid)])
+        await seed_legacy_purchase_hold(db, old.operation_id, old.amount_fen)
+        aid=(await bank.owned_order(db,'U1',old.operation_id)).authorization_id
         before=await bank.assets(db,'U1')
+        assert before['asset_summary']['held_fen']==old.amount_fen
         peer=await tasks.create_command(db,'U2','peer-window','legacy-v1',command('peer-draft').model_copy(update={'account_id':'A2'}))
         await tasks.reset_workspace(db,'U1','legacy-v1')
         after=await bank.assets(db,'U1')

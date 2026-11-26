@@ -1,10 +1,10 @@
 """Affected bank mapping boundary only; genuine saved products, two isolated DBs."""
 import json
 from pathlib import Path
-from datetime import datetime,timezone
 import pytest
 from sqlalchemy import select,func
 from tests.integration.test_wealth_bank import store
+from tests.integration.test_wealth_real_paper_bank import BASE, publish_test_quotes
 from backend.app.services.bank.wealth_research import import_dataset,initialize,select_context
 from backend.app.services.bank import wealth_service as bank
 from backend.app.schemas.wealth import AssessmentSubmission,InvestmentCommand
@@ -25,7 +25,7 @@ async def test_full_core_samples_versions_and_final_risk_boundary(store,monkeypa
     legacy_one=legacy['products'][0]
     overlap=next(p for p in payload['products'] if p['product_id']==legacy_one['product_id'])
     chosen={p['product_id']:p for p in samples+[overlap]}
-    async def clock(db,account_id=None):return datetime(2026,10,13,6,tzinfo=timezone.utc)
+    async def clock(db,account_id=None):return BASE
     monkeypatch.setattr(bank,'business_now',clock)
     async with store() as db:
         first=await import_dataset(db,{**legacy,'products':[legacy_one]});assert first['ok'],first
@@ -55,11 +55,12 @@ async def test_full_core_samples_versions_and_final_risk_boundary(store,monkeypa
         a=await submit_assessment(db,'U1',AssessmentSubmission(questionnaire_version=QUESTIONNAIRE_VERSION,profile_version=1,adult=True,full_capacity=True,answers={k:1 for k,_,_ in QUESTIONS}))
         await confirm_assessment(db,'U1',a['assessment_id']);assert a['capacity_level']==2
         equity=next(p for p in samples if p['category']=='equity')
+        bond=next(p for p in samples if p['category']=='bond')
+        await publish_test_quotes(db, {'products': list(chosen.values())}, [equity['product_id'], bond['product_id']])
         for amount in (0,1,100000):
             cmd=InvestmentCommand(operation_id='core-risk-'+str(amount),direction='purchase',product_id=equity['product_id'],product_version=equity['product_version'],disclosure_version=equity['disclosure_version'],account_id=ctx['account_id'],amount_fen=100000).model_copy(update={'amount_fen':amount})
             with pytest.raises(WealthPolicyError):await bank.precheck(db,'U1',cmd)
             with pytest.raises(WealthPolicyError):await bank.accept_many(db,'U1',[(cmd,'not-authorized')])
-        bond=next(p for p in samples if p['category']=='bond')
         cmd=InvestmentCommand(operation_id='core-positive',direction='purchase',product_id=bond['product_id'],product_version=bond['product_version'],disclosure_version=bond['disclosure_version'],account_id=ctx['account_id'],amount_fen=100000)
         assert (await bank.precheck(db,'U1',cmd))['rules']['purchase_fee_rate']=='0'
         row=await db.get(WealthProductVersionORM,bond['product_id']+':'+str(bond['product_version']))
