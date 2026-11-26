@@ -654,24 +654,51 @@ function App() {
     finally { setIsActing(false); }
   };
 
+  const sendingPaymentRequest = useRef(false);
+  const paymentRequestDraft = useRef<{ payloadKey: string; idempotencyKey: string } | null>(null);
   const submitPaymentRequest = async (event: FormEvent) => {
-    event.preventDefault(); setStatus(''); setRequestError('');
+    event.preventDefault();
+    if (sendingPaymentRequest.current || isActing || !user) return;
+    setStatus(''); setRequestError('');
     if (requestPayerIds.length === 0 || !requestAccountId) return setRequestError('请至少选择一位付款人和收款账户');
     if (!/^\d+(\.\d{1,2})?$/.test(requestAmount.trim()) || Number(requestAmount) <= 0) return setRequestError('请输入大于 0 的金额，最多两位小数');
     const amountFen = Math.round(Number(requestAmount) * 100);
     if (splitEqually && amountFen % requestPayerIds.length !== 0) {
       return setRequestError('总金额无法精确均分到分，请调整金额');
     }
+
+    const payload = {
+      payer_user_ids: [...requestPayerIds].sort(),
+      receive_account_id: requestAccountId,
+      amount: Number(requestAmount),
+      split_equally: splitEqually,
+      note: requestNote || undefined,
+    };
+    const payloadKey = JSON.stringify([user.user_id, payload]);
+    if (paymentRequestDraft.current?.payloadKey !== payloadKey) {
+      paymentRequestDraft.current = { payloadKey, idempotencyKey: newId() };
+    }
+    const submission = paymentRequestDraft.current;
+    sendingPaymentRequest.current = true;
     setIsActing(true);
     try {
-      await bank.createPaymentRequestBatch({
-        payer_user_ids: requestPayerIds, receive_account_id: requestAccountId,
-        amount: Number(requestAmount), split_equally: splitEqually,
-        note: requestNote || undefined, idempotency_key: newId(),
-      });
-      setRequestAmount(''); setRequestNote(''); setStatus(`已向 ${requestPayerIds.length} 人发出收款申请`); await load();
-    } catch (error) { setRequestError(message(error)); }
-    finally { setIsActing(false); }
+      const requests = await bank.createPaymentRequestBatch({ ...payload, idempotency_key: submission.idempotencyKey });
+      if (paymentRequestDraft.current !== submission) return;
+      paymentRequestDraft.current = null;
+      setRequestAmount(current => current === requestAmount ? '' : current);
+      setRequestNote(current => current === requestNote ? '' : current);
+      setStatus('已向 ' + requests.length + ' 人发出收款申请');
+      await load();
+    } catch (error) {
+      if (paymentRequestDraft.current !== submission) return;
+      const statusCode = (error as { response?: { status: number } })?.response?.status;
+      setRequestError(!statusCode || statusCode === 408 || statusCode >= 500
+        ? '暂时无法核对发送结果。保留当前输入，再点“发出收款申请”可核对原批次。'
+        : message(error));
+    } finally {
+      sendingPaymentRequest.current = false;
+      setIsActing(false);
+    }
   };
 
   const actOnPaymentRequest = async (request: bank.PaymentRequest, action: 'accept' | 'reject' | 'cancel') => {
@@ -856,6 +883,7 @@ function App() {
     setAgentModeDirection(null);
     manualDrafts.clear();
     transferDraftRequest.current = null;
+    paymentRequestDraft.current = null;
     localStorage.removeItem('token'); localStorage.removeItem('bank-user');
     setUser(null); setAccounts([]); setRecipients([]); setTransactions([]); setPaymentRequests([]); setSubscriptions([]); setPendingSubscription(null); setSubscriptionCancellationToken(''); setPendingChargeSubscription(null); setSubscriptionChargeId('');
     setActiveTask(null); setStatus('');
