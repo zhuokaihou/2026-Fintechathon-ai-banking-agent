@@ -5,9 +5,11 @@ import hashlib
 import json
 import pyotp
 import pytest
-from tests.integration.test_wealth_bank import store, http_store, assess, command, authorize, move
+from tests.integration.test_wealth_bank import store, http_store, command, authorize, quoted
+from tests.integration.test_wealth_instant import setup as bind_bank
+from tests.integration.test_wealth_shared_accounts import seed_legacy_purchase_hold
 from backend.app.models import UserORM
-from backend.app.models.wealth import WealthTaskORM, WealthTaskNodeORM
+from backend.app.models.wealth import WealthProductVersionORM, WealthTaskORM, WealthTaskNodeORM
 from backend.app.services.bank import wealth_service as bank
 from backend.app.services.orchestration.wealth import planning, tasks
 from backend.app.services.orchestration.wealth import lifecycle
@@ -47,7 +49,7 @@ class RecordedSource:
         return snap
 
     async def record(self, local, entries, *, version=9):
-        snap = await self.snapshot(None, 'U1', 'legacy-v1', local)
+        snap = await self.snapshot(None, 'U1', None, local)
         products = {p['product_id']:p for p in await local.products('U1')}
         selected = [dict(account_id='A1', product_id=pid, product_version=1, disclosure_version=1,
             family_id=pid, share_class=None, bucket=bucket, target_ratio_total=ratio,
@@ -55,7 +57,7 @@ class RecordedSource:
         retained = [p for p in snap['positions'] if p['product_id'] not in {i['product_id'] for i in selected}]
         residual = snap['basis_fen']-sum(i['target_fen'] for i in selected)-sum(p['market_value_fen'] for p in retained)
         self.plan = dict(schema_version='wealth-portfolio-plan-v1',portfolio_id='isolated-portfolio',version=version,
-            snapshot_id=snap['snapshot_id'],context_id='legacy-v1',asset_scope_id=snap['asset_scope_id'],
+            snapshot_id=snap['snapshot_id'],context_id=snap['context_id'],asset_scope_id=snap['asset_scope_id'],
             basis_fen=snap['basis_fen'],basis_status='confirmed',model_status='fixture',selected_positions=selected,
             cash_residual_fen=residual,missing_fields=[],buckets=[])
         for bucket in ('cash_management','stable','growth'):
@@ -77,7 +79,10 @@ async def setup(store, http_store, monkeypatch):
     client, local, app = http_store
     secret = pyotp.random_base32()
     async with store() as db:
-        await assess(db)
+        await bind_bank(db, monkeypatch)
+        versions = await db.scalars(select(WealthProductVersionORM))
+        for version in versions:
+            version.rules = {**version.rules, 'dataset_id': 'shared-test', 'dataset_version': 'v1'}
         user = await db.get(UserORM,'U1'); user.totp_secret, user.totp_enabled = secret, True
         await db.commit()
     source = RecordedSource(client); app.state.wealth_portfolio_source = source
@@ -94,8 +99,7 @@ async def prepare(client, source):
 async def test_legacy_pending_is_not_a_global_lock_but_same_product_is_not_double_counted(store,http_store,monkeypatch,target,expected):
     client,local,source,_=await setup(store,http_store,monkeypatch)
     async with store() as db:
-        old=command('legacy-pending-target',amount=100000)
-        await bank.accept_many(db,'U1',[(old,await authorize(db,old))])
+        await seed_legacy_purchase_hold(db, 'legacy-pending-target', 100_000)
     await source.record(local,[(target,'growth' if target=='MF003' else 'stable','0.10')])
     before=await local.assets('U1')
     response=await prepare(client,source)
@@ -113,8 +117,7 @@ async def test_legacy_pending_is_not_a_global_lock_but_same_product_is_not_doubl
 async def test_legacy_pending_still_reduces_spendable_cash(store,http_store,monkeypatch):
     client,local,source,_=await setup(store,http_store,monkeypatch)
     async with store() as db:
-        old=command('legacy-large-pending',amount=1800000)
-        await bank.accept_many(db,'U1',[(old,await authorize(db,old))])
+        await seed_legacy_purchase_hold(db, 'legacy-large-pending', 1_800_000)
     await source.record(local,[('MF003','growth','0.20')])
     before=await local.assets('U1')
     response=await prepare(client,source)
@@ -181,7 +184,7 @@ async def confirm_and_verify(client, mapping, secret):
 
 
 @pytest.mark.asyncio
-async def test_f11_seven_targets_one_confirmation_one_mfa_atomic_hold(store,http_store,monkeypatch):
+async def test_f11_seven_targets_one_confirmation_one_mfa_atomic_settlement(store,http_store,monkeypatch):
     client,local,source,secret = await setup(store,http_store,monkeypatch)
     await source.record(local,SEVEN)
     before = (await client.get('/api/v1/wealth/assets')).json()['cash']
@@ -199,18 +202,17 @@ async def test_f11_seven_targets_one_confirmation_one_mfa_atomic_hold(store,http
     assert len(views['items'])==7
     accepted = await client.post(base+'/execute',json={'version':1})
     assert accepted.status_code==200,accepted.text
-    assert all(i['status']=='ACCEPTED' for i in accepted.json()['items'])
+    assert all(i['status']=='SETTLED' for i in accepted.json()['items'])
     after = (await client.get('/api/v1/wealth/assets')).json()['cash'][0]
-    assert after['balance_fen']==before[0]['balance_fen']
-    assert after['held_fen']==2_000_000 and after['available_fen']==0
-    retry = await client.post(base+'/execute',json={'version':1})
-    assert [i['command']['operation_id'] for i in retry.json()['items']]==[i['command']['operation_id'] for i in accepted.json()['items']]
-    for item in accepted.json()['items']:
-        order=item['bank_result']
-        cancel=await client.post('/api/v1/wealth/orders/'+order['operation_id']+'/cancel',json={
-            'digest':order['digest'],'disclosure_version':1,'accepted':True})
-        assert cancel.status_code==200,cancel.text
-    assert (await client.get('/api/v1/wealth/assets')).json()['cash']==before
+    actual = [i['bank_result']['details']['actual'] for i in accepted.json()['items']]
+    spend = sum(fill['gross_fen'] - fill['refund_fen'] for fill in actual)
+    assert spend > 0 and after['balance_fen'] == before[0]['balance_fen'] - spend
+    assert after['held_fen'] == 0 and after['available_fen'] == after['balance_fen']
+    retry = await client.post(base + '/execute', json={'version': 1})
+    assert retry.status_code == 200
+    assert [i['bank_result'] for i in retry.json()['items']] == [i['bank_result'] for i in accepted.json()['items']]
+    assert (await client.get('/api/v1/wealth/assets')).json()['cash'][0] == after
+
 
 
 @pytest.mark.asyncio
@@ -230,9 +232,15 @@ async def test_revision_invalidates_old_execution_without_legacy_budget_override
     assert second.status_code==200,second.text
     assert second.json()['execution_plan_id']==first['execution_plan_id'] and second.json()['execution_plan_version']==2
     assert (await client.post(base+'/confirm',json={'version':1,'items':[dict(authorization_id=i['authorization_id'],digest=i['digest'],disclosure_version=1,accepted=True) for i in preview['items']]})).json()['detail']['code']=='STALE_PLAN'
-    assert (await client.post(base+'/adopt',json={'version':2,'items':[]})).json()['detail']['code']=='PORTFOLIO_REVISION_REQUIRED'
-    old_input=dict(version=2,account_id='A1',budget_fen=100000,horizon_days=365)
-    assert (await client.put(base,json=old_input)).json()['detail']['code']=='PORTFOLIO_REVISION_REQUIRED'
+    legacy_adopt = await client.post(base + '/adopt', json={'version': 2, 'items': []})
+    assert legacy_adopt.status_code == 404
+    old_input = dict(version=2, account_id='A1', budget_fen=100000, horizon_days=365)
+    legacy_budget = await client.put(base, json=old_input)
+    assert legacy_budget.status_code in (404, 405)
+    latest = await client.post(base + '/preview', json={'version': 2})
+    assert latest.status_code == 200
+    assert latest.json()['items'][0]['command']['amount_fen'] == 600_000
+
 
 
 @pytest.mark.asyncio
@@ -247,11 +255,12 @@ async def test_scope_stale_snapshot_unknown_fields_and_human_control(store,http_
     source.owner='U2'
     assert (await prepare(client,source)).status_code==404
     source.owner='U1'
+    context = source.plan['context_id']
     source.plan['context_id']='other'
     assert (await prepare(client,source)).json()['detail']['code']=='STALE_SNAPSHOT'
-    source.plan['context_id']='legacy-v1'
+    source.plan['context_id'] = context
     async with store() as db:
-        db.add(WealthTaskORM(task_id='human-test',user_id='U1',session_id='test-session',context_id='legacy-v1',account_id='A1',version=1,status='WAITING',control_mode='HUMAN',owner_id='operator',data={}))
+        db.add(WealthTaskORM(task_id='human-test',user_id='U1',session_id='test-session',context_id=context,account_id='A1',version=1,status='WAITING',control_mode='HUMAN',owner_id='operator',data={}))
         await db.commit()
     response=await prepare(client,source)
     assert response.json()['detail']['code']=='TASK_WRITE_BLOCKED',response.text
@@ -261,12 +270,11 @@ async def test_scope_stale_snapshot_unknown_fields_and_human_control(store,http_
 async def test_existing_position_is_subtracted_and_sell_buy_uses_settlement_gate(store,http_store,monkeypatch):
     client,local,source,secret = await setup(store,http_store,monkeypatch)
     async with store() as db:
-        buy=command('seed-current-holding',amount=500000)
-        aid=await authorize(db,buy)
-        await bank.accept_many(db,'U1',[(buy,aid)])
-        await move(db,12); await bank.settle(db,buy.operation_id)
+        buy = await quoted(db, command('seed-current-holding', amount=500000))
+        aid = await authorize(db, buy)
+        assert (await bank.accept_many(db, 'U1', [(buy, aid)]))[0]['status'] == 'SETTLED'
     plan=await source.record(local,[('MF002','stable','0.30')])
-    snap=await source.snapshot(None,'U1','legacy-v1',local)
+    snap=await source.snapshot(None,'U1',source.plan['context_id'],local)
     response=await prepare(client,source)
     assert response.status_code==200,response.text
     assert response.json()['actions'][0]['amount_fen']==plan['selected_positions'][0]['target_fen']-snap['positions'][0]['market_value_fen']
@@ -285,8 +293,7 @@ async def test_existing_position_is_subtracted_and_sell_buy_uses_settlement_gate
         nodes=list(await db.scalars(select(WealthTaskNodeORM).where(WealthTaskNodeORM.task_id==task.task_id)))
         assert {'SETTLEMENT','REREAD_CASH','BUY_PLAN'} <= {n.kind for n in nodes}
         task_id=task.task_id
-        await move(db,40)
-        await bank.settle(db,accepted.json()['items'][0]['command']['operation_id'])
+        assert accepted.json()['items'][0]['status'] == 'SETTLED'
     await client.get(base+'/progress')
     await source.record(local,[('MF004','growth','0.30')],version=11)
     blocked=await prepare(client,source)
