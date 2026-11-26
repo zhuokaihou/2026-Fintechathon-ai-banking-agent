@@ -55,7 +55,6 @@ const fundCharts=Object.fromEntries([['1m','1.00','2026-10-19'],['3m','3.00','20
   window_start:start,window_end:'2026-11-18',points:[{date:start,nav:'1.00'},{date:'2026-11-18',nav:'1.08'}],
   metrics:{nav_change:{value_percent:change},max_drawdown:{value_percent:'0.00'},volatility:{value_percent:'1.50'}},quality_flags:[],
 }]));
-const finishedTask={task_id:'schedule-finished',task_type:'custom',description:'已完成任务样例',scheduled_at:'2026-11-15T00:00:00Z',status:'FINISHED',completed:true};
 const billTotals={
   inflow_fen:0,outflow_fen:0,net_inflow_fen:0,consumption_fen:0,refund_fen:0,
   linked_refund_fen:0,unlinked_refund_fen:0,net_consumption_fen:0,transfer_in_fen:0,transfer_out_fen:0,count:0,
@@ -81,6 +80,17 @@ const questionnaire={
   version:'q1',profile_version:1,daily_limit:null,rolling_year_limit:null,
   questions:Array.from({length:9},(_,index)=>({id:'q'+index,title:'风险问题 '+(index+1),options:['答案一','答案二']})),
 };
+function productDetail(productId,version){
+     const tiered=productId===tieredFund.product_id;
+     return {
+       ...(tiered?tieredFund:fund),product_version:version,
+       underlying_source_kind:'real',category:'bond',risk_level:2,one_year_sharpe:{value:-0.25},
+       latest_nav:{nav:'1.08',date:'2026-11-18'},rules:{min_amount_fen:10000,holding_days:0,cash_business_days:2,
+         purchase_fee_rate:'0',sales_service_fee_rate:'0',redeem_fee_bands:tiered?[{days_lt:7,rate:'0.015'},{days_lt:1000000,rate:'0'}]:[{days_lt:1000000,rate:'0'}]},
+       ...(tiered?{source:{title:'原始说明书',url:'https://example.invalid/fund.pdf'}}:{}),
+       charts:fundCharts,chart:fundCharts['1y'],
+     };
+}
 const rect=async locator=>{const r=await locator.boundingBox();assert.ok(r);return r;};
 const hoverTab=async tab=>{
   await tab.hover();
@@ -112,12 +122,23 @@ try{
     event_id:'calendar-before',title:'已加载日程',description:'布局验证',location:'',
     starts_at:new Date().toISOString(),ends_at:null,all_day:false,recurring:false,source:'manual',
   }];
+  const finishedTask={
+    item_id:'schedule-finished',task_id:'schedule-finished',kind:'custom_task',type:'custom',
+    at:calendarItems[0].starts_at,title:'已完成任务样例',detail:null,status:'FINISHED',
+    amount_fen:null,money:null,actions:[],lock:null,
+  };
   page.on('pageerror',e=>errors.push(String(e)));
   await page.addInitScript(()=>{localStorage.setItem('token','layout-only');localStorage.setItem('bank-user',JSON.stringify({user_id:'LAYOUT',name:'演示',phone:'00000000000'}));if(!localStorage.getItem('active-task-LAYOUT')&&!localStorage.getItem('transfer-session-LAYOUT'))localStorage.setItem('active-task-LAYOUT','layout-task');});
   await page.addInitScript(()=>{
     const open=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
     window.microphoneOpens=0;
-    navigator.mediaDevices.getUserMedia=constraints=>{window.microphoneOpens++;return open(constraints);};
+    window.microphoneTracks=[];
+    navigator.mediaDevices.getUserMedia=async constraints=>{
+      window.microphoneOpens++;
+      const stream=await open(constraints);
+      window.microphoneTracks.push(...stream.getAudioTracks());
+      return stream;
+    };
   });
   await page.route('**/api/**',async route=>{
    const r=route.request(),p=new URL(r.url()).pathname;
@@ -164,9 +185,17 @@ try{
      }
      await calendarGate;return json(calendarItems);
    }
-   if(p.endsWith('/scheduled-tasks'))return json({items:[finishedTask]});
+   if(p.endsWith('/calendar/activity'))return json([finishedTask]);
    if(p.endsWith('/wealth/contexts'))return json(context);
    if(p.endsWith('/wealth/products'))return json([fund,tieredFund]);
+   if(p.includes('/wealth/products/')&&p.endsWith('/detail')){
+     assert.equal(r.method(),'GET');
+     const productId=p.split('/').at(-2);
+     const version=Number(new URL(r.url()).searchParams.get('product_version'));
+     assert.ok([fund.product_id,tieredFund.product_id].includes(productId));
+     assert.equal(version,1);
+     return json(productDetail(productId,version));
+   }
    if(p.endsWith('/wealth/actions')){
      const action=r.postDataJSON();
      const reply={action:action.action,status:'ok',context_id:'ctx',session_id:'layout-wealth',session_version:1,
@@ -184,14 +213,7 @@ try{
      }))});
      assert.equal(action.action,'show_product_detail');
      assert.ok([fund.product_id,tieredFund.product_id].includes(action.params.product_id));
-     const tiered=action.params.product_id===tieredFund.product_id;
-     return json({...reply,data:{
-       ...(tiered?tieredFund:fund),underlying_source_kind:'real',category:'bond',risk_level:2,one_year_sharpe:{value:-0.25},
-       latest_nav:{nav:'1.08',date:'2026-11-18'},rules:{min_amount_fen:10000,holding_days:0,cash_business_days:2,
-         purchase_fee_rate:'0',sales_service_fee_rate:'0',redeem_fee_bands:tiered?[{days_lt:7,rate:'0.015'},{days_lt:1000000,rate:'0'}]:[{days_lt:1000000,rate:'0'}]},
-       ...(tiered?{source:{title:'原始说明书',url:'https://example.invalid/fund.pdf'}}:{}),
-       charts:fundCharts,chart:fundCharts['1y'],
-     }});
+     return json({...reply,data:productDetail(action.params.product_id,action.params.product_version)});
    }
    if(p.endsWith('/wealth/redemptions/prepare')){
      const {items,request_id}=r.postDataJSON();
@@ -241,7 +263,10 @@ try{
      }});
    }
    if(p.endsWith('/wealth/tasks'))return json({items:[]});
-   if(p.endsWith('/wealth/plans/fixture-original/progress'))return json({plan_id:'fixture-original',version:1,stage:'BUY',status:'COMPLETED',items:[],next_action:'原方案已完成'});
+   if(p.endsWith('/wealth/plans/fixture-original/progress'))return json({
+     plan_id:'fixture-original',version:1,stage:'BUY',status:'COMPLETED',
+     items:[{status:'SETTLED',command:{operation_id:'fixture-original-order',direction:'purchase',amount_fen:10000}}],
+   });
    if(p.endsWith('/accounts/LAYOUT/accounts'))return json([account]);
    if(p.endsWith('/tasks/layout-task'))return json(task);
    if(p.endsWith('/tasks/conversations/legacy-fixture'))return json({task:{...task,task_id:'legacy-transfer',message:'旧会话中的原转账任务',allowed_actions:['confirm','cancel','modify']}});
@@ -690,11 +715,12 @@ try{
     assert.equal(await billTabs.getByRole('tab',{name:'交易明细'}).getAttribute('aria-selected'),'true');
     assert.equal(await page.getByRole('button',{name:'让 NOVA 分析当前内容'}).count(),0);
     await billTabs.getByRole('tab',{name:'异常与订阅核对'}).click();
-    await page.getByText('待核对样例',{exact:true}).waitFor();
-    const reviewed=page.getByRole('button',{name:'已核对（1）'});
+    const anomalies=page.getByRole('region',{name:'异常记录',exact:true});
+    await anomalies.getByText('待核对样例',{exact:true}).waitFor();
+    const reviewed=anomalies.getByRole('button',{name:'已核对（1）'});
     await reviewed.click();
-    await page.getByText('已核对样例',{exact:true}).waitFor();
-    assert.equal(await page.getByText('待核对样例',{exact:true}).isVisible(),false);
+    await anomalies.getByText('已核对样例',{exact:true}).waitFor();
+    assert.equal(await anomalies.getByText('待核对样例',{exact:true}).isVisible(),false);
     assert.equal(await reviewed.getAttribute('aria-pressed'),'true');
     await page.mouse.move(5,5);
     await reviewed.evaluate(async element=>{
@@ -702,8 +728,8 @@ try{
       await Promise.allSettled(element.getAnimations().map(animation=>animation.finished));
     });
     assert.equal(await reviewed.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(173, 73, 13)');
-    await page.getByRole('button',{name:'待核对（1）'}).click();
-    await page.getByText('待核对样例',{exact:true}).waitFor();
+    await anomalies.getByRole('button',{name:'待核对（1）'}).click();
+    await anomalies.getByText('待核对样例',{exact:true}).waitFor();
     await page.locator('#bill-feature-anomalies').screenshot({path:'.deps/workspace-redesign/bill-review.png'});
     await page.evaluate(action=>{
       window.dispatchEvent(new CustomEvent('nova-manual-navigate',{detail:{destination:'insights',
@@ -745,23 +771,25 @@ try{
     await agenda.getByRole('heading',{name:'新增日程样例'}).waitFor();
     await page.getByRole('tab',{name:'蛋糕店',exact:true}).click();
     await page.getByRole('heading',{name:'我的蛋糕订单'}).waitFor();
-    assert.equal(await page.getByRole('region',{name:'定时任务',exact:true}).count(),0);
+    assert.equal(await agenda.count(),0);
     assert.deepEqual(await workspaceGeometry(),dockedGeometry);
     assert.equal(await page.getByRole('button',{name:'返回银行',exact:true}).count(),0);
     await page.getByRole('button',{name:'前往付款',exact:true}).click();
     await page.waitForFunction(()=>document.activeElement?.id==='payment-request-R1');
     assert.equal(await tabs.getByRole('tab',{name:'收款申请'}).getAttribute('aria-selected'),'true');
     await nav('services').click();
-    const scheduledPanel=page.getByRole('region',{name:'定时任务',exact:true});
-    await scheduledPanel.getByText('已完成（1）',{exact:true}).click();
-    await scheduledPanel.getByText('已完成任务样例',{exact:true}).waitFor();
-    const [monthBounds, taskBounds] = await Promise.all([rect(page.getByRole('region',{name:'月历'})),rect(scheduledPanel)]);
-    assert.ok(taskBounds.x>=monthBounds.x+monthBounds.width);
+    await agenda.getByLabel('选择日历日期').fill(fixtureDay);
+    const finishedRow=agenda.getByRole('listitem').filter({has:page.getByRole('heading',{name:'已完成任务样例'})});
+    await finishedRow.getByText('定时任务 · 已完成',{exact:true}).waitFor();
+    assert.equal(await finishedRow.getByRole('button').count(),0);
+    const [monthBounds,agendaBounds]=await Promise.all([rect(page.getByRole('region',{name:'月历'})),rect(agenda)]);
+    assert.ok(agendaBounds.x>=monthBounds.x+monthBounds.width);
     assert.deepEqual(await workspaceGeometry(),dockedGeometry);
     await capture(page,`${width}-calendar-scheduled-tasks`);
-    await scheduledPanel.getByText('新增自定义任务',{exact:true}).click();
-    await scheduledPanel.getByLabel('任务描述').waitFor();
-    await scheduledPanel.getByRole('button',{name:'定时转账',exact:true}).click();
+    await page.getByRole('button',{name:/添加定时任务/}).click();
+    const taskDialog=page.getByRole('dialog',{name:'添加定时任务',exact:true});
+    await taskDialog.getByLabel('任务描述').waitFor();
+    await taskDialog.getByRole('button',{name:'前往转账页设置定时转账',exact:true}).click();
     await page.getByLabel('执行时间（北京时间）').waitFor();
     await page.waitForFunction(()=>document.activeElement?.id==='transfer-focus-scheduled');
     const workbenchHandoff=(destination,prefill,service)=>page.evaluate(detail=>{
@@ -770,12 +798,12 @@ try{
     const writesBeforeNativeForms=writes.length;
     await workbenchHandoff('calendar',{key:'scheduled:fixture',draft:{description:'接管定时草稿',
       day:'2030-01-02',start:'11:05',lockAmount:'18.50',lockAccount:'A1'},task:{}});
-    await scheduledPanel.getByLabel('任务描述').waitFor();
-    assert.equal(await scheduledPanel.getByLabel('任务描述').inputValue(),'接管定时草稿');
-    assert.equal(await scheduledPanel.getByLabel('锁定金额（元）').inputValue(),'18.50');
-    assert.equal(await scheduledPanel.getByLabel('从账户').inputValue(),'A1');
-    assert.equal(await scheduledPanel.locator('input[type=datetime-local]').evaluate(input=>new Date(input.value).toISOString()),
-      '2030-01-02T03:05:00.000Z');
+    await taskDialog.getByLabel('任务描述').waitFor();
+    assert.equal(await taskDialog.getByLabel('任务描述').inputValue(),'接管定时草稿');
+    assert.equal(await taskDialog.getByLabel('锁定金额（元）').inputValue(),'18.50');
+    assert.equal(await taskDialog.getByLabel('从账户').inputValue(),'A1');
+    assert.equal(await taskDialog.getByLabel('执行时间').inputValue(),'2030-01-02T11:05');
+    await taskDialog.getByRole('button',{name:'取消',exact:true}).click();
     await workbenchHandoff('calendar',{key:'calendar:fixture',sessionId:'fixture-calendar',
       draft:{calendarFields:{title:'接管修改后的安排',location:'线下办公室'}},task:{entry_id:'fixture',kind:'mutation',action:'modify',timezone:'Asia/Shanghai',
         targets:[{event_id:'fixture-event',title:'原有日程',starts_at_local:'2030-01-02T11:05:00'}],
@@ -1032,7 +1060,9 @@ try{
         window.dispatchEvent(new CustomEvent('nova-manual-navigate',{detail:{destination:'wealth',prefill:{
           key:'wealth:fixture',draft:{},task:{context_id:'ctx',execution_plan_id:'fixture-original',command:{kind:'purchase'}}}}}));
       });
-      await page.getByText('原方案已完成',{exact:true}).waitFor();
+      const recovered=page.locator('#wealth-original-plan');
+      await recovered.getByText('全部交易已成交。',{exact:true}).waitFor();
+      assert.equal(writes.filter(p=>p.includes('/wealth/plans/fixture-original/')).length,0);
     }
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await page.getByRole('button',{name:'更多示例'}).click();
@@ -1551,9 +1581,9 @@ try{
       if(['assets','detail','compare'].includes(kind))await card.getByRole('button',{name:'展开',exact:true}).click();
       if(kind==='assets')await card.getByRole('region',{name:'本人理财资产'}).getByText(/持仓市值/).waitFor();
       if(kind==='detail'){
-        const modal=page.getByRole('dialog',{name:'产品详情',exact:true});
-        await modal.getByRole('heading',{name:fund.name,exact:true}).waitFor();
-        await modal.getByRole('button',{name:'关闭',exact:true}).click();
+        const detail=card.getByRole('region',{name:'产品详情',exact:true});
+        await detail.getByRole('heading',{name:fund.name,exact:true}).waitFor();
+        assert.equal(await page.getByRole('dialog',{name:'产品详情',exact:true}).count(),0);
       }
       if(kind==='compare'){
         const modal=page.getByRole('dialog',{name:'产品比较',exact:true});
@@ -1679,13 +1709,16 @@ try{
     const rimAngle=await voiceComposer.evaluate(form=>getComputedStyle(form,'::after').getPropertyValue('--nova-voice-rim-angle'));
     await page.waitForFunction(angle=>getComputedStyle(document.querySelector('.nova-push-to-talk'),'::after')
       .getPropertyValue('--nova-voice-rim-angle')!==angle,rimAngle);
-    assert.equal(await page.evaluate(()=>window.microphoneOpens),microphoneOpens);
+    await page.waitForFunction(count=>window.microphoneOpens===count+1&&
+      window.microphoneTracks.some(track=>track.readyState==='live'&&!track.enabled),microphoneOpens);
+    assert.equal(voiceMessages.length,0);
     const holdMic=novaPanel.getByRole('button',{name:'按住说话',exact:true});
     const micBefore=await rect(holdMic);
     const automaticSpeech=page.waitForResponse('**/nova/voice/speech/stream');
     await page.keyboard.down('Space');
     const meter=novaPanel.locator('.nova-voice-level');
     await meter.waitFor();
+    assert.ok(await page.evaluate(()=>window.microphoneTracks.some(track=>track.readyState==='live'&&track.enabled)));
     const micWhileRecording=await rect(holdMic);
     assert.ok(Math.abs(micBefore.x-micWhileRecording.x)<1 && Math.abs(micBefore.y-micWhileRecording.y)<1);
     assert.equal(voiceMessages.length,0);
@@ -1714,7 +1747,9 @@ try{
     await readReply.last().waitFor();
     assert.deepEqual(voiceMessages,['看看我的账户余额','看看我的账户余额']);
     assert.deepEqual(spokenTexts,[voiceScript,voiceScript]);
+    assert.equal(await page.evaluate(()=>window.microphoneTracks.some(track=>track.readyState==='live'&&track.enabled)),false);
     await novaPanel.getByRole('button',{name:'退出语音模式',exact:true}).click();
+    await page.waitForFunction(()=>window.microphoneTracks.every(track=>track.readyState==='ended'));
     const replay=page.waitForRequest('**/nova/voice/speech/stream');
     await readReply.last().click();
     assert.equal((await replay).postDataJSON().text,voiceScript);
