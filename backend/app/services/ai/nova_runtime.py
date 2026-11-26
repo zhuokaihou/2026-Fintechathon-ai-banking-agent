@@ -96,6 +96,9 @@ GRAPH_SYSTEM_PROMPT = (
     "上下文默认只有未结束的任务和最近几条对话；已结束的任务在 system_status.closed_task_index 中各留一行索引。"
     "用户提到不在当前任务里的过去事项、需要其中细节时，调用 read_task_history 读取，不凭记忆或索引猜测。"
     + CARD_FOLLOWUP_PROMPT)
+PLANNER_SYSTEM_PROMPT = (
+    "你是 NOVA 的任务规划器，只规划已接入的银行和生活服务。需本人确认、验证或付款时保留任务卡。"
+    + SPOKEN_NUMBER_RULES)
 
 
 def _phase_tools(registry: dict) -> set[str]:
@@ -368,7 +371,8 @@ async def chat(message: str, history: list[dict], *, model=None,
     graph_handled = False
     try:
         async with asyncio.timeout(90):
-            messages.append({"role": "system", "content": "业务能力目录：" + json.dumps(catalog, ensure_ascii=False)})
+            messages.append({"role": "system", "content": "业务能力目录：" +
+                             json.dumps(catalog, ensure_ascii=False, separators=(',', ':'))})
             if task_graph.enabled():
                 # 整个对话维护一个任务空间：本轮先由模型给出对空间的增量更新并持久化，再由节点调度器执行。
                 from ..bank import nova_task_graphs
@@ -398,8 +402,9 @@ async def chat(message: str, history: list[dict], *, model=None,
                     # 返回更新后的图； 如果用户意思模糊不知道怎么更新，写clarification
                     try:
                         with perf_timing.span("任务规划 task_graph.update"):
-                            updated, clarification, direct = await task_graph.update(client, messages, catalog, view,
-                                                                                     context.request_id)
+                            planning_messages = [{"role": "system", "content": PLANNER_SYSTEM_PROMPT}, *messages[1:]]
+                            updated, clarification, direct = await task_graph.update(
+                                client, planning_messages, catalog, view, context.request_id)
                     except Exception:
                         # 规划失败时，若护栏本就拦截，按护栏回复处理，而不是报规划错误。
                         await pass_gate()
