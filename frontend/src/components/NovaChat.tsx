@@ -1005,7 +1005,8 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
               onActivity={onCardActivity} /></NovaTaskSlot>)}
             {calendarGroups.get(index)?.map(task => <NovaTaskSlot key={'calendar:'+task.entry_id} meta={metaFor('calendar:'+task.entry_id,'日程','calendar',!!task.event)}><NovaCalendarCard key={task.entry_id}
               task={task} sessionId={taskSession!.session_id} disabled={busy || loadingConversation}
-              onUpdated={tasks => setTaskSession(previous => previous ? { ...previous, calendar_tasks: tasks } : previous)} /></NovaTaskSlot>)}
+              onUpdated={tasks => setTaskSession(previous => previous ? { ...previous, calendar_tasks: tasks } : previous)}
+              onActivity={onCardActivity} /></NovaTaskSlot>)}
             {subscriptionGroups.get(index)?.map(task => <NovaTaskSlot key={'subscription:'+task.entry_id} meta={metaFor('subscription:'+task.entry_id,'取消订阅','subscriptions',task.subscription?.status==='CANCELLED')}><NovaSubscriptionCancelCard key={task.entry_id}
               task={task} sessionId={taskSession!.session_id} disabled={busy || loadingConversation}
               onUpdated={tasks => setTaskSession(previous => previous ? { ...previous, subscription_tasks: tasks } : previous)}

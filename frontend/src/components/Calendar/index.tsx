@@ -423,7 +423,12 @@ export default function Calendar({ revision, onContextChange, accounts, onFundsC
     try {
       await calendar.deleteEvent(deleting.event_id);
       setDeleting(null); setRefresh(value => value + 1); setNotice('事件已删除');
-    } catch (error) { setNotice(errorMessage(error)); }
+    } catch (error) {
+      // 日程已不在（例如刚在聊天任务卡中删除）：本人要的结果已经达成，刷新列表而不是报删除失败。
+      if ((error as { response?: { status?: number } }).response?.status === 404) {
+        setDeleting(null); setRefresh(value => value + 1); setNotice('该日程已不存在，可能已在聊天中删除，列表已刷新');
+      } else setNotice(errorMessage(error));
+    }
     finally { setBusy(false); }
   };
 

@@ -22,7 +22,7 @@ const actions: Record<string, string> = {
   verify_task: '验证转账身份', submit_transfer: '银行处理转账', 'transfer.risk': '转账风险校验',
   chat: '助手处理需求', route_request: '确定任务与依赖', execute_tool: '调用业务工具',
   'agent.tool_policy': '核验工具权限', 'agent.security': '请求安全校验', 'answer.evidence': '核对回答依据',
-  'agent.scope_check': 'NOVA 范围检查',
+  'agent.scope_check': 'NOVA 范围检查', 'answer.number_check': '核对回答数字',
   CONFIRMED: '本人确认', MFA_VERIFIED: '身份验证通过', CREATED: '创建任务',
   transfer: '转账', bank_transfer: '银行处理转账', investment_accept: '银行受理理财', investment_verification: '理财身份验证',
   investment_pricing: '理财计价', investment_cash: '理财资金入账', investment_quick_cash: '快速赎回到账',

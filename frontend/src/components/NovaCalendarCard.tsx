@@ -61,7 +61,11 @@ function LegacyNovaCalendarCard({ task, sessionId, disabled, onUpdated, onActivi
     if (off || !event) return;
     setBusy(true); setError('');
     try { await calendar.deleteEvent(event.event_id); setDeleted(true); onActivity?.(); }
-    catch (err) { setError(errorText(err)); }
+    catch (err) {
+      // 日程已在别处删除：结果与本人要的一致，按已删除显示并通知刷新。
+      if ((err as { response?: { status?: number } }).response?.status === 404) { setDeleted(true); onActivity?.(); }
+      else setError(errorText(err));
+    }
     finally { setBusy(false); }
   }
 

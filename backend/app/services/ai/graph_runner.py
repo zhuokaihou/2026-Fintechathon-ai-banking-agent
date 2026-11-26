@@ -3,7 +3,7 @@ import hashlib
 import json
 from dataclasses import replace
 
-from . import debug_trace, perf_timing, task_graph, task_graph_status
+from . import debug_trace, perf_timing, reply_numbers, task_graph, task_graph_status
 from .llm import LLMError
 from .llm.errors import user_reason
 from .nova_tools import ToolContext
@@ -365,14 +365,16 @@ async def run(context: ToolContext, client, space: dict, catalog: dict, allowed:
     if not result['reply']:
         try:
             with perf_timing.span("生成总结回复"):
-                response = await client.generate_text(messages=[*_flatten(messages), {'role': 'system', 'content':
+                result['reply'] = await reply_numbers.generate_checked(
+                    client, [*_flatten(messages), {'role': 'system', 'content':
                     '依据本轮对话中的可信工具结果和任务图节点状态回答用户；未完成或等待本人确认的节点不能说已完成。'
                     '已生成的任务卡若仍缺字段，说明请本人在卡片上补填。'
                     '状态为 failed 的节点按其 error_reason 如实说明没能完成及原因，并告诉用户可以说“重试”；'
-                    '状态为 skipped 的节点说明因前置步骤未完成而没有执行。任务图：' +
+                    '状态为 skipped 的节点说明因前置步骤未完成而没有执行。' + reply_numbers.NUMBER_RULE + '任务图：' +
                     json.dumps(result['task_graphs'], ensure_ascii=False)}], max_tokens=MAX_REPLY_TOKENS,
-                    on_delta=_delta_sink(result, on_event))
-            result['reply'] = response.data
+                    on_delta=_delta_sink(result, on_event), extra_sources=_trace_results(trace), stage='summary')
+        except reply_numbers.ReplyNumbersUngrounded:
+            result['reply'] = _numbers_fallback(trace, result['task_graphs'])
         except LLMError as error:
             # 业务步骤已按任务图执行并保存；这里只是总结回复没能生成，不能说成任务状态异常。
             task_graph.logger.warning('NOVA graph summary reply unavailable: %s', error.code)
@@ -402,6 +404,25 @@ def _status_reply(graphs: list[dict], reason: str | None = None) -> str:
     tail = '\n\n未能完成的步骤可以说“重试”再试一次；已生成的任务卡以卡片上的内容为准。' if retry else ''
     return (head + ('\n' + '\n'.join(lines) if lines else '') + tail).strip() or \
         '这一轮没能完成，请稍后重试。'
+
+
+def _trace_results(trace: list[dict]) -> list:
+    """This turn's tool results, the facts a reply's numbers may rest on."""
+    return [item['result'] for item in trace if isinstance(item.get('result'), dict)]
+
+
+def _numbers_fallback(trace: list[dict], graphs: list[dict] | None) -> str:
+    """Rewrites kept citing numbers without a basis: show the server's own rendering of the tool
+    results instead, so no unverified amount reaches the user."""
+    from .grounding import collect
+    try:
+        evidence = '\n\n'.join(item.text for item in collect(trace))
+    except (KeyError, TypeError, ValueError, AttributeError):
+        evidence = ''
+    head = '这次生成的回复中有数字没能与查询结果核对一致，为避免误导，下面直接列出本轮查询结果原文：'
+    status = _status_reply(graphs) if graphs else ''
+    body = '\n\n'.join(part for part in (evidence, status) if part)
+    return head + ('\n\n' + body if body else '\n\n请稍后重试，或在任务卡和业务页面核对。')
 
 
 def _delta_sink(result: dict, on_event, prefix: str = ''):
@@ -509,14 +530,17 @@ class _Run:
 
     async def text_node(self, graph: dict, node: dict) -> None:
         instruction = ('回答当前节点的目标，只依据本轮可信工具结果。' if node['kind'] == 'answer' else
-                       '针对当前节点提出一个明确的澄清问题，不声称已办理业务。')
+                       '针对当前节点提出一个明确的澄清问题，不声称已办理业务。') + reply_numbers.NUMBER_RULE
         marker = _node_marker(graph, node)
         related = await _related_cards_message(self.context, graph, node)
         try:
-            response = await self.client.generate_text(messages=[*_flatten(self.messages), marker,
+            text = await reply_numbers.generate_checked(self.client, [*_flatten(self.messages), marker,
                 *([related] if related else []),
                 {'role': 'system', 'content': instruction}], max_tokens=MAX_REPLY_TOKENS,
-                on_delta=_delta_sink(self.result, self.on_event, '\n\n' if self.result['reply'] else ''))
+                on_delta=_delta_sink(self.result, self.on_event, '\n\n' if self.result['reply'] else ''),
+                extra_sources=_trace_results(self.trace), stage=node['kind'])
+        except reply_numbers.ReplyNumbersUngrounded:
+            text = _numbers_fallback(self.trace, None)
         except LLMError as error:
             # 只有这个文字节点失败；前置节点的结果已保存，图中其他节点照常推进。
             task_graph.logger.warning('NOVA graph text node %s/%s unavailable: %s',
@@ -524,7 +548,6 @@ class _Run:
             _fail(node, error.code)
             self.result['reply'] += ('\n\n' if self.result['reply'] else '') + _reply_failure(error)
             return
-        text = (response.data or '').strip()
         if not text:
             _fail(node, 'NODE_EMPTY_REPLY')
             return
