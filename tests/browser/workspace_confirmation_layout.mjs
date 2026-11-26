@@ -1924,7 +1924,7 @@ try{
     assert.ok(await sendButton.isEnabled());
   }
   assert.deepEqual(errors,[]);
-  assert.ok(writes.every(p=>p.endsWith('/cancel-preview')||p.endsWith('/cards/operations')||p.endsWith('/wealth/workspace/reset')||p.endsWith('/wealth/actions')||p.endsWith('/wealth/redemptions/prepare')||p.endsWith('/payment-requests/R1/accept')||p.endsWith('/tasks/payment-task/confirm')||p.endsWith('/tasks/payment-task/accept')||p.endsWith('/wealth/assessments')||p.endsWith('/wealth/assessments/assessment-fixture/confirm')||p.endsWith('/calendar/events')||p.endsWith('/bill-actions/BILL-HANDOFF/decision')||p.endsWith('/bills/cashflow')||p.endsWith('/voice/transcriptions')||p.endsWith('/conversations/empty-chat/task-space/continue')),JSON.stringify(writes));
+  assert.ok(writes.every(p=>p.endsWith('/cancel-preview')||p.endsWith('/cards/operations')||p.endsWith('/wealth/workspace/reset')||p.endsWith('/wealth/actions')||p.endsWith('/wealth/redemptions/prepare')||p.endsWith('/payment-requests/R1/accept')||p.endsWith('/tasks/payment-task/confirm')||p.endsWith('/tasks/payment-task/accept')||p.endsWith('/wealth/assessments')||p.endsWith('/wealth/assessments/assessment-fixture/confirm')||p.endsWith('/calendar/events')||p.endsWith('/bill-actions/BILL-HANDOFF/decision')||p.endsWith('/bills/cashflow')||p.endsWith('/bills/forecasts')||p.endsWith('/voice/transcriptions')||p.endsWith('/conversations/empty-chat/task-space/continue')),JSON.stringify(writes));
   console.log(JSON.stringify({width,transferGap:confirmation.y-form.y-form.height,ledgerPagination:true,cardPreviewInline:true,subscriptionPanelsInline:true,unexpectedExecutionRequests:0}));
   if (width === 1280) {
     await page.setViewportSize({width:1280,height:570});
