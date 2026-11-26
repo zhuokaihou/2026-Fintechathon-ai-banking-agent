@@ -1,5 +1,6 @@
 import {requestFeedback} from '../utils/requestFeedback';
 import { useEffect, useState, type FormEvent } from 'react';
+import { captureActiveSession } from '../utils/sessionAuthentication';
 import * as bank from '../services/bank';
 import * as cakeShop from '../services/cakeShop';
 import * as flowerShop from '../services/flowerShop';
@@ -62,10 +63,13 @@ export default function NovaShopCard({ task, sessionId, disabled, onUpdated, onA
   const count = Number(quantity);
   const validCount = Number.isInteger(count) && count >= 1 && count <= 20;
 
-  const act = async (step: () => Promise<void>) => {
-    if (off) return;
+  const act = async (step: (isCurrent: () => boolean) => Promise<void>) => {
+    const isCurrent = captureActiveSession();
+    if (off || !isCurrent()) return;
     setBusy(true); setError('');
-    try { await step(); } catch (err) { setError(errorText(err)); setCode(''); } finally { setBusy(false); }
+    try { await step(isCurrent); }
+    catch (err) { if (isCurrent()) { setError(errorText(err)); setCode(''); } }
+    finally { setBusy(false); }
   };
   const refreshOrder = async () => {
     if (!order || !task.shop) return;
@@ -100,12 +104,12 @@ export default function NovaShopCard({ task, sessionId, disabled, onUpdated, onA
     },
   });
   /** 先写回尚未保存的改动，再按卡上内容提交订单。 */
-  const save = (submit: boolean) => act(async () => {
+  const save = (submit: boolean) => act(async isCurrent => {
     if (!card) return;
     const version = await editor.persist() ?? card.version;
-    if (!submit) return;
+    if (!submit || !isCurrent()) return;
     const result = await changeNovaTaskCard(sessionId, 'shop', task.entry_id, version, { submit: true } as never);
-    onUpdated(result.shop_tasks ?? []);
+    if (isCurrent()) onUpdated(result.shop_tasks ?? []);
   });
   const changeShop = (value: ShopKey) => {
     setShop(value); setProductId('');
@@ -121,41 +125,50 @@ export default function NovaShopCard({ task, sessionId, disabled, onUpdated, onA
     if (!shop || !product || !validCount) return;
     void save(true);
   };
-  const showPayment = async (next: bank.TaskSnapshot) => {
+  const showPayment = async (next: bank.TaskSnapshot, isCurrent: () => boolean) => {
+    if (!isCurrent()) return;
     setPayment(next); setCode('');
-    if (next.phase === 'FINISHED') { await refreshOrder(); onActivity?.(); }
+    if (next.phase === 'FINISHED') {
+      await refreshOrder();
+      if (isCurrent()) onActivity?.();
+    }
   };
-  const startPayment = () => act(async () => {
+  const startPayment = () => act(async isCurrent => {
     if (!request || !accountId) return;
-    setPayment(await bank.acceptPaymentRequest(request, accountId));
+    const next = await bank.acceptPaymentRequest(request, accountId);
+    if (isCurrent()) setPayment(next);
   });
-  const advancePayment = (action: 'confirm' | 'verify' | 'accept' | 'reconcile') => act(async () => {
+  const advancePayment = (action: 'confirm' | 'verify' | 'accept' | 'reconcile') => act(async isCurrent => {
     if (!payment) return;
     try {
       const latest = await bank.getTask(payment.task_id);
+      if (!isCurrent()) return;
       const changed = latest.state_version !== payment.state_version || latest.plan_version !== payment.plan_version;
       if (!latest.allowed_actions.includes(action) || (action !== 'reconcile' && changed)) {
-        await showPayment(latest);
-        if (changed && latest.phase !== 'FINISHED') setError('付款计划已更新，请重新核对。');
+        await showPayment(latest, isCurrent);
+        if (isCurrent() && changed && latest.phase !== 'FINISHED') setError('付款计划已更新，请重新核对。');
         return;
       }
       let next;
       if (action === 'verify') {
         if (!factor || code.length !== 6) return;
         next = await bank.verifyTask(latest, newId(), code, factor);
-        setCode('');
       } else {
         const transition = { confirm: bank.confirmTask, accept: bank.acceptTask, reconcile: bank.reconcileTask };
         next = await transition[action](latest, newId());
       }
+      if (!isCurrent()) return;
+      if (action === 'verify') setCode('');
       if ((action === 'confirm' || action === 'verify') && next.allowed_actions.includes('accept')) {
         setPayment(next);
         next = await bank.acceptTask(next, newId());
       }
-      await showPayment(next);
+      await showPayment(next, isCurrent);
     } catch (failure) {
-      const latest = await bank.getTask(payment.task_id).catch(() => null);
-      if (latest) await showPayment(latest).catch(() => {});
+      if (isCurrent()) {
+        const latest = await bank.getTask(payment.task_id).catch(() => null);
+        if (latest) await showPayment(latest, isCurrent).catch(() => {});
+      }
       throw failure;
     }
   });

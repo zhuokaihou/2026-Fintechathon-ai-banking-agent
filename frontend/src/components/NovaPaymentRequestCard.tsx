@@ -3,6 +3,7 @@ import { useState } from 'react';
 import * as bank from '../services/bank';
 import { cancelNovaTaskCard, changeNovaTaskCard, getNovaTaskSession, NovaPaymentRequestTask, NovaTaskSession } from '../services/nova';
 import { beijingTime } from '../utils/time';
+import { captureActiveSession } from '../utils/sessionAuthentication';
 import TransferConfirmation, { transferReviewStatus } from './TransferConfirmation';
 import { SecondFactor } from './SecondFactor';
 
@@ -68,17 +69,22 @@ export default function NovaPaymentRequestCard({ task, sessionId, disabled, onUp
 
   async function cancelAll() {
     if (busy || disabled || selectedPending.length < 1) return;
+    const isCurrent = captureActiveSession();
+    if (!isCurrent()) return;
     setBusy(true); setError(''); setNotice('');
-    let completed = 0;
-    const failures: string[] = [];
-    for (const request of selectedPending) {
-      try { await bank.cancelPaymentRequest(request); completed += 1; }
-      catch (failure) { failures.push(`${request.payer_name}：${message(failure)}`); }
-    }
-    setNotice(`已取消 ${completed} 笔收款申请。`);
-    if (failures.length) setError(failures.join('；'));
-    await refresh().catch(failure => setError(message(failure)));
-    setBusy(false);
+    try {
+      let completed = 0;
+      const failures: string[] = [];
+      for (const request of selectedPending) {
+        if (!isCurrent()) return;
+        try { await bank.cancelPaymentRequest(request); completed += 1; }
+        catch (failure) { failures.push(`${request.payer_name}：${message(failure)}`); }
+      }
+      if (!isCurrent()) return;
+      setNotice(`已取消 ${completed} 笔收款申请。`);
+      if (failures.length) setError(failures.join('；'));
+      await refresh().catch(failure => { if (isCurrent()) setError(message(failure)); });
+    } finally { setBusy(false); }
   }
 
   async function prepare(request: bank.PaymentRequest) {
@@ -96,9 +102,12 @@ export default function NovaPaymentRequestCard({ task, sessionId, disabled, onUp
 
   async function advancePayment(action: 'confirm' | 'verify' | 'accept' | 'reconcile') {
     if (!paymentTask || busy || disabled) return;
+    const isCurrent = captureActiveSession();
+    if (!isCurrent()) return;
     setBusy(true); setError('');
     try {
       const latest = await bank.getTask(paymentTask.task_id);
+      if (!isCurrent()) return;
       const changed = latest.state_version !== paymentTask.state_version || latest.plan_version !== paymentTask.plan_version;
       if (!latest.allowed_actions.includes(action) || (action !== 'reconcile' && changed)) {
         setPaymentTask(latest); setNotice(changed ? '付款计划已更新，请重新核对。' : latest.message);
@@ -108,21 +117,24 @@ export default function NovaPaymentRequestCard({ task, sessionId, disabled, onUp
       if (action === 'verify') {
         if (!factor || code.length !== 6) return;
         next = await bank.verifyTask(latest, crypto.randomUUID(), code, factor);
-        setCode('');
       } else {
         const transition = { confirm: bank.confirmTask, accept: bank.acceptTask, reconcile: bank.reconcileTask };
         next = await transition[action](latest, crypto.randomUUID());
       }
+      if (!isCurrent()) return;
+      if (action === 'verify') setCode('');
       if ((action === 'confirm' || action === 'verify') && next.allowed_actions.includes('accept')) {
         setPaymentTask(next);
         next = await bank.acceptTask(next, crypto.randomUUID());
       }
+      if (!isCurrent()) return;
       setPaymentTask(next); setNotice(next.message);
       await refresh();
     } catch (failure) {
+      if (!isCurrent()) return;
       setError(message(failure));
       const latest = await bank.getTask(paymentTask.task_id).catch(() => null);
-      if (latest) {
+      if (isCurrent() && latest) {
         setPaymentTask(latest);
         if (!latest.allowed_actions.includes('verify')) setCode('');
         if (latest.phase === 'FINISHED') await refresh().catch(() => {});
@@ -132,13 +144,17 @@ export default function NovaPaymentRequestCard({ task, sessionId, disabled, onUp
 
   async function cancelPaymentPlan() {
     if (!paymentTask || busy || disabled) return;
+    const isCurrent = captureActiveSession();
+    if (!isCurrent()) return;
     setBusy(true); setError('');
     try {
       const latest = await bank.getTask(paymentTask.task_id);
+      if (!isCurrent()) return;
       const next = await bank.cancelTask(latest, crypto.randomUUID());
+      if (!isCurrent()) return;
       setPaymentTask(null); setPaymentRequestId(null); setNotice(next.message);
       await refresh();
-    } catch (failure) { setError(message(failure)); }
+    } catch (failure) { if (isCurrent()) setError(message(failure)); }
     finally { setBusy(false); }
   }
 

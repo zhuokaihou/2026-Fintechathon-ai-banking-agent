@@ -1,6 +1,24 @@
 export const AUTHENTICATION_EXPIRED_EVENT='bank-authentication-expired';
 export const authenticationExpiredMessage='登录已过期，请重新登录后继续操作；已受理交易不受影响。';
 
+let signingOutToken: string | null = null;
+
+export function beginSignOut(): string | null {
+  const token = localStorage.getItem('token');
+  if (!token || signingOutToken === token) return null;
+  signingOutToken = token;
+  return token;
+}
+
+export function finishSignOut(token: string): void {
+  if (signingOutToken === token) signingOutToken = null;
+}
+
+export function captureActiveSession(): () => boolean {
+  const token = localStorage.getItem('token');
+  return () => !!token && signingOutToken !== token && localStorage.getItem('token') === token;
+}
+
 /** Only login-session failures; an invalid MFA code must not log the user out. */
 export function isSessionAuthenticationFailure(error:unknown):boolean {
   const response=(error as {response?:{status?:number;data?:{detail?:unknown}}})?.response;

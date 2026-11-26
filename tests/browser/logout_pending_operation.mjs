@@ -22,6 +22,17 @@ const ready = {
 };
 const reply = '用于核对退出状态的模拟回复。';
 const conversationPath = '/bank/nova/conversations';
+const chatTransfer = {
+  chat_task_id: 'chat-transfer', origin_request_id: 'test-reply', status: 'CONFIRMING',
+  recipient: '模拟收款人', missing_fields: [], candidates: [], transfer_task_id: task.task_id,
+  form: { recipient: '模拟收款人', amount_yuan: '2.34', payer_account_id: 'A1', execution_mode: 'instant' },
+  card: {
+    card_id: 'chat-transfer', card_type: 'transfer', version: 1, status: 'PENDING',
+    editable: false, cancellable: true, agent_released: false, missing_fields: [], bank_plan: null,
+    fields: { recipient: '模拟收款人', amount_fen: 234, payer_account_id: 'A1', execution_mode: 'instant' },
+    options: { candidates: [], payer_accounts: [] },
+  },
+};
 
 function gate() {
   let release;
@@ -41,18 +52,16 @@ async function logIn(page) {
   await page.getByRole('button', { name: '退出登录', exact: true }).waitFor();
 }
 
-async function withBank(browser) {
+async function withBank(browser, chat = false) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, reducedMotion: 'reduce' });
   page.setDefaultTimeout(10000);
-  const cleanupStarted = gate();
   const cleanupResult = gate();
-  const confirmStarted = gate();
   const confirmResult = gate();
-  const bank = { page, cleanupStarted, cleanupResult, confirmStarted, confirmResult, accepts: 0, expiredToken: null };
+  const bank = { page, cleanupResult, confirmResult, accepts: 0, expiredToken: null };
   let logins = 0;
   let bankTask = task;
 
-  await page.addInitScript(id => localStorage.setItem('active-task-TEST', id), task.task_id);
+  if (!chat) await page.addInitScript(id => localStorage.setItem('active-task-TEST', id), task.task_id);
   await page.route('**/api/**', async route => {
     const request = route.request();
     const path = new URL(request.url()).pathname.replace(/^\/api\/v1/, '');
@@ -68,7 +77,6 @@ async function withBank(browser) {
       return route.fulfill({ status: 401, json: { detail: '无效的认证令牌' } });
     }
     if (path === conversationPath && request.method() === 'POST') {
-      cleanupStarted.release();
       await cleanupResult.waiting;
       return json({ session_id: 'old-cleanup-result', title: '已结束登录的准备结果' });
     }
@@ -77,13 +85,18 @@ async function withBank(browser) {
       return json({ ...conversation, messages: [{ role: 'assistant', content: reply, request_id: 'test-reply' }] });
     }
     if (path === '/nova/task-sessions/' + conversation.session_id) {
-      return json({ session_id: conversation.session_id, session_version: 1, transfer_tasks: [], collection_cards: [] });
+      return json({
+        session_id: conversation.session_id, session_version: 1,
+        transfer_tasks: chat ? [{ ...chatTransfer, task: bankTask }] : [], collection_cards: [],
+      });
+    }
+    if (path === '/nova/presentation/' + conversation.session_id && chat) {
+      return json([{ key: 'transfer:' + chatTransfer.chat_task_id, label: '转账任务', request_id: 'test-reply' }]);
     }
     const taskPath = '/tasks/' + task.task_id;
     if (path === taskPath) return json(bankTask);
     if (path === taskPath + '/confirm') {
       bankTask = ready;
-      confirmStarted.release();
       await confirmResult.waiting;
       return json(ready);
     }
@@ -100,28 +113,40 @@ async function withBank(browser) {
 }
 
 async function startLogout(bank) {
+  const cleanup = bank.page.waitForRequest(request =>
+    request.url().endsWith(conversationPath) && request.method() === 'POST');
   await bank.page.getByRole('button', { name: '退出登录', exact: true }).click();
-  await bank.cleanupStarted.waiting;
+  await cleanup;
 }
 
 try {
-  const first = await withBank(browser);
-  await first.page.getByRole('button', { name: '转账与收款', exact: true }).click();
-  await first.page.getByRole('button', { name: '确认转账', exact: true }).click();
-  await first.confirmStarted.waiting;
-  await startLogout(first);
-  const confirmed = first.page.waitForResponse(response => response.url().endsWith('/' + task.task_id + '/confirm'));
-  first.confirmResult.release();
-  await confirmed;
-  await afterResponse(first.page);
-  assert.equal(first.accepts, 0, 'pending logout must stop a later submission step');
-  first.cleanupResult.release();
-  await first.page.getByRole('button', { name: '登录 NOVA', exact: true }).waitFor();
-  await logIn(first.page);
-  await first.page.getByRole('button', { name: '转账与收款', exact: true }).click();
-  await first.page.getByRole('button', { name: '继续提交转账', exact: true }).waitFor();
-  assert.equal(first.accepts, 0, 'signing in allows explicit recovery of the original authorization');
-  await first.page.close();
+  for (const chat of [false, true]) {
+    const bank = await withBank(browser, chat);
+    const { page } = bank;
+    const section = chat ? page.locator('.nova-transfer-card') : page.locator('.transfer-workspace');
+    if (!chat) await page.getByRole('button', { name: '转账与收款', exact: true }).click();
+    const confirmStarted = page.waitForRequest(request => request.url().endsWith('/' + task.task_id + '/confirm'));
+    await section.getByRole('button', { name: '确认转账', exact: true }).click();
+    await confirmStarted;
+    await startLogout(bank);
+    const confirmed = page.waitForResponse(response => response.url().endsWith('/' + task.task_id + '/confirm'));
+    bank.confirmResult.release();
+    await confirmed;
+    await afterResponse(page);
+    assert.equal(bank.accepts, 0, 'pending logout must stop a later submission step');
+    bank.cleanupResult.release();
+    await page.getByRole('button', { name: '登录 NOVA', exact: true }).waitFor();
+    await logIn(page);
+    if (chat) {
+      await page.getByRole('button', { name: /新建\/历史对话/ }).click();
+      await page.getByRole('button', { name: conversation.title, exact: true }).click();
+    } else {
+      await page.getByRole('button', { name: '转账与收款', exact: true }).click();
+    }
+    await section.getByRole('button', { name: '继续提交转账', exact: true }).waitFor();
+    assert.equal(bank.accepts, 0, 'signing in allows explicit recovery of the original authorization');
+    await page.close();
+  }
 
   const second = await withBank(browser);
   const formerToken = await currentToken(second.page);

@@ -10,7 +10,7 @@ import { FormEvent, useCallback, lazy, Suspense, useEffect, useRef, useState } f
 import * as bank from './services/bank';
 import {manualDrafts} from './services/wealthManualDraft';
 import {post as wealthPost} from './services/wealth';
-import {AUTHENTICATION_EXPIRED_EVENT,authenticationExpiredMessage} from './utils/sessionAuthentication';
+import {AUTHENTICATION_EXPIRED_EVENT,authenticationExpiredMessage,beginSignOut,captureActiveSession,finishSignOut} from './utils/sessionAuthentication';
 import BeijingClock from './components/BeijingClock';
 import SecurityNotice from './components/SecurityNotice';
 import TransferContacts, { type TransferChoice } from './components/TransferContacts';
@@ -189,7 +189,6 @@ function App() {
   const [appView, setAppView] = useState<'banking' | 'thirdParty'>('banking');
   const [bankingSection, setBankingSection] = useState<BankingSection>(wealthConsumerPreviewEnabled ? 'wealth' : 'home');
   const prepareNovaLogout = useRef<(() => Promise<void>) | null>(null);
-  const logoutPending = useRef<string | null>(null);
   const [agentOpen, setAgentOpen] = useState(() => window.matchMedia('(min-width: 1101px)').matches);
   const [agentExpanded, setAgentExpanded] = useState(!wealthConsumerPreviewEnabled);
   const [agentModeDirection, setAgentModeDirection] = useState<'expanding' | 'collapsing' | null>(null);
@@ -613,9 +612,8 @@ function App() {
 
   const captureOperationSession = () => {
     const owner = user?.user_id;
-    const token = localStorage.getItem('token');
-    return () => !!owner && !!token && logoutPending.current !== token
-      && activeBankUser.current === owner && localStorage.getItem('token') === token;
+    const isActive = captureActiveSession();
+    return () => !!owner && activeBankUser.current === owner && isActive();
   };
 
   const preparingTransfer = useRef<symbol | null>(null);
@@ -1014,15 +1012,14 @@ function App() {
   };
 
   const signOut = async () => {
-    const token = localStorage.getItem('token');
-    if (!token || logoutPending.current === token) return;
     // Stop new operation steps immediately while NOVA prepares a blank conversation.
-    logoutPending.current = token;
+    const token = beginSignOut();
+    if (!token) return;
     try {
       await prepareNovaLogout.current?.();
     } finally {
       if (localStorage.getItem('token') === token) logout();
-      if (logoutPending.current === token) logoutPending.current = null;
+      finishSignOut(token);
     }
   };
 
