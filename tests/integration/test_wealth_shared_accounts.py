@@ -1,29 +1,37 @@
 """Shared-account integration; never touches a running business database."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import select, func
 from backend.app.models import AccountORM
 from backend.app.models.wealth_research import WealthContextORM, WealthDatasetORM, WealthContextSelectionORM
-from backend.app.models.wealth import WealthCashHoldORM
+from backend.app.models.wealth import WealthAuthorizationORM, WealthCashHoldORM, WealthOrderORM
 from backend.app.services.bank import wealth_research as research, wealth_service as bank
 from backend.app.services.bank.data_service import list_accounts
 from backend.app.services.bank.transfer_service import require_ordinary_accounts, BankError
 from tests.integration.test_wealth_bank import store
 
 async def seed_legacy_purchase_hold(db, operation_id, amount_fen):
-    """Create a real accepted legacy purchase before binding the shared context.
+    """Restore the historical purchase and hold shape without making a new deferred trade."""
+    from tests.integration.test_wealth_bank import NOW, assess, authorize, command
 
-    Both databases require the hold's referenced order; a detached hold is not
-    a valid bank state even if SQLite foreign-key enforcement is disabled.
-    """
-    from tests.integration.test_wealth_bank import assess, authorize, command
     await assess(db)
     cmd = command(operation_id, amount=amount_fen)
-    authorization_id = await authorize(db, cmd)
-    result = (await bank.accept_many(db, 'U1', [(cmd, authorization_id)]))[0]
-    assert result['status'] == 'ACCEPTED'
-    hold = await db.get(WealthCashHoldORM, operation_id)
-    assert hold.account_id == 'A1' and hold.amount_fen == amount_fen and hold.status == 'HELD'
+    authorization = await db.get(WealthAuthorizationORM, await authorize(db, cmd))
+    authorization.status = 'CONSUMED'
+    due = NOW.date() + timedelta(days=1)
+    db.add(WealthOrderORM(
+        operation_id=operation_id, user_id='U1', account_id=cmd.account_id,
+        version_id=f'{cmd.product_id}:{cmd.product_version}', direction='purchase',
+        amount_fen=amount_fen, units_scaled=0, param_digest=authorization.param_digest,
+        authorization_id=authorization.authorization_id, plan_id=cmd.plan_id, plan_version=cmd.plan_version,
+        status='ACCEPTED', accepted_at=NOW, pricing_date=due, confirm_date=due, cash_date=due,
+        details={'business_at': NOW.isoformat(), 'fixture_kind': 'historical_deferred_purchase'},
+    ))
+    await db.flush()
+    db.add(WealthCashHoldORM(operation_id=operation_id, account_id=cmd.account_id,
+                             amount_fen=amount_fen, status='HELD'))
+    await db.commit()
+
 
 async def seed_dataset(db):
     db.add(WealthDatasetORM(dataset_key='shared-test:v1',dataset_id='shared-test',version='v1',
