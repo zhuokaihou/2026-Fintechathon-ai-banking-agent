@@ -1,5 +1,5 @@
 import ExplanationPopover from '../ExplanationPopover';
-import { FormEvent, useEffect, useRef, useState } from 'react';
+import { FormEvent, type MouseEvent, useEffect, useRef, useState } from 'react';
 import ReactECharts from './Chart';
 import {cashflowLineStyles} from './cashflowChartStyle';
 import * as echarts from 'echarts/core';
@@ -8,28 +8,30 @@ import { categoryColor, labels, money, signedMoney } from './presentation';
 import {ForecastHistory} from './Decisions';
 import {fromBeijingInput} from '../../utils/time';
 import * as bills from '../../services/bills';
+import type { Account } from '../../services/bank';
+import { accountLabel } from '../../utils/customerLabels';
+import { TransactionDetail } from './Transactions';
 
 echarts.use([BarChart]);
 const time = (s: string) => new Date(s).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
 const errorText = (e: unknown) => (e as { response?: { data?: { detail?: { message?: string } } } })?.response?.data?.detail?.message || '读取失败，请重试。';
 
-function Evidence({ current, previous, onOpen }: {
-  current: bills.Evidence[]; previous: bills.Evidence[]; onOpen?: (tx: bills.Evidence) => void;
+type OpenEvidence = (tx: bills.Evidence, event: MouseEvent<HTMLButtonElement>) => void;
+function Evidence({ current, previous, onOpen, onOpenPrevious }: {
+  current: bills.Evidence[]; previous: bills.Evidence[]; onOpen?: OpenEvidence; onOpenPrevious?: OpenEvidence;
 }) {
   return <details className="insight-evidence">
     <summary>查看本期与上期流水依据</summary>
-    {[{label: '本期', rows: current, action: onOpen}, {label: '上期', rows: previous}].map(({label, rows, action}) =>
+    {[{label: '本期', rows: current, action: onOpen}, {label: '上期', rows: previous, action: onOpenPrevious}].map(({label, rows, action}) =>
       <div key={label}><strong>{label}</strong>
         {rows.length === 0 ? <p className="hint">当前对比范围没有对应流水</p> : rows.map(tx =>
           <div className="insight-evidence-row" key={tx.tx_id}>
             <span>{time(tx.timestamp)} · {money(tx.amount_fen)}</span>
-            {action && <button type="button" className="text-button" onClick={() => action(tx)}>查看本期交易详情</button>}
+            {action && <button type="button" className="text-button" onClick={event => action(tx, event)}>查看{label}交易详情</button>}
           </div>)}
       </div>)}
   </details>;
 }
-
-type EvidenceProps = { result: bills.BillAnalysis; onManage?: (id: string) => void; revision?: number };
 
 export function ChangeExplanationPanel({result, onCategory, onTransaction}: {
   result: bills.BillAnalysis; onCategory: (category: string) => void;
@@ -97,31 +99,69 @@ export function ChangeExplanationPanel({result, onCategory, onTransaction}: {
   </section>;
 }
 
-export function SubscriptionInsightsPanel({result,onManage,revision}: EvidenceProps) {
+export function SubscriptionInsightsPanel({result,accounts,onManage,revision,selected,onSelect,onSaved}: {
+  result: bills.BillAnalysis; accounts: Account[]; onManage?: (id: string) => void; revision: number;
+  selected?: string; onSelect: (id: string | null) => void; onSaved: () => void;
+}) {
   const [subscriptionSnapshot, setSubscriptionSnapshot] = useState<{scope:string;data:bills.SubscriptionInsights}|null>(null);
-  const scope=JSON.stringify([result.query.period,result.query.date,result.query.account_id??null]);
-  const subscriptions=subscriptionSnapshot?.scope===scope?subscriptionSnapshot.data:null;
+  const {period,date,account_id,tag_id} = result.query;
+  const scope = JSON.stringify([period,date,account_id ?? null,tag_id ?? null]);
+  const subscriptions = subscriptionSnapshot?.scope === scope ? subscriptionSnapshot.data : null;
   const [subError, setSubError] = useState('');
   const [retry, setRetry] = useState(0);
   const [subBusy, setSubBusy] = useState(false);
+  const evidenceButton = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
-    let cancelled = false;
+    let active = true;
     setSubError(''); setSubBusy(true);
-    bills.subscriptionInsights(result.query).then(data => { if (!cancelled) setSubscriptionSnapshot({scope,data}); })
-      .catch(e => { if (!cancelled) setSubError(errorText(e)); })
-      .finally(() => { if (!cancelled) setSubBusy(false); });
-    return () => { cancelled = true; };
-  }, [result, revision, retry, scope]);
-  return <>
-    <section className="bill-enhancement" aria-labelledby="bill-subscriptions"><div className="bill-scope-caption"><span id="bill-subscriptions">按当前账期和账户显示，涵盖所有消费分类。</span><span className="bill-refresh-status" role="status">{subBusy?'正在更新扣费…':''}</span></div>
-      {subError && <p className="error" role="alert">{subError} <button onClick={() => setRetry(n => n + 1)}>重试</button></p>}
-      {subscriptions && <>{subscriptions.items.length === 0 && <p className="bill-empty">未找到此范围的订阅关系或扣费</p>}{subscriptions.items.map(item => <article className={`bill-subscription-insight ${item.flags.length ? 'needs-review' : ''}`} key={`${item.account_id}-${item.merchant}`}>
-        <h4>{item.merchant} <small>本人账户</small></h4><p>本期实际 {money(item.current_fen)}／{item.current_count} 笔 · 上期实际 {money(item.previous_fen)}／{item.previous_count} 笔 · 当前人民币月费计划 {money(item.configured_monthly_fen)}</p>
-        {item.explanations.map(n => <p key={n}>{n}</p>)}<Evidence current={item.current_evidence} previous={item.previous_evidence} />
-        {item.active_subscription_ids.map((id, index) => <button key={id} className="secondary" disabled={!onManage||subBusy||!!subError} onClick={() => onManage?.(id)}>核对第 {index + 1} 项订阅</button>)}
-      </article>)}{subscriptions.notices.length > 0 && <ExplanationPopover label="订阅核对说明" wide><ul>{subscriptions.notices.map(n => <li key={n}>{n}</li>)}</ul></ExplanationPopover>}</>}
-    </section>
-  </>;
+    bills.subscriptionInsights({period,date,account_id,tag_id})
+      .then(data => { if (active) setSubscriptionSnapshot({scope,data}); })
+      .catch(e => { if (active) setSubError(errorText(e)); })
+      .finally(() => { if (active) setSubBusy(false); });
+    return () => { active = false; };
+  }, [scope,period,date,account_id,tag_id,revision,retry]);
+
+  const openEvidence: OpenEvidence = (tx, event) => {
+    evidenceButton.current = event.currentTarget;
+    onSelect(tx.tx_id);
+  };
+  const closeEvidence = () => {
+    onSelect(null);
+    evidenceButton.current?.focus();
+  };
+  return <section className="bill-enhancement" aria-labelledby="bill-subscriptions">
+    <div className="bill-scope-caption">
+      <span id="bill-subscriptions">按当前账期、账户和标签核对订阅，涵盖所有消费分类。</span>
+      <span className="bill-refresh-status" role="status">{subBusy && '正在更新扣费…'}</span>
+    </div>
+    {subError && <p className="error" role="alert">{subError} <button onClick={() => setRetry(n => n + 1)}>重试</button></p>}
+    {selected && <TransactionDetail key={selected} id={selected} anchorId="bill-subscription-transaction"
+      open onClose={closeEvidence} revision={revision} onSaved={onSaved}/>}
+    {subscriptions && <>
+      {subscriptions.items.length === 0 && <p className="bill-empty">未找到此范围的订阅关系或扣费</p>}
+      {subscriptions.items.map(item => <article className={`bill-subscription-insight${item.flags.length ? ' needs-review' : ''}`}
+        key={`${item.account_id}-${item.merchant}`}>
+        <h4>{item.merchant} <small>{accountLabel(item.account_id,accounts)}</small></h4>
+        <p>本期实际 {money(item.current_fen)}／{item.current_count} 笔 · 上期实际 {money(item.previous_fen)}／{item.previous_count} 笔 · 当前人民币月费计划 {money(item.configured_monthly_fen)}</p>
+        {item.findings?.length ? item.findings.map(finding => <div key={finding.code} className="bill-subscription-finding">
+          <p>{finding.explanation}</p>
+          {finding.transactions.map(tx => <button type="button" className="text-button" key={tx.tx_id}
+            onClick={event => openEvidence(tx,event)} aria-pressed={selected === tx.tx_id}>
+            核对 {time(tx.timestamp)} · {money(tx.amount_fen)}
+          </button>)}
+        </div>) : item.explanations.map(text => <p key={text}>{text}</p>)}
+        <Evidence current={item.current_evidence} previous={item.previous_evidence}
+          onOpen={openEvidence} onOpenPrevious={openEvidence}/>
+        {item.active_subscription_ids.map((id, index) => <button type="button" key={id} className="secondary"
+          disabled={!onManage || subBusy || !!subError} onClick={() => onManage?.(id)}>
+          核对第 {index + 1} 项订阅
+        </button>)}
+      </article>)}
+      {subscriptions.notices.length > 0 && <ExplanationPopover label="订阅核对说明" wide>
+        <ul>{subscriptions.notices.map(notice => <li key={notice}>{notice}</li>)}</ul>
+      </ExplanationPopover>}
+    </>}
+  </section>;
 }
 
 export function CashflowPanel({ accountId, revision, onSaved }: { accountId: string | null; revision: number; onSaved?: () => void }) {

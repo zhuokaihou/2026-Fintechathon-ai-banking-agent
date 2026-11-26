@@ -115,6 +115,7 @@ export default function BillAnalysis({navigation,accounts,revision,onViewCashflo
    setNavigationFocus(item ? `bill-anomaly-${item.anomaly_id}` : 'bill-feature-anomalies');
  };
  const transactionSelection=selections.transactions;
+ const subscriptionSelection=selections.subscriptions;
  const reportContent=result?<>
       <OverviewCards result={result} revision={revision+metadataRevision}
         onTransactions={() => drill()} onBudget={openBudget} onAnomaly={openAnomaly} />
@@ -176,7 +177,9 @@ export default function BillAnalysis({navigation,accounts,revision,onViewCashflo
   <BillPanel active={section==='budgets'} id="bill-panel-budgets" labelledBy="bill-tab-budgets"><div className="card bill-block" data-bill-feature="budgets"><form className="bill-inline-scope" onSubmit={event=>{event.preventDefault();setBudgetMonth(budgetMonthDraft);selectAt('budgets',null);}}><label>预算月份<input type="month" required min="2000-01" max="2099-12" value={budgetMonthDraft} onChange={e=>setBudgetMonthDraft(e.target.value)}/></label><button>查看本月预算</button></form><p className="hint">当前预算月份：{budgetMonth}。预算独立于历史报告的分类和标签筛选。</p><BudgetPanel month={budgetMonth} accounts={accounts} revision={revision+metadataRevision} onChanged={changed} onSelect={item=>selectAt('budgets',item?{type:'budget',id:item.budget_id}:null,item?`${item.month} · ${item.category?labels[item.category]:'总预算'}`:'')}/></div></BillPanel>
   <BillPanel active={section==='checks'} id="bill-panel-checks" labelledBy="bill-tab-checks">
    <BillDisclosure id="anomalies" title="异常核对" description="查看提示与依据，记录核对状态和备注。" open={expanded.anomalies} onToggle={open=>toggle('anomalies',open)} onFocus={()=>focus('checks','anomalies')}>{result&&<AnomalyPanel result={result} onChanged={changed} onDrill={item=>drill(item.category||undefined,item.tx_ids.join(',')||undefined,item.title)} selectedId={selections.anomalies?.id} onSelect={item=>selectAt('anomalies',item?{type:'anomaly',id:item.anomaly_id}:null,item?.title)}/>}</BillDisclosure>
-   <BillDisclosure id="subscriptions" title="订阅扣费核对" description="区分已发生扣费与订阅计划，核对涨价和重复扣费。" open={expanded.subscriptions} onToggle={open=>toggle('subscriptions',open)} onFocus={()=>focus('checks','subscriptions')}>{result&&<SubscriptionInsightsPanel result={result} revision={revision+metadataRevision} onManage={onManageSubscription}/>}</BillDisclosure>
+   <BillDisclosure id="subscriptions" title="订阅扣费核对" description="区分已发生扣费与订阅计划，核对涨价和重复扣费。" open={expanded.subscriptions} onToggle={open=>toggle('subscriptions',open)} onFocus={()=>focus('checks','subscriptions')}>{result&&<SubscriptionInsightsPanel result={result} accounts={accounts} revision={revision+metadataRevision} onManage={onManageSubscription}
+     selected={subscriptionSelection?.type==='transaction'?subscriptionSelection.id:undefined}
+     onSelect={id=>id?selectTransaction('subscriptions',id):selectAt('subscriptions',null)} onSaved={changed}/>}</BillDisclosure>
   </BillPanel>
   <BillPanel active={section==='forecast'} id="bill-panel-forecast" labelledBy="bill-tab-forecast">
    <BillDisclosure id="recurring" title="周期收支" description="建立或编辑固定收支，选择纳入预测的记录。" open={expanded.recurring} onToggle={open=>toggle('recurring',open)} onFocus={()=>focus('forecast','recurring')}><RecurringManagement accounts={accounts} revision={revision+metadataRevision} onChanged={changed} onManage={onManageSubscription} onSelect={id=>selectAt('recurring',id?{type:'recurring',id}:null,id?'已选择一项周期收支':'')}/></BillDisclosure>

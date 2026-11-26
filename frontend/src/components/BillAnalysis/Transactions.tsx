@@ -31,13 +31,15 @@ export default function Transactions({result,accounts,filter,page,onPage,selecte
   </section>;
 }
 
-function TransactionDetail({id,open,onClose,onOpen,revision,onSaved}:{id:string;open:boolean;onClose:()=>void;onOpen:()=>void;revision:number;onSaved:()=>void}) {
+export function TransactionDetail({id,open,onClose,onOpen,revision,onSaved,anchorId='bill-transaction-detail'}:{
+  id:string;open:boolean;onClose:()=>void;onOpen?:()=>void;revision:number;onSaved:()=>void;anchorId?:string;
+}) {
   const [tx,setTx]=useState<bills.BillTransaction|null>(null),[error,setError]=useState(''),[retry,setRetry]=useState(0);
   useEffect(()=>{let live=true;setError('');bills.transaction(id).then(data=>{if(live)setTx(data);}).catch(e=>{if(live)setError(errorText(e));});return()=>{live=false;};},[id,revision,retry]);
   useEffect(()=>{
-    if(open&&(tx||error))focusWorkspaceTarget('bill-transaction-detail');
-  },[open,!!tx,!!error]);
-  return <><button type="button" className="text-button" hidden={open} onClick={onOpen}>重新打开所选交易详情</button><aside id="bill-transaction-detail" className="bill-detail-panel" tabIndex={-1} aria-label="交易详情" hidden={!open}>
+    if(open&&(tx||error))focusWorkspaceTarget(anchorId);
+  },[open,!!tx,!!error,anchorId]);
+  return <>{onOpen&&<button type="button" className="text-button" hidden={open} onClick={onOpen}>重新打开所选交易详情</button>}<aside id={anchorId} className="bill-detail-panel" tabIndex={-1} aria-label="交易详情" hidden={!open}>
     <div className="bill-heading"><h3>交易详情</h3><button type="button" className="secondary" onClick={onClose}>收起详情</button></div>
     {error&&<p role="alert" className="error">{error} <button onClick={()=>setRetry(n=>n+1)}>重新加载</button></p>}
     {tx?<><dl className="bill-facts"><div><dt>交易对手</dt><dd>{counterpartyLabel(tx.counterparty)}</dd></div><div><dt>金额</dt><dd>{money(tx.amount_fen)}</dd></div><div><dt>时间</dt><dd>{time(tx.timestamp)}</dd></div><div><dt>备注</dt><dd>{tx.note||'无备注'}</dd></div></dl><TransactionAnnotations tx={tx} onSaved={onSaved}/></>:!error&&<p role="status">正在读取详情…</p>}
