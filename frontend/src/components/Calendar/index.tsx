@@ -143,6 +143,7 @@ export default function Calendar({ revision, onContextChange, accounts, onFundsC
   const [description, setDescription] = useState('');
   const [location, setLocation] = useState('');
   const [formError, setFormError] = useState('');
+  const pendingEventCreate = useRef<{key: string; requestId: string} | null>(null);
   const [deleting, setDeleting] = useState<calendar.CalendarEvent | null>(null);
   const [editingEvent, setEditingEvent] = useState<calendar.CalendarEvent | null>(null);
   const [taskDraft, setTaskDraft] = useState<CustomTaskDraft | null>(null);
@@ -240,7 +241,13 @@ export default function Calendar({ revision, onContextChange, accounts, onFundsC
     setStarts(beijingInput(new Date(item.starts_at))); setEnds(item.ends_at ? beijingInput(new Date(item.ends_at)) : '');
     setDescription(item.description); setLocation(item.location); setFormError(''); setOpen(true);
   };
-  const closeForm = () => { setOpen(false); setMutation(undefined); setEditingEvent(null); };
+  const closeForm = () => {
+    if (pendingEventCreate.current) {
+      pendingEventCreate.current = null;
+      setRefresh(value => value + 1);
+    }
+    setOpen(false); setMutation(undefined); setEditingEvent(null);
+  };
   const addTask = () => {
     const at = new Date(Math.max(Date.now() + 5 * 60_000, new Date(`${selected}T09:00:00+08:00`).getTime()));
     setTaskDraft({ description: '', scheduledAt: beijingInput(at), lockAmount: '', lockAccount: '' });
@@ -399,10 +406,24 @@ export default function Calendar({ revision, onContextChange, accounts, onFundsC
     try {
       const values = { title: title.trim(), description, location, starts_at: startDate.toISOString(), ends_at: endDate?.toISOString() ?? null };
       if (editingEvent) await calendar.updateEvent(editingEvent.event_id, values);
-      else await calendar.createEvent(values);
+      else {
+        const key = JSON.stringify(values);
+        if (pendingEventCreate.current?.key !== key) {
+          pendingEventCreate.current = { key, requestId: crypto.randomUUID() };
+        }
+        await calendar.createEvent(values, pendingEventCreate.current.requestId);
+        pendingEventCreate.current = null;
+      }
       setOpen(false); setEditingEvent(null); selectDay(beijingTime(startDate).split(' ')[0]); setRefresh(value => value + 1); setNotice(editingEvent ? '事件已修改' : '事件已添加');
-    } catch (error) { setFormError(errorMessage(error)); }
-    finally { setBusy(false); }
+    } catch (error) {
+      const status = (error as { response?: { status: number } })?.response?.status;
+      if (pendingEventCreate.current && (!status || status === 408 || status >= 500)) {
+        setFormError('保存结果暂时无法核对。保留当前内容，再点“保存事件”可核对原事件。');
+      } else {
+        pendingEventCreate.current = null;
+        setFormError(errorMessage(error));
+      }
+    } finally { setBusy(false); }
   };
   const upload = async (file?: File) => {
     if (!file || busy) return;

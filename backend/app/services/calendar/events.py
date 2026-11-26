@@ -3,7 +3,7 @@ from ..audit.spans import audited
 from asyncio import to_thread
 from datetime import date, datetime, time, timedelta, timezone
 from hashlib import sha256
-from uuid import uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from icalendar import Calendar
@@ -135,18 +135,36 @@ def parse_import(data: bytes, time_zone: str) -> list[dict]:
         raise CalendarError(f"无法导入日历：{error}") from error
 
 
-def add_manual_event(session: AsyncSession, user_id: str, request: CalendarEventCreate) -> CalendarEventORM:
-    event = CalendarEventORM(event_id=f"CE{uuid4().hex}", user_id=user_id, **request.model_dump())
+def add_manual_event(session: AsyncSession, user_id: str, request: CalendarEventCreate,
+                     *, event_id: str | None = None) -> CalendarEventORM:
+    event = CalendarEventORM(event_id=event_id or f"CE{uuid4().hex}", user_id=user_id, **request.model_dump())
     session.add(event)
     return event
 
 
 @audited("calendar")
-async def create_event(user_id: str, request: CalendarEventCreate) -> dict:
+async def create_event(user_id: str, request: CalendarEventCreate, request_id: UUID | None = None) -> dict:
+    event_id = "CE" + uuid5(NAMESPACE_URL, f"nova-manual-calendar:{user_id}:{request_id}").hex if request_id else None
     async with AsyncSessionLocal() as session:
-        event = add_manual_event(session, user_id, request)
-        await session.commit()
-        return manual_view(event)
+        existing = await session.get(CalendarEventORM, event_id) if event_id else None
+        if existing is None:
+            event = add_manual_event(session, user_id, request, event_id=event_id)
+            try:
+                await session.commit()
+            except IntegrityError:
+                # A concurrent submission may have saved this event while the first lookup ran.
+                await session.rollback()
+                existing = await session.get(CalendarEventORM, event_id) if event_id else None
+                if existing is None:
+                    raise
+            else:
+                return manual_view(event)
+        if existing.user_id != user_id or existing.ics_text:
+            raise CalendarError("该请求已用于另一项日程，请核对原事件", 409)
+        saved = manual_view(existing)
+        if any(saved[field] != value for field, value in request.model_dump().items()):
+            raise CalendarError("原事件内容已不同，请在日历核对后再修改", 409)
+        return saved
 
 
 def manual_view(event: CalendarEventORM) -> dict:

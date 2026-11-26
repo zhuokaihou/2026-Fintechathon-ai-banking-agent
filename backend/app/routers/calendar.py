@@ -1,7 +1,8 @@
 """登录用户自己的日历事件与 .ics 上传。"""
 from datetime import datetime
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Response, UploadFile
 
 from ..middleware.auth import get_current_user
 from ..schemas.calendar import CalendarActivityView, CalendarEventCreate, CalendarEventView, CalendarImportResult
@@ -35,8 +36,12 @@ async def list_activity(start: datetime, end: datetime, user: dict = Depends(get
 
 
 @router.post("/events", response_model=CalendarEventView, status_code=201)
-async def create_event(request: CalendarEventCreate, user: dict = Depends(get_current_user)):
-    return await events.create_event(user["user_id"], request)
+async def create_event(request: CalendarEventCreate, user: dict = Depends(get_current_user),
+                       request_id: UUID | None = Header(default=None, alias="Idempotency-Key")):
+    try:
+        return await events.create_event(user["user_id"], request, request_id)
+    except events.CalendarError as error:
+        raise failure(error) from error
 
 
 @router.put("/events/{event_id}", response_model=CalendarEventView)
