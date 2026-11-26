@@ -336,7 +336,7 @@ async def create_payment_request_batch(
         ]
 
 
-async def list_payment_requests(*, user_id: str, role: str = "all") -> list[dict]:
+async def list_payment_requests(*, user_id: str, role: str = "all", payment_request_id: str | None = None) -> list[dict]:
     if role not in {"all", "incoming", "outgoing"}:
         raise BankError("role 参数无效", "INVALID_ROLE", 400)
     statement = select(PaymentRequestORM)
@@ -351,10 +351,14 @@ async def list_payment_requests(*, user_id: str, role: str = "all") -> list[dict
                 PaymentRequestORM.requester_user_id == user_id,
             )
         )
+    if payment_request_id is not None:
+        statement = statement.where(PaymentRequestORM.payment_request_id == payment_request_id)
     async with AsyncSessionLocal() as session:
         records = (
             await session.execute(statement.order_by(PaymentRequestORM.created_at.desc()))
         ).scalars().all()
+        if not records:
+            return []
         changed = False
         now = _now()
         for record in records:

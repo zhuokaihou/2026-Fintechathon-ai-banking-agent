@@ -29,25 +29,56 @@ async def refund_summaries(db,payment_ids):
     return {k:int(v) for k,v in totals.items()}
 
 
+def _validate_refund_parameters(operation_id, amount_fen):
+    if not operation_id or len(operation_id) > 64:
+        raise BankError('退款操作号无效', 'INVALID_OPERATION_ID', 422)
+    if amount_fen is not None and (type(amount_fen) is not int or amount_fen <= 0):
+        raise BankError('退款金额必须为正整数分', 'INVALID_AMOUNT', 422)
+
+
+async def _owned_payment(db, payment_request_id, merchant_user_id, *, lock=False):
+    payment = await db.get(PaymentRequestORM, payment_request_id, with_for_update=lock)
+    if payment is None:
+        raise BankError('付款申请不存在', 'PAYMENT_REQUEST_NOT_FOUND', 404)
+    if payment.requester_user_id != merchant_user_id:
+        raise BankError('只有原收款商户可以退款', 'MERCHANT_REFUND_FORBIDDEN', 403)
+    return payment
+
+
+async def _recorded_refund(db, payment, operation_id, amount_fen):
+    existing = await db.get(Part, operation_id)
+    if existing is None:
+        legacy = await db.get(MerchantRefundORM, payment.payment_request_id)
+        if legacy is None:
+            return None
+        if legacy.operation_id != operation_id:
+            raise BankError('该消费已经全额退款', 'PAYMENT_ALREADY_REFUNDED', 409)
+        existing = legacy
+    if existing.payment_request_id != payment.payment_request_id or (
+        amount_fen is not None and existing.amount_fen != amount_fen
+    ):
+        raise BankError('操作号已用于其他退款参数', 'IDEMPOTENCY_CONFLICT', 409)
+    cumulative = (await refund_summaries(db, [payment.payment_request_id])).get(payment.payment_request_id, 0)
+    return {**_view(existing), 'cumulative_refunded_fen': cumulative,
+            'remaining_fen': max(0, payment.amount_fen - cumulative)}
+
+
+async def find_merchant_refund(db, *, payment_request_id, merchant_user_id, operation_id, amount_fen=None):
+    """Read the original merchant operation without attempting a new refund."""
+    _validate_refund_parameters(operation_id, amount_fen)
+    payment = await _owned_payment(db, payment_request_id, merchant_user_id)
+    return await _recorded_refund(db, payment, operation_id, amount_fen)
+
+
 @audited("payments")
 async def refund_merchant_payment(*,payment_request_id,merchant_user_id,operation_id,amount_fen=None,expected_refunded_fen=None):
-    if not operation_id or len(operation_id)>64:raise BankError('退款操作号无效','INVALID_OPERATION_ID',422)
-    if amount_fen is not None and (type(amount_fen) is not int or amount_fen<=0):raise BankError('退款金额必须为正整数分','INVALID_AMOUNT',422)
+    _validate_refund_parameters(operation_id, amount_fen)
     async with AsyncSessionLocal() as session:
         if session.get_bind().dialect.name=='sqlite':await session.execute(text('BEGIN IMMEDIATE'))
-        payment=await session.get(PaymentRequestORM,payment_request_id,with_for_update=True)
-        if payment is None:raise BankError('付款申请不存在','PAYMENT_REQUEST_NOT_FOUND',404)
-        if payment.requester_user_id!=merchant_user_id:raise BankError('只有原收款商户可以退款','MERCHANT_REFUND_FORBIDDEN',403)
-        existing=await session.get(Part,operation_id)
-        if existing:
-            if existing.payment_request_id!=payment_request_id or (amount_fen is not None and existing.amount_fen!=amount_fen):raise BankError('操作号已用于其他退款参数','IDEMPOTENCY_CONFLICT',409)
-            cumulative=(await refund_summaries(session,[payment_request_id])).get(payment_request_id,0)
-            return {**_view(existing),"cumulative_refunded_fen":cumulative,"remaining_fen":max(0,payment.amount_fen-cumulative)}
-        legacy=await session.get(MerchantRefundORM,payment_request_id)
-        if legacy:
-            if legacy.operation_id!=operation_id:raise BankError('该消费已经全额退款','PAYMENT_ALREADY_REFUNDED',409)
-            if amount_fen is not None and legacy.amount_fen!=amount_fen:raise BankError('操作号参数不一致','IDEMPOTENCY_CONFLICT',409)
-            return {**_view(legacy),"cumulative_refunded_fen":payment.amount_fen,"remaining_fen":0}
+        payment = await _owned_payment(session, payment_request_id, merchant_user_id, lock=True)
+        recorded = await _recorded_refund(session, payment, operation_id, amount_fen)
+        if recorded is not None:
+            return recorded
         if payment.status!='PAID':raise BankError('只有已付款订单可以退款','PAYMENT_NOT_PAID',409)
         link=await session.get(PaymentRequestPaymentORM,payment_request_id)
         if link is None:raise BankError('付款账户关联不存在','PAYMENT_LINK_NOT_FOUND',409)
