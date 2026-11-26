@@ -3,6 +3,7 @@ from sqlalchemy import select,update
 from ...models import AccountORM,TransactionORM
 from ...models.wealth import WealthOrderORM,WealthCashHoldORM,WealthUnitHoldORM,WealthSettlementORM,WealthProductVersionORM
 from ...domain.time import utc_now
+from ...domain.wealth import TZ
 from .audit_service import record_bank_event
 from .transfer_service import BankError
 
@@ -11,7 +12,7 @@ WAITING={'ACCEPTED','PENDING_PRICING','PENDING_CASH'}
 
 
 async def retire(db,operation_id=None):
-    from .wealth_service import lock_accounts,stable_id
+    from .wealth_service import business_now,lock_accounts,stable_id
     query=select(WealthOrderORM).where(WealthOrderORM.status.in_(WAITING))
     if operation_id:query=query.where(WealthOrderORM.operation_id==operation_id)
     rows=list(await db.scalars(query.order_by(WealthOrderORM.account_id,WealthOrderORM.operation_id)))
@@ -29,12 +30,15 @@ async def retire(db,operation_id=None):
             if await db.get(WealthSettlementORM,event_id):raise BankError('历史到账状态需要核对','BANK_LEDGER_INVALID',503)
             account=await db.get(AccountORM,row.account_id,populate_existing=True)
             version=await db.get(WealthProductVersionORM,row.version_id)
+            arrival = await business_now(db, row.account_id)
+            recorded_at = utc_now()
             account.balance_fen+=cash
             if cash:db.add(TransactionORM(tx_id=stable_id('WRT',row.operation_id),operation_id=row.operation_id,
                 account_id=row.account_id,type='investment_redemption',amount_fen=cash,counterparty=version.name,
-                category='investment',note='取消等待流程：历史已计价赎回应收即时到账',timestamp=utc_now(),status='completed',channel='app'))
+                category='investment',note='取消等待流程：历史已计价赎回应收即时到账',timestamp=recorded_at,status='completed',channel='app'))
             db.add(WealthSettlementORM(event_id=event_id,operation_id=row.operation_id,kind='cash',
-                data={'cash_fen':cash,'policy':POLICY},created_at=utc_now()))
+                data={'cash_fen':cash,'policy':POLICY,'business_at':arrival.isoformat()},created_at=recorded_at))
+            row.cash_date = arrival.astimezone(TZ).date()
             row.status='SETTLED';result['receivables_paid_fen']+=cash
         else:
             if row.details.get('actual'):raise BankError('历史已计价记录需要先核对','BANK_LEDGER_INVALID',503)

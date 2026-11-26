@@ -10,12 +10,15 @@ from backend.app.services.bank.data_service import list_accounts
 from backend.app.services.bank.transfer_service import require_ordinary_accounts, BankError
 from tests.integration.test_wealth_bank import store
 
-async def seed_legacy_purchase_hold(db, operation_id, amount_fen):
+async def seed_legacy_purchase_hold(db, operation_id, amount_fen, *, product_id='MF002'):
     """Restore the historical purchase and hold shape without making a new deferred trade."""
     from tests.integration.test_wealth_bank import NOW, assess, authorize, command
 
-    await assess(db)
-    cmd = command(operation_id, amount=amount_fen)
+    from backend.app.integrations.wealth_authorization import latest_assessment
+
+    if await latest_assessment(db, 'U1') is None:
+        await assess(db)
+    cmd = command(operation_id, amount=amount_fen, product=product_id)
     authorization = await db.get(WealthAuthorizationORM, await authorize(db, cmd))
     authorization.status = 'CONSUMED'
     due = NOW.date() + timedelta(days=1)
