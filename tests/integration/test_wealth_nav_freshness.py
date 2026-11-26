@@ -10,7 +10,7 @@ from backend.app.services.bank.transfer_service import BankError
 
 
 async def clocked(db, monkeypatch):
-    context, _, command = await setup(db)
+    context, command = await setup(db)
     current = [datetime(2026, 10, 18, 6, tzinfo=timezone.utc)]
     async def now(*args, **kwargs): return current[0]
     monkeypatch.setattr(bank, 'business_now', now)
