@@ -199,6 +199,10 @@ export function CashflowPanel({ accountId, revision, onSaved }: { accountId: str
   const scenarioKey=(s:bills.CashflowScenario)=>JSON.stringify([s.days,s.account_id,s.reductions.filter(r=>r.percent>0).sort((a,b)=>a.category.localeCompare(b.category)),[...s.excluded_subscription_ids].sort(),(s.one_off_events||[]).map(e=>({...e,at:new Date(e.at).toISOString()}))]);
   const visibleData=data?.account_id===accountId?data:null;
   const dirty = visibleData && scenarioKey(draft)!==scenarioKey(visibleData.scenario);
+  const applied = visibleData?.scenario;
+  const hasAssumptions = applied && (applied.reductions.some(reduction => reduction.percent > 0)
+    || applied.excluded_subscription_ids.length > 0 || !!applied.one_off_events?.length);
+  const shortfall = hasAssumptions ? visibleData?.timeline.find(point => point.scenario_balance_fen < 0) : undefined;
   const subscriptionEvents = Array.from(new Map((visibleData?.events || []).filter(e => e.source === 'subscription_plan' && e.reference_id).map(e => [e.reference_id!, e])).values());
   return <section className="bill-enhancement cashflow-panel" aria-labelledby="cashflow-title"><h3 id="cashflow-title">未来现金流与情景模拟</h3><p className="hint">从今天起估算储蓄账户的可用现金。</p>
     <form onSubmit={submit}><div className="cashflow-controls"><label>预测天数<select value={draft.days} onChange={e => setDraft(s => ({ ...s, days: Number(e.target.value) }))}><option value={7}>未来7天</option><option value={30}>未来30天</option><option value={62}>未来62天</option></select></label><button disabled={busy}>{busy ? '正在计算…' : '计算情景'}</button><button type="button" className="secondary" disabled={busy} onClick={() => { const s = initial(); setDraft(s); void load(s); }}>恢复基准</button></div>
@@ -218,6 +222,9 @@ export function CashflowPanel({ accountId, revision, onSaved }: { accountId: str
       <p className="hint">{data.calibration?.reason} · 消费校准系数 {data.calibration?.factor||1}</p>
       <p>当前占款 {money(data.held_fen)} · 计划流出 {money(data.planned_outflow_fen)} · 历史收入估计 {money(data.estimated_income_fen)} · 周期支出估计 {money(data.estimated_recurring_spending_fen)} · 日常消费估计 {money(data.estimated_variable_spending_fen)}</p>
       <p className={data.first_negative_date ? 'notice' : 'hint'}>{data.first_negative_date ? `基准路径在 ${data.first_negative_date} 首次低于零，建议核对计划和估计。` : '基准预测中的日末余额均不低于零。'}</p>
+      {shortfall && <p className="notice" role="status">
+        假设情景在 {shortfall.date} 的预计日末可用现金首次低于零，缺口 {money(-shortfall.scenario_balance_fen)}。
+      </p>}
       <div className="cashflow-chart"><ReactECharts echarts={echarts} style={{ height: 310 }} option={{ animation: false, aria: { enabled: true, description: `未来${data.days}天现金流估计，金额人民币元。基准期末${money(data.baseline_end_fen)}，假设情景期末${money(data.scenario_end_fen)}。` }, tooltip: { trigger: 'axis', valueFormatter: (v: number) => money(v) }, legend: { bottom: 0 }, grid: { left: 75, right: 15, bottom: 65, top: 25 }, xAxis: { type: 'category', data: data.timeline.map(p => p.date.slice(5)) }, yAxis: { type: 'value', axisLabel: { formatter: (v: number) => `¥${v / 100}` } }, series: ([
         ['基准估计', 'baseline_balance_fen'],
         ['假设情景', 'scenario_balance_fen'],
