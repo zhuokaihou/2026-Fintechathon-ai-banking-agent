@@ -201,6 +201,7 @@ button:not(:disabled):hover { transform: translateY(-1px); }
 @media (max-width: 560px) { .nova-transfer-form { grid-template-columns: 1fr; } }
 .agent-compose input { min-width: 0; }
 
+.nova-plain-reply { white-space: pre-wrap; overflow-wrap: anywhere; }
 .nova-markdown { color: #30384d; font-size: 14px; line-height: 1.75; }
 .nova-markdown > :first-child { margin-top: 10px; }
 .nova-markdown > :last-child { margin-bottom: 0; }

@@ -28,11 +28,13 @@ export default function UpdateBanner() {
     const timer = window.setInterval(() => void check(), CHECK_INTERVAL_MS);
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('focus', onVisible);
+    window.addEventListener('vite:preloadError', check);
     return () => {
       live = false;
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', onVisible);
+      window.removeEventListener('vite:preloadError', check);
     };
   }, []);
 

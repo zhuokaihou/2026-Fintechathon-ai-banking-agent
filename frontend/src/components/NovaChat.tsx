@@ -11,7 +11,7 @@ import {appendVoiceText, NOVA_MAX_INPUT} from '../utils/voiceInput';
 import {getNovaExecutionQueue,advanceNovaExecutionQueue,stopNovaExecutionQueue,type NovaExecutionQueue} from '../services/nova';
 import {createPortal} from 'react-dom';
 import {getNovaWealthCards,deleteNovaConversation,deleteAllNovaConversations,type NovaWealthCard as WealthCard} from '../services/nova';
-import { FormEvent, type ComponentProps, type ComponentPropsWithoutRef, type MutableRefObject, type RefObject, useEffect, useLayoutEffect, useRef, useState, lazy, Suspense } from 'react';
+import { Component, FormEvent, type ReactNode, type ComponentProps, type ComponentPropsWithoutRef, type MutableRefObject, type RefObject, useEffect, useLayoutEffect, useRef, useState, lazy, Suspense } from 'react';
 import NovaTransferCard from './NovaTransferCard';
 import NovaCollectionCard from './NovaCollectionCard';
 import NovaCardOperationCard from './NovaCardOperationCard';
@@ -37,10 +37,23 @@ const NovaBillResults=lazy(()=>import('./NovaBillResults'));
 const NovaWealthProductView=lazy(()=>import('./NovaWealthProductView'));
 const NovaWealthCard=lazy(()=>import('./NovaWealthCard'));
 
+class ReplyFormatBoundary extends Component<{ text: string; children: ReactNode }, { fallback: boolean }> {
+  state = { fallback: false };
+  static getDerivedStateFromError() { return { fallback: true }; }
+
+  render() {
+    return this.state.fallback
+      ? <p className="nova-plain-reply">{this.props.text}</p>
+      : this.props.children;
+  }
+}
+
 function NovaMarkdown(props: ComponentProps<typeof MarkdownReply>) {
-  return <Suspense fallback={<p aria-busy="true">正在呈现回复…</p>}>
-    <MarkdownReply {...props}/>
-  </Suspense>;
+  return <ReplyFormatBoundary text={props.content}>
+    <Suspense fallback={<p aria-busy="true">正在呈现回复…</p>}>
+      <MarkdownReply {...props}/>
+    </Suspense>
+  </ReplyFormatBoundary>;
 }
 
 type Entry = NovaMessage & { details?: NovaReply; streaming?: boolean; status?: string };
