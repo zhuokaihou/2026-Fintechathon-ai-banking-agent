@@ -575,19 +575,8 @@ async def assets(db: AsyncSession, user_id: str, account_id: str | None = None) 
     else:
         context = await selected(db, user_id)
     now = await business_now(db, context.account_id if context else None)
-    from .account_scope import isolated_account_ids, is_shared
-    sandbox_accounts = set((await db.scalars(isolated_account_ids().where(WealthContextORM.user_id == user_id))).all())
-    group_accounts = {context.account_id} if context else set()
-    if is_shared(context):
-        group_accounts = {a.account_id for a in (await db.scalars(select(AccountORM).where(
-            AccountORM.user_id == user_id, AccountORM.account_id.not_in(isolated_account_ids())))).all()}
-    elif context:
-        peers=(await db.scalars(select(WealthContextORM).where(WealthContextORM.user_id==user_id))).all()
-        run_scope=context.data.get('run_id',context.context_id)
-        group_accounts={peer.account_id for peer in peers if peer.data.get('disposable') is True and
-            peer.data.get('run_id',peer.context_id)==run_scope}
-    accounts = [a for a in (await db.scalars(select(AccountORM).where(AccountORM.user_id == user_id))).all()
-                  if (a.account_id == account_id if account_id else a.account_id in group_accounts if context else a.account_id not in sandbox_accounts)]
+    from .account_scope import is_shared, wealth_account_query
+    accounts = [account] if account_id else (await db.scalars(await wealth_account_query(db, user_id, context))).all()
     allowed_accounts = {a.account_id for a in accounts}
     cash = [{"account_id": a.account_id, "account_type": a.account_type,
              "balance_fen": a.balance_fen, "held_fen": await held_cash(db, a.account_id),

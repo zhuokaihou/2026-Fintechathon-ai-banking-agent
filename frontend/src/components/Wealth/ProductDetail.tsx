@@ -20,6 +20,7 @@ export interface ProductDetailData {
   risk_source_kind?: string | null;
   name: string;
   product_id: string;
+  product_version: number;
   identity: string;
   underlying_source_kind?: 'real' | 'simulated';
   one_year_sharpe?: SavedSharpe | null;
