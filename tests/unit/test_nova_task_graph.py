@@ -1,6 +1,7 @@
 """NOVA persists a task graph and executes tools within ready nodes."""
 import asyncio
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import json
 
@@ -1569,6 +1570,32 @@ async def test_confirmed_card_continues_remaining_nodes_without_a_user_message(c
     assert all(node['status'] == 'done' for node in space['graphs'][0]['nodes'])
     # 已续接完成后，再次触发不会重复执行。
     assert await task_graph_resume.prepare(context, await _history(context)) is None
+
+
+@pytest.mark.asyncio
+async def test_interrupted_continuation_preserves_completed_nodes_after_lease_expires(context, monkeypatch):
+    from backend.app.models.nova_task_graph import NovaTaskGraphORM
+    from backend.app.services.ai import task_graph_resume
+
+    live, executed = await _waiting_transfer_graph(context, monkeypatch)
+    live['T1'] = {'type': 'execute', 'state': 'done'}
+    first = await task_graph_resume.prepare(context, await _history(context))
+    assert first is not None
+    result = await task_graph_resume.execute(first, model=_continuation_model())
+    assert statuses(only(result)) == {key: 'done' for key in ('n1', 'n3', 'n4')}
+
+    # The worker checkpoint was committed but the conversation reply was never written.
+    request_id = first.context.request_id
+    owner, session = first.context.user_id, first.context.session_id
+    row = await context.db.get(NovaTaskGraphORM, nova_task_graphs._row_key(owner, session, request_id))
+    row.created_at = datetime.now(timezone.utc) - timedelta(seconds=nova_task_graphs.CLAIM_STALE_SECONDS + 1)
+    await context.db.commit()
+    resumed = await task_graph_resume.prepare(context, await _history(context))
+    assert resumed is not None and resumed.context.request_id == request_id
+    recovered = await task_graph_resume.execute(resumed, model=GraphModel([]))
+    assert statuses(only(recovered)) == {key: 'done' for key in ('n1', 'n3', 'n4')}
+    assert executed == ['manage_task_card', 'get_financial_overview']
+    assert recovered['reply']
 
 
 @pytest.mark.asyncio

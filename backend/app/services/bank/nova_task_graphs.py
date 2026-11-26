@@ -5,9 +5,9 @@ existed hold a single graph; they are imported into the space on first use.
 """
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
 from ...models.nova_task_graph import NovaTaskGraphORM as Snapshot
@@ -115,25 +115,36 @@ async def for_request(db, user_id: str, session_id: str, request_id: str | None)
     return payload if task_graph.is_space(payload) else None
 
 
-async def claim(db, user_id: str, session_id: str, request_id: str, payload: dict) -> bool:
-    """Reserve a continuation request by writing its snapshot first; False if it ran or is running.
-
-    The snapshot row key is unique, so two concurrent claims cannot both succeed. A claim whose
-    reply was never recorded and that has gone stale (the run was interrupted) may be taken over.
-    """
+async def claim(db, user_id: str, session_id: str, request_id: str, payload: dict) -> dict | None:
+    """Claim a new continuation, or recover its own checkpoint after an interrupted run."""
     await owned(db, user_id, session_id)
-    row = await db.get(Snapshot, _row_key(user_id, session_id, request_id))
-    if row is not None:
-        if request_id in await _recorded_requests(db, session_id):
-            return False
-        created = row.created_at if row.created_at.tzinfo else row.created_at.replace(tzinfo=timezone.utc)
-        if (datetime.now(timezone.utc) - created).total_seconds() < CLAIM_STALE_SECONDS:
-            return False
-        row.created_at = datetime.now(timezone.utc)
+    key = _row_key(user_id, session_id, request_id)
+    now = datetime.now(timezone.utc)
+    row = await db.get(Snapshot, key)
     try:
-        await save(db, user_id, session_id, request_id, payload)
+        if row is None:
+            # A concurrent first claim must fail on the unique key, even if it commits before this insert.
+            reserved = {**_redacted(payload), "request_id": request_id}
+            db.add(Snapshot(snapshot_id=key, user_id=user_id, session_id=session_id, request_id=request_id,
+                            graph_id=SPACE_ROW, version=reserved["version"], created_at=now,
+                            payload_ciphertext=conversations._encrypt(json.dumps(reserved, ensure_ascii=False))))
+        else:
+            recorded = select(NovaConversationMessageORM.message_id).where(
+                NovaConversationMessageORM.conversation_id == session_id,
+                NovaConversationMessageORM.request_id == request_id,
+            ).exists()
+            # The update arbitrates concurrent recoveries and keeps already-saved node outcomes.
+            ciphertext = await db.scalar(update(Snapshot).where(
+                Snapshot.snapshot_id == key, Snapshot.user_id == user_id,
+                Snapshot.session_id == session_id, Snapshot.request_id == request_id,
+                Snapshot.created_at <= now - timedelta(seconds=CLAIM_STALE_SECONDS),
+                ~recorded,
+            ).values(created_at=now).returning(Snapshot.payload_ciphertext))
+            if ciphertext is None:
+                return None
+            reserved = json.loads(conversations._decrypt(ciphertext))
         await db.commit()
     except IntegrityError:
         await db.rollback()
-        return False
-    return True
+        return None
+    return reserved

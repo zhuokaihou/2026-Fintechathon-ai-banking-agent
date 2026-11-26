@@ -93,8 +93,10 @@ async def prepare(context: ToolContext, history: list[dict]) -> Continuation | N
             origins.append(origin)
     synced.update(kind='space', version=synced.get('version', 0) + 1, request_id=request_id,
                   rationale='本人完成任务卡后继续执行原任务图', touched=touched, updated=[], dropped=[])
-    if not await nova_task_graphs.claim(context.db, context.user_id, context.session_id, request_id, synced):
+    claimed = await nova_task_graphs.claim(context.db, context.user_id, context.session_id, request_id, synced)
+    if claimed is None:
         return None
+    synced = claimed
 
     from . import nova_runtime as runtime
     from .nova_session_view import get_session

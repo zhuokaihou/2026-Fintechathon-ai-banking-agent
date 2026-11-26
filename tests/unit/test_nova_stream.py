@@ -146,6 +146,28 @@ async def test_waiting_stream_cancels_the_active_turn_after_disconnect(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_same_conversation_has_one_active_continuation_per_worker():
+    user = {'user_id': 'U001'}
+    first = nova_router._admit_space_continuation('graph-session', user)
+    second = nova_router._admit_space_continuation('graph-session', user)
+    try:
+        assert await anext(first) == 'U001'
+        assert await anext(second) is None
+        await second.aclose()
+        duplicate = nova_router._admit_space_continuation('graph-session', user)
+        assert await anext(duplicate) is None
+        await duplicate.aclose()
+    finally:
+        await first.aclose()
+        await second.aclose()
+    resumed = nova_router._admit_space_continuation('graph-session', user)
+    try:
+        assert await anext(resumed) == 'U001'
+    finally:
+        await resumed.aclose()
+
+
+@pytest.mark.asyncio
 async def test_stream_endpoint_auth_validation_and_events(monkeypatch):
     async with app_client() as client:
         assert (await client.post('/api/v1/nova/chat/stream', json={'message': '现在几点'})).status_code == 401

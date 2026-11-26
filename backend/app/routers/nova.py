@@ -621,9 +621,23 @@ class TaskSpaceContinue(BaseModel):
     voice_output: bool = False
 
 
+async def _admit_space_continuation(session_id: str, current_user: dict = Depends(get_current_user)
+                                    ) -> AsyncIterator[str | None]:
+    user_id = current_user['user_id']
+    key = (user_id, session_id, ':continuation')
+    if key in _running_turns:
+        yield None
+        return
+    _running_turns.add(key)
+    try:
+        yield user_id
+    finally:
+        _running_turns.discard(key)
+
+
 @router.post('/conversations/{session_id}/task-space/continue')
 async def continue_task_space(session_id: str, request: TaskSpaceContinue,
-                              current_user: dict = Depends(get_current_user),
+                              user_id: str | None = Depends(_admit_space_continuation),
                               db: AsyncSession = Depends(get_db)):
     """Continue task graphs after the user finished a card that a prepare node waited on.
 
@@ -632,7 +646,8 @@ async def continue_task_space(session_id: str, request: TaskSpaceContinue,
     with the same events as /chat/stream, led by a `resume` event naming the new request.
     """
     from ..services.ai import task_graph_resume
-    user_id = current_user['user_id']
+    if user_id is None:
+        return JSONResponse({'resumed': False})
     try:
         conversation = await bank_conversations.get(db, user_id, session_id)
         context = ToolContext(user_id, db, request.page_context, session_id=session_id,
