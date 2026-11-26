@@ -155,7 +155,8 @@ async def _attach_state(user_id: str, db: AsyncSession, session_id: str, request
     queue=await execution_queue.load(ToolContext(user_id,db,page_context,session_id=session_id))
     if queue:reply={**reply,'execution_queue':execution_queue.public(queue)}
     from ..services.bank import nova_reference_context
-    await nova_reference_context.save(db,user_id,session_id,reply.get('tool_calls',[]),request_id)
+    tool_calls = reply.get('tool_calls', [])
+    await nova_reference_context.save(db, user_id, session_id, tool_calls, request_id)
     from ..services.ai.wealth_cards import cards
     wealth_cards = await cards(db, user_id, session_id)
     if wealth_cards:
@@ -164,9 +165,12 @@ async def _attach_state(user_id: str, db: AsyncSession, session_id: str, request
     if 'task_graphs' in reply:
         from ..services.ai import task_graph_status
         reply = {**reply, 'task_graphs': [task_graph_status.for_client(graph) for graph in reply['task_graphs']]}
-    return {**reply, "bill_result_cards": await nova_bill_results.save(
-        db, user_id, session_id, request_id, reply),
-        "wealth_product_views": await nova_wealth_views.save(db, user_id, session_id, request_id, reply)}
+    bill_results = await nova_bill_results.save(db, user_id, session_id, request_id, reply)
+    product_views = await nova_wealth_views.save(db, user_id, session_id, request_id, reply)
+    public_calls = [{key: call[key] for key in ('name', 'result', 'node_id') if key in call}
+                    for call in tool_calls if not call.get('internal')]
+    return {**reply, 'tool_calls': public_calls,
+            'bill_result_cards': bill_results, 'wealth_product_views': product_views}
 
 
 @router.get('/conversations/{session_id}/replies/{request_id}/audit-trace')

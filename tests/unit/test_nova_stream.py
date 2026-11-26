@@ -112,18 +112,23 @@ async def test_stream_endpoint_auth_validation_and_events(monkeypatch):
 
         async def streaming(message, history, *, context, on_event):
             assert context.user_id == 'U001'
-            await on_event({'type': 'tool', 'name': 'list_cards'})
-            await on_event({'type': 'delta', 'text': '你有'})
-            await on_event({'type': 'delta', 'text': '两张卡'})
-            return {'reply': '你有两张卡', 'mode': 'model', 'tool_calls': []}
+            await on_event({'type': 'tool', 'name': 'get_current_time'})
+            result = nova.ground_reply({
+                'mode': 'model',
+                'tool_calls': [{'name': 'get_current_time', 'result': {
+                    'local_time': '2026-11-27T09:00:00+08:00', 'timezone': 'Asia/Shanghai',
+                }}]}, message)
+            await nova._stream_reply(on_event, result)
+            return result
         monkeypatch.setattr(nova, 'chat', streaming)
-        response = await client.post('/api/v1/nova/chat/stream', json={'message': '我的卡'})
-        assert 'event: tool' in response.text
+        response = await client.post('/api/v1/nova/chat/stream', json={'message': '现在几点？'})
         events = parse_events(response.text)
-        assert events[-1].pop('session_id').startswith('NOVA-')
-        assert events == [
-            {'type': 'tool', 'name': 'list_cards'}, {'type': 'delta', 'text': '你有'}, {'type': 'delta', 'text': '两张卡'},
-            {'type': 'done', 'reply': '你有两张卡', 'mode': 'model', 'tool_calls': [], 'bill_result_cards': []}]
+        assert events[0] == {'type': 'tool', 'name': 'get_current_time'}
+        assert events[-1]['type'] == 'done' and events[-1]['session_id'].startswith('NOVA-')
+        assert events[-1]['grounding']['status'] == 'grounded'
+        assert events[-1]['bill_result_cards'] == events[-1]['wealth_product_views'] == []
+        assert len(events) > 2 and all(event['type'] == 'delta' for event in events[1:-1])
+        assert ''.join(event['text'] for event in events[1:-1]) == events[-1]['reply']
 
 
 @pytest.mark.asyncio
