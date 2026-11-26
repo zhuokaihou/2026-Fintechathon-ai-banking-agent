@@ -36,9 +36,9 @@ function Harness(){
     collectionSnapshot=selectPayer(data.collection,true);
     setData({
       calendar:{...data.calendar,card:{...data.calendar.card,version:data.calendar.card.version+1,
-        fields:{...data.calendar.card.fields,title:'模型修改日程'}}},
+        fields:{...data.calendar.card.fields,title:'模型修改日程',start_time:'11:30'}}},
       card:{...data.card,card:{...data.card.card,version:data.card.card.version+1,
-        fields:{...data.card.card.fields,single_txn_limit:'150'}}},
+        fields:{...data.card.card.fields,single_txn_limit:'150',daily_txn_limit:'220'}}},
       collection:collectionSnapshot,
     });
   }}>模拟真实字段更新</button>
