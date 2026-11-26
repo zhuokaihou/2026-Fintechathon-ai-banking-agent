@@ -11,8 +11,7 @@ import {appendVoiceText, NOVA_MAX_INPUT} from '../utils/voiceInput';
 import {getNovaExecutionQueue,advanceNovaExecutionQueue,stopNovaExecutionQueue,type NovaExecutionQueue} from '../services/nova';
 import {createPortal} from 'react-dom';
 import {getNovaWealthCards,deleteNovaConversation,deleteAllNovaConversations,type NovaWealthCard as WealthCard} from '../services/nova';
-import { FormEvent, type ComponentPropsWithoutRef, type MutableRefObject, type RefObject, useEffect, useLayoutEffect, useRef, useState, lazy, Suspense } from 'react';
-import NovaMarkdown from './NovaMarkdown';
+import { FormEvent, type ComponentProps, type ComponentPropsWithoutRef, type MutableRefObject, type RefObject, useEffect, useLayoutEffect, useRef, useState, lazy, Suspense } from 'react';
 import NovaTransferCard from './NovaTransferCard';
 import NovaCollectionCard from './NovaCollectionCard';
 import NovaCardOperationCard from './NovaCardOperationCard';
@@ -33,9 +32,16 @@ import {useNovaBillState,useNovaTaskState,useNovaWealthState,useNovaQueueState,u
   businessRequestContext,prepareNovaBusinessTurn,
   type NovaCompletedTurn,type NovaFailedTurn} from './useNovaBusinessStates';
 
+const MarkdownReply = lazy(() => import('./NovaMarkdown'));
 const NovaBillResults=lazy(()=>import('./NovaBillResults'));
 const NovaWealthProductView=lazy(()=>import('./NovaWealthProductView'));
 const NovaWealthCard=lazy(()=>import('./NovaWealthCard'));
+
+function NovaMarkdown(props: ComponentProps<typeof MarkdownReply>) {
+  return <Suspense fallback={<p aria-busy="true">正在呈现回复…</p>}>
+    <MarkdownReply {...props}/>
+  </Suspense>;
+}
 
 type Entry = NovaMessage & { details?: NovaReply; streaming?: boolean; status?: string };
 const VOICE_PROMPT = '按住麦克风/空格语音输入，松开发送';
