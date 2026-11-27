@@ -14,7 +14,7 @@ async def test_capability_tool_lists_current_businesses_without_identity():
     })
     assert result["data_kind"] == "service_catalog"
     domains = {item["domain"] for item in result["businesses"]}
-    assert {"accounts", "bills", "planning", "contacts", "transfer", "collection",
+    assert {"accounts", "bills", "contacts", "transfer", "collection",
             "cards", "subscriptions", "calendar", "shops", "wealth", "time"} <= domains
     for business in result["businesses"]:
         for feature in [*business["queries"], *business["operations"]]:

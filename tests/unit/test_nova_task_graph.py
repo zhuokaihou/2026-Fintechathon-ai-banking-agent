@@ -19,7 +19,7 @@ from backend.app.services.bank import nova_task_graphs
 from backend.app.services.bank.nova_conversations import ConversationError
 from backend.app.services.bank.nova_conversations import _encrypt
 
-DOMAINS = {"bills", "planning", "scheduled_tasks"}
+DOMAINS = {"bills", "scheduled_tasks"}
 
 
 def node(node_id, goal, kind="query", domains=(), depends_on=()):
@@ -44,7 +44,7 @@ def only(result):
 
 BUDGET_NODES = (
     node("n1", "汇总本月支出", domains=["bills"]),
-    node("n2", "查看现有预算", domains=["planning"]),
+    node("n2", "查看现有预算", domains=["bills"]),
     node("n3", "给出下月预算建议", kind="answer", depends_on=["n1", "n2"]),
     node("n4", "设定下周执行的定时任务并锁定资金", kind="prepare", domains=["scheduled_tasks"],
          depends_on=["n3"]),
@@ -250,7 +250,7 @@ async def test_runtime_executes_ready_graph_nodes_and_persists_before_tools(cont
         events.append(event)
 
     plan = draft(node('n1', '汇总本月支出', domains=['bills']),
-                 node('n2', '查看现有预算', domains=['planning']),
+                 node('n2', '查看现有预算', domains=['bills']),
                  node('n3', '给出预算建议', kind='answer', depends_on=['n1', 'n2']))
     model = GraphModel([plan], node_calls={
         'n1': [PlannedCall(name='get_bill_analysis', arguments={})],
@@ -914,7 +914,7 @@ async def test_summary_reply_failure_does_not_report_graph_state_error(context, 
 
     monkeypatch.setattr(task_graph_status, 'card_states', card_states)
     monkeypatch.setattr(nova, 'execute_tool', execute)
-    plan = draft(node('n1', '查询账单', domains=['bills']), node('n2', '查询预算', domains=['planning']))
+    plan = draft(node('n1', '查询账单', domains=['bills']), node('n2', '查询预算', domains=['bills']))
     model = UnavailableModel([plan], node_calls={
         'n1': [PlannedCall(name='get_bill_analysis', arguments={})],
         'n2': [PlannedCall(name='get_budget_status', arguments={})]})
@@ -1331,7 +1331,7 @@ async def test_ready_query_nodes_run_concurrently_and_join_the_conversation(cont
 
     monkeypatch.setattr(nova, 'execute_tool', execute)
     plan = draft(node('n1', '汇总本月支出', domains=['bills']),
-                 node('n2', '查看现有预算', domains=['planning']),
+                 node('n2', '查看现有预算', domains=['bills']),
                  node('n3', '给出预算建议', kind='answer', depends_on=['n1', 'n2']))
     model = AnswerModel([plan], node_calls={
         'n1': [PlannedCall(name='get_bill_analysis', arguments={})],
@@ -1604,7 +1604,7 @@ async def test_summary_and_answer_text_stream_as_the_model_writes_them(context, 
 
     # Two queries end in the summary reply, streamed piece by piece and not resent afterwards.
     result, events = await run(draft(node('n1', '汇总本月支出', domains=['bills']),
-                                     node('n2', '查看现有预算', domains=['planning'])), 'r-stream-1')
+                                     node('n2', '查看现有预算', domains=['bills'])), 'r-stream-1')
     assert result['reply'] == '本月支出1200元。' and '_streamed' not in result
     assert events == [{'type': 'delta', 'text': '本月支出'}, {'type': 'delta', 'text': '1200元。'}]
 
@@ -1713,7 +1713,7 @@ async def test_a_failed_node_does_not_stop_the_rest_and_the_reply_explains_it(co
             raise LLMError('MODEL_HTTP_402')
 
     plan = draft(node('n1', '汇总本月支出', domains=['bills']),
-                 node('n2', '查看现有预算', domains=['planning'], depends_on=['n1']))
+                 node('n2', '查看现有预算', domains=['bills'], depends_on=['n1']))
     model = PartlyDown([plan], node_calls={'n2': [PlannedCall(name='get_budget_status', arguments={})]})
     result = await nova_runtime.chat('看支出和预算', [], model=model, context=context)
     assert statuses(only(result)) == {'n1': 'failed', 'n2': 'done'}
@@ -1757,7 +1757,7 @@ def _texts(model):
 def test_salvage_keeps_valid_nodes_and_names_the_dropped_ones():
     valid = [task_graph.SpaceNode(graph='new1', **item.model_dump()).model_dump(mode='json') for item in BUDGET_NODES]
     invalid = {'id': 'n5', 'goal': '汇总全部事项', 'kind': 'answer', 'graph': 'new1', 'done_when': '汇总完成',
-               'domains': ['bills', 'planning', 'cards', 'wealth', 'calendar']}
+               'domains': ['bills', 'subscriptions', 'cards', 'wealth', 'calendar']}
     delta, dropped = task_graph._salvage(json.dumps({'new_nodes': [*valid, invalid], 'rationale': '先查后定'}))
     assert [item.id for item in delta.new_nodes] == ['n1', 'n2', 'n3', 'n4']
     assert dropped == ['“汇总全部事项”这一项没能安排（规划结果格式不合规）']
@@ -1771,7 +1771,7 @@ def test_salvage_keeps_valid_nodes_and_names_the_dropped_ones():
 async def test_plan_still_invalid_after_repair_runs_the_valid_nodes(context):
     plan = json.loads(BUDGET_PLAN.model_dump_json())
     plan['new_nodes'].append({'id': 'n5', 'goal': '汇总全部事项', 'kind': 'answer', 'graph': 'new1',
-                              'done_when': '汇总完成', 'domains': ['bills', 'planning', 'cards', 'wealth', 'calendar']})
+                              'done_when': '汇总完成', 'domains': ['bills', 'subscriptions', 'cards', 'wealth', 'calendar']})
     final = LLMError('MODEL_SCHEMA_INVALID', detail='new_nodes.4.domains: List should have at most 4 items')
     final.raw_output = json.dumps(plan, ensure_ascii=False)
     model = TextCaptureModel([LLMError('MODEL_SCHEMA_INVALID'), final])
@@ -1835,7 +1835,7 @@ async def test_answer_step_markup_is_rewritten_and_later_steps_get_a_follow_up(c
     monkeypatch.setattr(nova, 'execute_tool', execute)
     plan = draft(node('n1', '查询账单', domains=['bills']),
                  node('n2', '分析账单', kind='answer', depends_on=['n1']),
-                 node('n3', '查询预算', domains=['planning'], depends_on=['n2']))
+                 node('n3', '查询预算', domains=['bills'], depends_on=['n2']))
     model = ScriptedTextModel([plan], [DSML_REPLY, '本月支出正常。', '预算也已查好。'],
                               calls=[PlannedCall(name='get_bill_analysis')],
                               node_calls={'n3': [PlannedCall(name='get_budget_status')]})

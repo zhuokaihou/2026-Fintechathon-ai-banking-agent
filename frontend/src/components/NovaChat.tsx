@@ -942,10 +942,8 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
             {entry.role==='assistant'&&entry.request_id&&taskGraphs[entry.request_id]?.length?<NovaTaskGraph key={'space:'+entry.request_id} graphs={taskGraphs[entry.request_id]} streaming={entry.streaming}/>:null}
             {showNovaMessage(entry)&&<div className={`nova-message nova-${entry.role}`}>
             <small>{entry.role === 'user' ? '你' : 'NOVA'}</small>
-            {entry.role === 'assistant' ? (entry.content ? (billResults.some(card=>card.request_id===entry.request_id)&&billResults.filter(card=>card.request_id===entry.request_id).every(card=>card.compact_reply)&&(!entry.details||entry.details.grounding?.status==='grounded')&&!entry.streaming
-              ? <details className="nova-result-evidence"><summary>查看完整分析与依据</summary><NovaMarkdown content={entry.content}/></details>
-              : <NovaMarkdown content={entry.content} disabled={busy||loadingConversation||!!entry.streaming}
-                  hasVerifiedTransactions={billResults.some(card=>card.request_id===entry.request_id && card.rows.length > 0 && ['transaction','transactions'].includes(card.kind))}
+            {entry.role === 'assistant' ? (entry.content ? (
+              <NovaMarkdown content={entry.content} disabled={busy||loadingConversation||!!entry.streaming}
                   onStartPlanning={()=>{void send('我确认进入理财规划，请开始新的理财规划任务');}} onConversation={id=>{if(id===activeConversationId)body.current?.scrollTo({top:0,behavior:'smooth'});else void selectConversation(id);}} />) : null) : <p>{entry.content}</p>}
             {entry.role==='assistant'&&entry.content&&!entry.streaming&&<div className="nova-speech-controls">
               <button type="button" disabled={voiceBusy} onClick={()=>void toggleSpokenReply(entry,index)} aria-label={speech.active===(entry.request_id??`message-${index}`)?'停止朗读 NOVA 回复':'朗读 NOVA 回复'} aria-pressed={speech.active===(entry.request_id??`message-${index}`)}>
@@ -962,7 +960,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
             })[entry.details.grounding.status]}</small>}
             {visibleToolCalls(entry.details).map((call, callIndex) => <details key={callIndex}><summary>{TOOL_LABELS[call.name]}{!call.result.error ? '' : String(call.result.error).endsWith('_NO_CHANGE') ? '（无需修改）' : '（失败）'}</summary><p>{queryRecord(call)}</p></details>)}
             </div>}
-            {entry.role==='assistant'&&billResults.filter(card=>card.request_id===entry.request_id).map(card=><Suspense key={card.result_id} fallback={<p role="status">正在加载账单图表…</p>}><NovaBillResults card={card} onNavigate={onBillNavigate}/></Suspense>)}
+            {entry.role==='assistant'&&billResults.filter(card=>card.request_id===entry.request_id).sort((a,b)=>(a.position??0)-(b.position??0)).map(card=><Suspense key={card.result_id} fallback={<p role="status">正在加载账单图表…</p>}><NovaBillResults card={card} onNavigate={onBillNavigate}/></Suspense>)}
             {entry.role==='assistant'&&wealthViews.filter(view=>view.request_id===entry.request_id).sort((a,b)=>a.position-b.position).map(view=><Suspense key={view.view_id} fallback={<p role="status">正在加载产品详情…</p>}><NovaWealthProductView view={view}/></Suspense>)}
             {entry.role === 'assistant' && billActions.filter(card => positionFor('bill:'+card.action_id,card.request_id)===index).map(card => <NovaTaskSlot key={'bill:'+card.action_id} meta={metaFor('bill:'+card.action_id,card.title,'insights',card.status!=='pending')}><NovaBillCard key={card.action_id} card={card} disabled={busy || loadingConversation || queueBusy}
               onUpdated={updated => { if (billSession.current === updated.session_id) setBillActions(items => items.map(item => item.action_id === updated.action_id ? updated : item)); }} onActivity={onCardActivity} /></NovaTaskSlot>)}

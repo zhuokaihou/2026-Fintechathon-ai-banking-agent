@@ -25,6 +25,7 @@ async def decide(session_id:str, action_id:str, body:BillCardDecision,
 
 @router.get('/{session_id}/bill-results')
 async def result_cards(session_id:str, user=Depends(get_current_user), db:AsyncSession=Depends(get_db)):
+    """模型选择展示的账单只读卡片（收支概览、预算使用情况、现金流预测），恢复对话时按原快照显示。"""
     from ..services.bank import nova_bill_results
     from ..services.bank.nova_conversations import ConversationError
     from fastapi import HTTPException

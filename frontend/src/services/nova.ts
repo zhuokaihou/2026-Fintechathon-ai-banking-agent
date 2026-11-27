@@ -39,11 +39,12 @@ export type BillResultTarget = {
 };
 export type BillResultMetric = {label:string;amount_fen:number|null;text:string|null};
 export type BillResultChart = {title:string;type:'bar'|'line';series:{name:string;points:{label:string;value_fen:number;target?:BillResultTarget|null}[]}[]};
+/** 模型选择展示的账单只读卡片：收支概览、预算使用情况、现金流预测。 */
 export type NovaBillResult = {
-  version:1;result_id:string;request_id:string;kind:string;position?:number;title:string;summary:string;as_of:string;
+  version:1;result_id:string;request_id:string;kind:'analysis'|'budgets'|'cashflow';position?:number;title:string;summary:string;as_of:string;
   scope:string[];notices:string[];metrics:BillResultMetric[];charts:BillResultChart[];
   rows:{title:string;description:string;badge:string;metrics:BillResultMetric[];progress:number|null;target:BillResultTarget|null}[];
-  total:number|null;has_more:boolean;target:BillResultTarget;evidence_id:string;content_hash:string;compact_reply:boolean;
+  total:number|null;has_more:boolean;target:BillResultTarget;evidence_id:string;content_hash:string;
 };
 export type NovaTaskGraphNode = {
   id: string; goal: string; kind: 'query' | 'prepare' | 'answer' | 'clarify';
@@ -60,8 +61,8 @@ export type NovaTaskGraph = {
 export const getNovaTaskGraphs=(sessionId:string)=>apiClient.get<NovaTaskGraph[]>(`/nova/conversations/${sessionId}/task-graphs`).then(r=>r.data);
 /** 模型调用产品详情查询后自动展示的产品详情卡（非任务卡）。 */
 export type NovaWealthProductView = {view_id:string;request_id:string;position:number;product_id:string;product_version:number|null;name:string;period:'1m'|'3m'|'1y'};
-export const getNovaWealthViews=(sessionId:string)=>apiClient.get<NovaWealthProductView[]>(`/nova/conversations/${sessionId}/wealth-views`).then(r=>r.data);
 export const getNovaBillResults=(sessionId:string)=>apiClient.get<NovaBillResult[]>(`/nova/conversations/${sessionId}/bill-results`).then(r=>r.data);
+export const getNovaWealthViews=(sessionId:string)=>apiClient.get<NovaWealthProductView[]>(`/nova/conversations/${sessionId}/wealth-views`).then(r=>r.data);
 export type NovaPromptRequest = { id: string; text: string; context: NovaPageContext; userId: string };
 export type NovaBillAction = {
   action_id: string; request_id: string; session_id: string;

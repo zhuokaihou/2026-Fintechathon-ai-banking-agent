@@ -54,7 +54,7 @@ class BillResultCard(Strict):
     version: Literal[1] = 1
     result_id: str
     request_id: str
-    kind: str
+    kind: Literal['analysis','budgets','cashflow']
     position: int = Field(default=0, ge=0)
     title: str
     summary: str
@@ -69,4 +69,3 @@ class BillResultCard(Strict):
     target: BillResultTarget
     evidence_id: str
     content_hash: str
-    compact_reply: bool = False

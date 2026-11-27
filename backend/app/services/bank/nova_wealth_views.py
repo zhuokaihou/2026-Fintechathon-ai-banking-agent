@@ -6,7 +6,7 @@
 import hashlib
 from sqlalchemy import select
 from ...models.nova_wealth_view import NovaWealthViewORM as View
-from .nova_bill_results import owned
+from .nova_conversations import owned
 
 TOOL = 'get_wealth_product'
 PERIODS = {'1m', '3m', '1y'}

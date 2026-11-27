@@ -143,9 +143,7 @@ async def test_authenticated_http_sse_keep_model_reply_with_cards_and_history(db
         for result in (response.json(), events[-1]):
             # 模型正文原样返回，不被服务端证据块整体改写。
             assert result['reply'] == '模拟银行这笔消费为3.21元' and 'grounding' not in result
-            cards = result['bill_result_cards']
-            assert len(cards) == 1 and cards[0]['rows'][0]['metrics'][0]['amount_fen'] == 321
-            assert not cards[0]['compact_reply']
+            assert result['bill_result_cards'] == []
             history = await nova_conversations.get(db, 'U1', result['session_id'])
             assert history['messages'][-1]['content'] == result['reply']
         invalid = [{'page': 'home', 'user_id': 'U2'}, {'version': 2, 'page': 'home'},

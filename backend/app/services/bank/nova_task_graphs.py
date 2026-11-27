@@ -14,7 +14,7 @@ from ...models.nova_task_graph import NovaTaskGraphORM as Snapshot
 from ...models.nova_conversation import NovaConversationMessageORM
 from ..ai import task_graph
 from . import nova_conversations as conversations
-from .nova_bill_results import owned
+from .nova_conversations import owned
 
 SPACE_ROW = 'SPACE'
 # 续接执行中途中断（如页面关闭）后，超过这个时间的未完成认领可以被重新认领。

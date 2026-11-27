@@ -201,3 +201,11 @@ async def _remove_sessions(db: AsyncSession, user_id: str, session_ids: set[str]
         NovaAgentRuntimeORM.user_id==user_id))
     await db.execute(delete(NovaConversationORM).where(NovaConversationORM.user_id==user_id,
         NovaConversationORM.conversation_id.in_(session_ids)))
+
+
+async def owned(db, user_id, session_id):
+    """Raise unless the conversation exists and belongs to this user."""
+    from ...models.nova_conversation import NovaConversationORM
+    owner = await db.get(NovaConversationORM, session_id)
+    if owner is None or owner.user_id != user_id:
+        raise ConversationError()

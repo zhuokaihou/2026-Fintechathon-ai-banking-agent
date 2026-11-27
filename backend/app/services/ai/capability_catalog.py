@@ -19,7 +19,7 @@ _CAPABILITIES = (
         "operations": [],
     },
     {
-        "domain": "bills", "name": "账单与流水",
+        "domain": "bills", "name": "账单、预算与现金流",
         "queries": [
             {"tool": "get_bill_analysis", "description": "月度和年度收支、分类、趋势、上期比较及待核对提示", "skill": "bills"},
             {"tool": "list_transactions", "description": "已完成流水列表及筛选结果"},
@@ -27,18 +27,15 @@ _CAPABILITIES = (
             {"tool": "get_bill_catalog", "description": "本人商户、标签、分类规则及商户整理历史", "skill": "bills"},
             {"tool": "list_bill_anomalies", "description": "账单异常及核对状态", "skill": "bills"},
             {"tool": "preview_bill_merchant_change", "description": "商户归并或拆分的只读范围预览", "skill": "bills"},
-        ],
-        "operations": [{"tool": "manage_task_card", "description": "card_type=bill：生成、替换或撤销待本人确认的账单修改确认卡", "skill": "bills"}],
-    },
-    {
-        "domain": "planning", "name": "预算与现金流",
-        "queries": [
             {"tool": "get_budget_status", "description": "总预算、分类预算、已用金额及剩余额度", "skill": "bills"},
             {"tool": "list_recurring_records", "description": "周期收入、支出及订阅计划", "skill": "bills"},
             {"tool": "list_forecast_reviews", "description": "已保存预测与实际收支的复盘", "skill": "bills"},
             {"tool": "project_cashflow", "description": "未来储蓄现金流和指定假设下的情景估计", "skill": "bills"},
         ],
-        "operations": [],
+        "operations": [{"tool": "manage_task_card", "description": (
+            "card_type=bill：生成、替换或撤销待本人确认的账单修改确认卡，"
+            "可修改流水标签与消费分类、分类规则、月度总预算与分类预算（含预警比例）、"
+            "异常核对状态、周期收支计划及是否纳入预测、商户别名/归并/拆分，以及保存基准预测"), "skill": "bills"}],
     },
     {
         "domain": "contacts", "name": "联系人",

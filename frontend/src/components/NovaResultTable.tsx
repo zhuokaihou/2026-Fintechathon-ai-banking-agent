@@ -65,7 +65,7 @@ function columnRole(label: string, alignment?: CSSProperties['textAlign']): Colu
   return 'detail';
 }
 
-export function NovaMarkdownTable({ children, hasVerifiedTransactions = false }: { children?: ReactNode; hasVerifiedTransactions?: boolean }) {
+export function NovaMarkdownTable({ children }: { children?: ReactNode }) {
   const sections = Children.toArray(children).filter(isValidElement<TableElement['props']>);
   const header = tableElements(sections.find(section => section.type === 'thead')?.props.children, 'tr');
   const columns = tableElements(header?.[0]?.props.children, 'th');
@@ -105,8 +105,5 @@ export function NovaMarkdownTable({ children, hasVerifiedTransactions = false }:
       </td>;
     })}</tr>)}</tbody>
   </NovaResultTable>;
-  const isLedger = transaction && metas.some(index => timeMetadata.has(labels[index].split(/[（(]/, 1)[0]));
-  return hasVerifiedTransactions && isLedger
-    ? <details className="nova-result-evidence"><summary>查看原回复的流水表</summary>{table}</details>
-    : table;
+  return table;
 }
