@@ -25,6 +25,14 @@ TOOL_FAILED = {'error': 'TOOL_FAILED', 'message': '工具执行时出现异常�
 MAX_TOOL_CONTENT = 8000
 # 回答、追问和最终总结的输出上限。比较、分析类回答基于真实工具数据，篇幅明显长于普通答复。
 MAX_REPLY_TOKENS = 2000
+# 回答、追问和总结只要文字：模型照着前面节点的做法发出 finish_node 等调用时，接口会把调用标记当正文返回。
+TEXT_ONLY_RULE = '这一步只用文字作答，不要调用任何工具（包括 finish_node），也不要输出工具调用格式。'
+# 一轮对话（含规划、执行和总结）的时限。剩余时间不足 NODE_START_RESERVE 时不再开始新的节点，
+# 留给总结回复；已完成的步骤照常保存，未开始的步骤由用户说“继续”接着办。
+TURN_SECONDS = 90
+NODE_START_RESERVE = 35
+# 总结回复在时限前这么多秒必须结束，否则改用不依赖模型的状态说明，避免整轮超时报错。
+SUMMARY_MARGIN = 3
 
 FINISH_NODE = {'type': 'function', 'function': {
     'name': 'finish_node',
@@ -35,7 +43,9 @@ FINISH_NODE = {'type': 'function', 'function': {
                     '确认目标无法达成时，看到结果后调用 status=failed。服务端会核验后才结束节点：'
                     'query 节点需要已有成功的查询结果（零条匹配也算结果）；'
                     'prepare 节点需要本节点已生成或修改目标涉及的任务卡，卡上缺少的字段由本人补填。'
-                    '核验不通过时会返回原因，请继续推进。'),
+                    '核验不通过时会返回原因，请继续推进。'
+                    'status=failed 时 reason 会直接展示给用户：用日常用语说明这一项为什么没能办成，'
+                    '不要出现节点、工具、Schema、权限等内部术语。'),
     'parameters': {'type': 'object', 'additionalProperties': False, 'required': ['status', 'reason'],
                    'properties': {'status': {'type': 'string', 'enum': ['complete', 'failed']},
                                   'reason': {'type': 'string', 'maxLength': 300}}}}}
@@ -286,7 +296,7 @@ async def _related_cards_message(context: ToolContext, graph: dict, node: dict) 
 
 
 async def run(context: ToolContext, client, space: dict, catalog: dict, allowed: set[str],
-              messages: list[dict], on_event=None) -> dict:
+              messages: list[dict], on_event=None, *, deadline: float | None = None) -> dict:
     """Run the touched graphs as one conversation; the server holds the node cursor.
 
     `messages` is the turn's conversation. Every node appends to it: a marker naming the
@@ -316,8 +326,10 @@ async def run(context: ToolContext, client, space: dict, catalog: dict, allowed:
                 *[{'name': item['name'], 'result': item['result']} for item in prior]])
     await _save(context, space, on_event)
     # 打包这份任务执行之前的所有状态信息
+    import asyncio
     run_state = _Run(context=context, client=client, space=space, catalog=catalog, allowed=allowed,
-                     messages=messages, trace=trace, result=result, on_event=on_event)
+                     messages=messages, trace=trace, result=result, on_event=on_event,
+                     deadline=deadline if deadline is not None else asyncio.get_running_loop().time() + TURN_SECONDS)
     try:
         _sync_cards(space, await task_graph_status.card_states(context))
         await _save(context, space, on_event)
@@ -362,24 +374,72 @@ async def run(context: ToolContext, client, space: dict, catalog: dict, allowed:
     # 有步骤失败时不再只回一句笼统提示：仍由总结回复说明哪些完成、哪些失败及原因；总结也失败时按节点状态兜底。
     if not result['reply'] and len(called) == 1 and not failed:
         result['reply'] = called[0]['result'].get('trusted_reply') or ''
+    time_note = (TIME_LIMIT_NOTE if run_state.out_of_time else '')
     if not result['reply']:
         try:
-            with perf_timing.span("生成总结回复"):
-                result['reply'] = await reply_numbers.generate_checked(
-                    client, [*_flatten(messages), {'role': 'system', 'content':
-                    '依据本轮对话中的可信工具结果和任务图节点状态回答用户；未完成或等待本人确认的节点不能说已完成。'
-                    '已生成的任务卡若仍缺字段，说明请本人在卡片上补填。'
-                    '状态为 failed 的节点按其 error_reason 如实说明没能完成及原因，并告诉用户可以说“重试”；'
-                    '状态为 skipped 的节点说明因前置步骤未完成而没有执行。' + reply_numbers.NUMBER_RULE + '任务图：' +
-                    json.dumps(result['task_graphs'], ensure_ascii=False)}], max_tokens=MAX_REPLY_TOKENS,
-                    on_delta=_delta_sink(result, on_event), extra_sources=_trace_results(trace), stage='summary')
+            # 总结须在本轮时限前结束；来不及时改用不依赖模型的状态说明，而不是让整轮超时报错。
+            async with asyncio.timeout(max(run_state.remaining() - SUMMARY_MARGIN, 1)):
+                with perf_timing.span("生成总结回复"):
+                    result['reply'] = await reply_numbers.generate_checked(
+                        client, [*_flatten(messages), {'role': 'system', 'content':
+                        '依据本轮对话中的可信工具结果和任务图节点状态回答用户；未完成或等待本人确认的节点不能说已完成。'
+                        '已生成的任务卡若仍缺字段，说明请本人在卡片上补填。'
+                        '状态为 failed 的节点按其 error_reason 用日常用语如实说明没能完成及原因，'
+                        '并按其 next_step 告诉用户可以怎样继续；'
+                        '状态为 skipped 的节点说明因前置步骤未完成而没有执行。' + time_note +
+                        '不要使用节点、工具、Schema、权限等内部术语。' + TEXT_ONLY_RULE +
+                        reply_numbers.NUMBER_RULE + '任务图：' +
+                        json.dumps(result['task_graphs'], ensure_ascii=False)}], max_tokens=MAX_REPLY_TOKENS,
+                        on_delta=_delta_sink(result, on_event), extra_sources=_trace_results(trace), stage='summary')
         except reply_numbers.ReplyNumbersUngrounded:
             result['reply'] = _numbers_fallback(trace, result['task_graphs'])
+        except TimeoutError:
+            task_graph.logger.warning('NOVA graph summary reply ran out of time')
+            result['reply'] = _status_reply(result['task_graphs'], '这一轮处理时间较长，总结回复没来得及生成',
+                                            out_of_time=run_state.out_of_time)
         except LLMError as error:
             # 业务步骤已按任务图执行并保存；这里只是总结回复没能生成，不能说成任务状态异常。
             task_graph.logger.warning('NOVA graph summary reply unavailable: %s', error.code)
-            result['reply'] = _status_reply(result['task_graphs'], user_reason(error.code) + '，总结回复没能生成')
+            result['reply'] = _status_reply(result['task_graphs'], user_reason(error.code) + '，总结回复没能生成',
+                                            out_of_time=run_state.out_of_time)
+    elif run_state.text_replied and (run_state.since_text or run_state.out_of_time):
+        await _follow_up(run_state, result, client, messages, trace, on_event, time_note)
     return result
+
+
+async def _follow_up(run_state, result: dict, client, messages: list[dict], trace: list[dict], on_event,
+                     time_note: str) -> None:
+    """回答步骤写完之后，又有步骤执行（建卡、失败）或尚未开始：在回答后补一段说明，避免漏报。"""
+    import asyncio
+    later = {(node['id']) for node in run_state.since_text}
+    view = [{**graph, 'nodes': [node for node in graph['nodes']
+                                if node['id'] in later or node['status'] in {'blocked', 'planned', 'skipped'}]}
+            for graph in result['task_graphs']]
+    view = [graph for graph in view if graph['nodes']]
+    if not view:
+        return
+    try:
+        async with asyncio.timeout(max(run_state.remaining() - SUMMARY_MARGIN, 1)):
+            with perf_timing.span("补充说明后续步骤"):
+                text = await reply_numbers.generate_checked(
+                    client, [*_flatten(messages), {'role': 'assistant', 'content': result['reply']},
+                    {'role': 'system', 'content':
+                    '上面的回答已经发给用户，不要重复。用一小段话补充说明下面这些步骤的情况：'
+                    '已生成的任务卡说明在等本人补填或确认；状态为 failed 的按 error_reason 说明原因并按 next_step 说明怎样继续；'
+                    '状态为 blocked、skipped 的说明在等前置步骤或因前置步骤未完成而没有执行。' + time_note +
+                    '不要使用节点、工具、Schema、权限等内部术语。' + TEXT_ONLY_RULE + reply_numbers.NUMBER_RULE +
+                    '这些步骤：' + json.dumps(view, ensure_ascii=False)}], max_tokens=MAX_REPLY_TOKENS,
+                    on_delta=_delta_sink(result, on_event, '\n\n'), extra_sources=_trace_results(trace),
+                    stage='summary')
+    except (reply_numbers.ReplyNumbersUngrounded, LLMError, TimeoutError) as error:
+        task_graph.logger.warning('NOVA graph follow-up summary unavailable: %s', getattr(error, 'code', type(error).__name__))
+        text = _status_reply(view, None, out_of_time=run_state.out_of_time)
+    if text:
+        result['reply'] += '\n\n' + text
+
+
+TIME_LIMIT_NOTE =('本轮处理时间已到上限：状态为 planned 的节点还没有开始，不是失败；'
+                   '告诉用户这些事项尚未办理，说“继续”即可接着办。')
 
 
 STATUS_LABELS = {
@@ -389,19 +449,23 @@ STATUS_LABELS = {
 }
 
 
-def _status_reply(graphs: list[dict], reason: str | None = None) -> str:
-    """不依赖模型的兜底回复：如实列出各步骤的状态与失败原因，只汇报状态，不推断用户意图。"""
-    lines, retry = [], False
+def _status_reply(graphs: list[dict], reason: str | None = None, *, out_of_time: bool = False) -> str:
+    """不依赖模型的兜底回复：如实列出各步骤的状态、失败原因和继续办法，只汇报状态，不推断用户意图。"""
+    lines, retry, paused = [], False, False
     for graph in graphs or []:
         for node in graph.get('nodes') or []:
             status = node.get('status')
             label = STATUS_LABELS.get(status, status or '状态未知')
-            if status == 'failed' and node.get('error_reason'):
-                label += f'（{node["error_reason"]}）'
+            if status == 'planned' and out_of_time:
+                label, paused = '本轮时间不够，尚未开始', True
+            if status == 'failed':
+                label += ''.join(f'（{text}）' for text in (node.get('error_reason'), node.get('next_step')) if text)
             retry = retry or status in {'failed', 'skipped'}
             lines.append(f'- {node.get("goal") or node.get("id")}：{label}')
     head = (reason + '。' if reason else '') + ('各步骤的情况如下：' if lines else '')
-    tail = '\n\n未能完成的步骤可以说“重试”再试一次；已生成的任务卡以卡片上的内容为准。' if retry else ''
+    tail = ''.join([
+        '\n\n尚未开始的事项，说“继续”即可接着办。' if paused else '',
+        '\n\n未能完成的步骤可以说“重试”再试一次；已生成的任务卡以卡片上的内容为准。' if retry else ''])
     return (head + ('\n' + '\n'.join(lines) if lines else '') + tail).strip() or \
         '这一轮没能完成，请稍后重试。'
 
@@ -462,15 +526,31 @@ NODE_ERROR_REASONS = {
     'NODE_EMPTY_REPLY': '模型没有给出回答',
     'GRAPH_TOOL_NOT_ALLOWED': '调用了这一步不允许的工具',
     'GRAPH_EXECUTION_STOPPED': '执行中途出现异常，已停止',
+    'GRAPH_NODE_ERROR': '这一步处理时出现异常',
     'REPEATED_TOOL_ERROR': '同一类错误反复出现，已停止重试',
 }
+# 这些原因换个时间重试通常就能成功；其余原因重试前最好换个说法或改走页面办理。
+_TRANSIENT_NODE_ERRORS = {'GRAPH_NODE_ERROR', 'GRAPH_EXECUTION_STOPPED'}
+
+
+def _next_step(node: dict) -> str:
+    """失败步骤给用户的继续办法：先用已生成的卡片，其次重试或单独再说一次，最后去业务页面手动办理。"""
+    from .llm.errors import error_category
+    code = node.get('error')
+    pages = '、'.join(dict.fromkeys(node.get('domain_names') or []))
+    page = f'，或到「{pages}」业务页面手动办理' if pages else ''
+    retry = ('稍后说“重试”再试一次' if code in _TRANSIENT_NODE_ERRORS or error_category(code) == 'transient'
+             else '换个说法把这一项单独再说一次')
+    head = '已生成的任务卡可以直接在卡片上补填或确认；也可以' if node.get('task_ids') else '可以'
+    return f'{head}{retry}{page}'
 
 
 def _fail(node: dict, code: str) -> None:
-    """把节点标为失败，并记下错误码和给用户看的原因（总结回复与兜底回复据此如实说明）。"""
+    """把节点标为失败，并记下错误码、给用户看的原因和继续办法（总结回复与兜底回复据此如实说明）。"""
     node['status'] = 'failed'
     node['error'] = code
     node['error_reason'] = NODE_ERROR_REASONS.get(code) or user_reason(code)
+    node['next_step'] = _next_step(node)
 
 
 def _reply_failure(error: LLMError) -> str:
@@ -482,27 +562,55 @@ def _reply_failure(error: LLMError) -> str:
 class _Run:
     """State of one turn's execution: the shared conversation and the node cursor."""
 
-    def __init__(self, *, context, client, space, catalog, allowed, messages, trace, result, on_event):
+    def __init__(self, *, context, client, space, catalog, allowed, messages, trace, result, on_event,
+                 deadline: float):
         self.context, self.client, self.space = context, client, space
         self.catalog, self.allowed, self.messages = catalog, allowed, messages
         self.trace, self.result, self.on_event = trace, result, on_event
+        self.deadline = deadline
+        self.out_of_time = False
+        # 回答节点写过回复后，之后执行的查询、办理步骤：最终回复要补充说明它们的情况。
+        self.text_replied = False
+        self.since_text: list[dict] = []
         self.loaded_skills: set[str] = set()
         self.active: list[dict] = []
 
     async def save(self) -> None:
         await _save(self.context, self.space, self.on_event)
 
+    def remaining(self) -> float:
+        import asyncio
+        return self.deadline - asyncio.get_running_loop().time()
+
     async def graph(self, graph: dict) -> None:
-        """Advance one graph until no node is ready. Independent ready queries run side by side."""
+        """Advance one graph until no node is ready. Independent ready queries run side by side.
+
+        Near the turn's time limit no new node starts; one node's unexpected error fails only that
+        node (and, through dependencies, what waits on it) instead of stopping unrelated steps.
+        """
         while True:
             ready = _ready_all(graph)
             if not ready:
                 return
+            if self.remaining() < NODE_START_RESERVE:
+                self.out_of_time = True
+                return
             queries = [node for node in ready if node['kind'] == 'query']
-            if len(queries) > 1:
-                await self.parallel_queries(graph, queries)
-                continue
-            await self.node(graph, ready[0])
+            batch = queries if len(queries) > 1 else [ready[0]]
+            try:
+                if len(batch) > 1:
+                    await self.parallel_queries(graph, batch)
+                else:
+                    await self.node(graph, batch[0])
+            except Exception:
+                task_graph.logger.exception('NOVA graph node failed unexpectedly')
+                await self.context.db.rollback()
+                for node in batch:
+                    if node.get('status') == 'planned':
+                        _fail(node, 'GRAPH_NODE_ERROR')
+                self.active = []
+                await self.save()
+            self.since_text.extend(node for node in batch if node['kind'] not in {'answer', 'clarify'})
 
     async def node(self, graph: dict, node: dict) -> None:
         with perf_timing.span(f"节点 {node['kind']}:{node['id']}"):
@@ -529,8 +637,9 @@ class _Run:
         self.active = []
 
     async def text_node(self, graph: dict, node: dict) -> None:
-        instruction = ('回答当前节点的目标，只依据本轮可信工具结果。' if node['kind'] == 'answer' else
-                       '针对当前节点提出一个明确的澄清问题，不声称已办理业务。') + reply_numbers.NUMBER_RULE
+        instruction = (('回答当前节点的目标，只依据本轮可信工具结果。' if node['kind'] == 'answer' else
+                        '针对当前节点提出一个明确的澄清问题，不声称已办理业务。') + TEXT_ONLY_RULE
+                       + reply_numbers.NUMBER_RULE)
         marker = _node_marker(graph, node)
         related = await _related_cards_message(self.context, graph, node)
         try:
@@ -547,6 +656,7 @@ class _Run:
                                       graph['graph_id'], node['id'], error.code)
             _fail(node, error.code)
             self.result['reply'] += ('\n\n' if self.result['reply'] else '') + _reply_failure(error)
+            self.text_replied, self.since_text = True, []
             return
         if not text:
             _fail(node, 'NODE_EMPTY_REPLY')
@@ -554,6 +664,7 @@ class _Run:
         node['reply'] = text
         self.messages.extend([marker, {'role': 'assistant', 'content': text}])
         self.result['reply'] += ('\n\n' if self.result['reply'] else '') + text
+        self.text_replied, self.since_text = True, []
         node['status'] = 'done' if node['kind'] == 'answer' else 'waiting_user'
 
     async def parallel_queries(self, graph: dict, nodes: list[dict]) -> None:
@@ -669,7 +780,11 @@ class _Run:
                     value = {'error': 'GRAPH_TOOL_NOT_ALLOWED'}
                     _fail(node, 'GRAPH_TOOL_NOT_ALLOWED')
                 elif read_only_card and name == CARD_TOOL and arguments.get('action') != 'read':
-                    value = {'error': 'CARD_READ_ONLY', 'message': '本节点只能读取任务卡；新建或修改任务卡属于 prepare 节点。'}
+                    value = {'error': 'CARD_READ_ONLY', 'message': (
+                        '本节点只能读取任务卡，不能新建或修改。'
+                        + ('本节点所属业务在对话中没有可新建的任务卡；目标需要办理时，调用 finish_node(status=failed)，'
+                           '用日常用语说明这一项暂时无法在对话中办理。' if node['kind'] == 'prepare' else
+                           '新建或修改任务卡属于 prepare 节点。'))}
                 elif (name == CARD_TOOL and arguments.get('action') != 'read'
                       and arguments.get('card_type') is not None and arguments.get('card_type') not in card_types):
                     value = {'error': 'CARD_TYPE_NOT_IN_NODE', 'message': '本节点只能新建或修改这些类型的任务卡：'
@@ -763,6 +878,7 @@ class _Run:
             node['status'] = 'failed'
             node['error'] = 'NODE_REPORTED_FAILED'
             node['error_reason'] = str(arguments.get('reason') or '目标无法达成')[:300]
+            node['next_step'] = _next_step(node)
             return {'accepted': True, 'status': 'failed'}
         if not any(_settled(item['result']) for item in node_results):
             return {'accepted': False, 'reason': '本节点还没有成功的工具结果，请继续调用工具。'}

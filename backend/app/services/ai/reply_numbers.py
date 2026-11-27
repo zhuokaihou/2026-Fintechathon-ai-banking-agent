@@ -29,8 +29,10 @@ RULE_ID = 'reply-numbers-v1'
 MAX_REWRITES = 2
 
 NUMBER_RULE = ('回复中的金额、比例、卡号尾号等数字必须照抄本轮工具结果或任务卡中的原值，不要自行改写、换算错位或估算；'
-               '由多个数计算得出的数字（差额、比例等），在该数字前写出算式，例如“10,000.00 − 25.00 = 9,975.00 元”；'
-               '工具结果里没有、也算不出的数字不要写。')
+               '正文只写结果，不写计算过程。由多个数计算得出的数字（合计、差额、比例等），紧跟在该数字后面用〔计算：算式〕标注，'
+               '例如“剩余 9,975.00 元〔计算：10,000.00 − 25.00 = 9,975.00〕。”，一条算式一个标注，标注里不要写句号或分号；'
+               '标注只用于服务端核对，发给用户前会删除。工具结果里没有、也算不出的数字不要写。')
+CALC_NOTE_RULE = '由多个数计算得出的数字，紧跟其后用〔计算：算式〕标注（发给用户前会删除），正文不写计算过程'
 
 _NUM = r'(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?'
 _MONEY_PREFIX = re.compile(rf'¥\s*(?P<num>-?{_NUM})\s*(?P<mag>万|亿)?(?:\s*(?:元|块))?')
@@ -39,7 +41,8 @@ _PERCENT = re.compile(rf'(?<![\d.,])(?P<num>-?{_NUM})\s*%')
 _TAIL = re.compile(r'(?:尾号|末四位|\*{2,}|•{2,})\s*(?P<tail>\d{4})(?!\d)')
 _OPERAND = rf'¥?\s*{_NUM}\s*(?:万|亿)?\s*(?:元|块|分)?\s*%?'
 _OP = r'[+\-×xX*÷/]'
-_FORMULA = re.compile(rf'(?<![\d.,])(?:{_OPERAND})(?:\s*{_OP}\s*(?:{_OPERAND}))+\s*[=≈]\s*(?:{_OPERAND})')
+# 数字可以带正负号（浮亏 −440.95、盈利 +0.19%）：第一个数、运算符之后的数和等号后的结果前都允许出现。
+_FORMULA = re.compile(rf'(?<![\d.,])[+\-]?(?:{_OPERAND})(?:\s*{_OP}\s*[+\-]?(?:{_OPERAND}))+\s*[=≈]\s*[+\-]?(?:{_OPERAND})')
 _TOKEN = re.compile(rf'(?P<op>{_OP})|(?P<eq>[=≈])|(?P<operand>¥?\s*(?P<num>{_NUM})\s*(?P<mag>万|亿)?\s*(?P<unit>元|块|分)?\s*(?P<pct>%)?)')
 _SOURCE_NUM = re.compile(rf'-?{_NUM}')
 _BOUNDARY = re.compile(r'[。！？!?；;\n]')
@@ -62,6 +65,49 @@ _EMPHASIS = re.compile(r'(?<!\*)\*\*(?!\*)|(?<!_)__(?!_)|`')
 def _plain(text: str) -> str:
     """核验用的纯文本：只用于识别数字和算式，不改动发给用户的回复。"""
     return _EMPHASIS.sub('', _normalize(text))
+
+
+# 只要求写文字时，模型偶尔仍按原生格式“调用工具”（如 DeepSeek 的 <｜｜DSML｜｜ calls>、<｜tool▁calls▁begin｜>），
+# 接口会把这段标记当成正文返回。它不是给用户看的内容：识别后让模型重写，仍有则去掉。
+_TOOL_MARKUP = re.compile(r'<\s*/?\s*\|+\s*(?:DSML|tool[▁_]calls?[▁_](?:begin|end)|tool[▁_]call[▁_](?:begin|end)|tool[▁_]sep)\b'
+                          r'[^>]*>')
+
+
+def has_tool_markup(text: str) -> bool:
+    return bool(_TOOL_MARKUP.search(unicodedata.normalize('NFKC', text)))
+
+
+def strip_tool_markup(text: str) -> str:
+    """去掉从第一个到最后一个工具调用标记之间的整段（含其中的参数），保留前后的正文。"""
+    plain = unicodedata.normalize('NFKC', text)
+    marks = list(_TOOL_MARKUP.finditer(plain))
+    if not marks:
+        return text
+    return (plain[:marks[0].start()].rstrip() + '\n' + plain[marks[-1].end():].lstrip()).strip()
+
+
+MARKUP_PROBLEM_KIND = 'markup'
+
+
+# 计算过程只给核验器看：〔计算：…〕标注在发给用户前删除；仍写在正文里的算式只保留等号后的结果。
+_CALC_NOTE = re.compile(r'[ \t]*[〔【]\s*计算\s*[:：][^〔〕【】\n]*[〕】]')
+_RAW_SIGN = r'[+\-−－]?'
+_RAW_OPERAND = rf'(?:\*\*)?{_RAW_SIGN}{_OPERAND}(?:\*\*)?'
+# 第一个数前的 ** 不算进算式：整条加粗（**a ÷ b = c**）时保留开头的 **，替换后仍是 **c**。
+_VISIBLE_FORMULA = re.compile(
+    rf'(?<![\d.,]){_RAW_SIGN}{_OPERAND}(?:\*\*)?(?:\s*[+\-−－×xX*÷/]\s*{_RAW_OPERAND})+\s*[=≈＝]\s*'
+    rf'(?P<result>{_RAW_OPERAND})')
+
+
+def hide_calculations(text: str) -> str:
+    """发给用户的文字：去掉计算标注，正文里的算式换成它的结果。核验在此之前、按含算式的原文进行。"""
+    text = _CALC_NOTE.sub('', text)
+    return _VISIBLE_FORMULA.sub(lambda match: match['result'].strip(), text)
+
+
+def _open_calc_note(text: str) -> bool:
+    """标注还没写完（流式分句时，标注里意外出现了句末标点）：先不推送，以免把半截标注发出去。"""
+    return text.count('〔') + text.count('【') > text.count('〕') + text.count('】')
 
 
 def _decimal(raw: str) -> Decimal | None:
@@ -91,6 +137,8 @@ class Problem:
 
     def line(self) -> str:
         where = f'“{self.context}”'
+        if self.reason == 'tool_markup':
+            return '- 回复中出现了工具调用标记：这一步只能用文字回答，不要调用任何工具（包括 finish_node）'
         if self.reason == 'formula_operand':
             return f'- 算式中的数字：{where}里的算式 {self.raw} 中，{self.subject} 未能与{SOURCES}中的数值对应'
         if self.reason == 'formula_result':
@@ -343,31 +391,42 @@ class Checker:
     def _formula(self, raw: str) -> tuple[str, str] | None:
         """None when the formula holds; otherwise (reason, the number that did not match)."""
         items, ops, result, after_eq = [], [], None, False
+        # expect：下一个应当出现数字；此时出现的 “-”“+” 是正负号，不是加减法。
+        expect, negative, signed = True, False, False
         unparsable = ('formula_unparsable', '')
         for token in _TOKEN.finditer(raw):
             if token['eq']:
-                after_eq = True
+                after_eq, expect, negative, signed = True, True, False, False
                 continue
             if token['op']:
+                if expect and token['op'] in '+-' and not signed:
+                    negative, signed = token['op'] == '-', True
+                    continue
+                if expect:
+                    return unparsable
                 if not after_eq:
                     ops.append(token['op'])
+                expect = True
                 continue
             parsed = _amount(token['num'], token['mag'], token['unit'])
             if parsed is None:
                 return unparsable
             value, quantum = parsed
+            sign = -1 if negative else 1
+            expect, negative, signed = False, False, False
             if token['pct']:
                 value, quantum = value / _HUNDRED, quantum / _HUNDRED
             if after_eq:
-                result = (value, quantum, bool(token['pct']), token['operand'].strip())
+                result = (sign * value, quantum, bool(token['pct']), token['operand'].strip())
                 break
+            # 依据按绝对值核对（负号不改变数字出处）；免查的小整数也按绝对值判断，负数不能借此绕过核对。
             constant = (not token['unit'] and not token['mag'] and not token['pct'] and '.' not in token['num']
                         and value <= 1000)   # counts and periods such as "÷ 3" or "× 12"
             grounded = (self._grounded(value * _HUNDRED, quantum * _HUNDRED, False) if token['pct']
                         else self._grounded(value, quantum, True))
             if not constant and not grounded:
                 return 'formula_operand', token['operand'].strip()
-            items.append(value)
+            items.append(sign * value)
         if result is None or len(items) != len(ops) + 1:
             return unparsable
         computed = _evaluate(items, ops)
@@ -416,8 +475,16 @@ def _formula_results(text: str, checker: Checker) -> list[Decimal]:
     return scout.derived[len(checker.derived):]
 
 
+def _markup_problems(text: str) -> list[Problem]:
+    return [Problem(MARKUP_PROBLEM_KIND, '工具调用标记', '', reason='tool_markup')] if has_tool_markup(text) else []
+
+
 def check_text(text: str, pool: Pool, checker: Checker | None = None) -> list[Problem]:
-    checker, problems = checker or Checker(pool), []
+    """回复里的数字核对；出现工具调用标记时另报一处问题，数字按去掉标记后的正文核对。"""
+    markup = _markup_problems(text)
+    if markup:
+        text = strip_tool_markup(text)
+    checker, problems = checker or Checker(pool), markup
     checker.derived.extend(_formula_results(text, checker))
     for segment in segments(text):
         problems.extend(checker.check(segment))
@@ -436,8 +503,8 @@ def segments(text: str) -> list[str]:
 
 def correction(problems: list[Problem]) -> str:
     lines = '\n'.join(problem.line() for problem in problems[:12])
-    return ('回复核验未通过：以下数字没能核对一致，不能发给用户：\n' + lines +
-            '\n请自行核对这些数字的来源和计算后修正；由多个数计算得出的数字，在该数字前写出算式；'
+    return ('回复核验未通过：以下内容没能核对一致，不能发给用户：\n' + lines +
+            '\n请自行核对这些数字的来源和计算后修正；' + CALC_NOTE_RULE + '；'
             '工具结果里没有、也算不出的数字不要写。请重新输出完整回复，不要提及这次核验。')
 
 
@@ -464,11 +531,12 @@ class SentenceGate:
             # Check on a copy: a held sentence is re-checked in finish() together with the rest.
             trial = Checker(self.checker.pool)
             trial.derived, trial.mentioned = list(self.checker.derived), list(self.checker.mentioned)
-            if trial.check(segment):
+            # 工具调用标记本身没有数字，必须单独拦下，否则会逐行推给前端。
+            if has_tool_markup(segment) or _open_calc_note(segment) or trial.check(segment):
                 self.held = True
                 return
             self.checker.check(segment)
-            await self.on_delta(segment)
+            await self.on_delta(hide_calculations(segment))
             self.pos = match.end()
 
     async def finish(self, text: str) -> list[Problem]:
@@ -479,9 +547,10 @@ class SentenceGate:
         rest = text[self.pos:]
         found = check_text(rest, self.checker.pool, self.checker)
         if found:
+            # 已推送的部分保留；含标记或数字没对上的剩余部分不推送，由调用方重写或去掉。
             return found
         if rest:
-            await self.on_delta(rest)
+            await self.on_delta(hide_calculations(rest))
         return []
 
 
@@ -508,7 +577,8 @@ async def generate_checked(client, messages: list[dict], *, max_tokens: int, on_
 
     Only the first attempt streams, sentence by sentence after each passes. Rewrites are not
     streamed; the caller's final-reply reconciliation resets the client to the accepted text.
-    Raises ReplyNumbersUngrounded when no attempt passes.
+    When no attempt passes, the last attempt is returned with only its failing sentences removed
+    (see redact); raises ReplyNumbersUngrounded when nothing but those sentences was written.
     """
     pool = build_pool(messages, list(extra_sources))
     attempt_messages, first_problems, problems = messages, [], []
@@ -526,11 +596,66 @@ async def generate_checked(client, messages: list[dict], *, max_tokens: int, on_
         if not problems:
             if attempt:
                 _audit(stage, attempt + 1, first_problems, 'rewritten')
-            return text
+            return hide_calculations(text)
         first_problems = first_problems or problems
         debug_trace.record('reply_number_check', {'stage': stage, 'attempt': attempt + 1,
                                                   'problems': [problem.line() for problem in problems]})
         attempt_messages = [*messages, {'role': 'assistant', 'content': text},
                             {'role': 'system', 'content': correction(problems)}]
+    # 重写用完仍不合格：先去掉工具调用标记，再只去掉数字没对上的句子，保留其余已核对的内容。
+    body = strip_tool_markup(text)
+    if not body.strip():
+        from .llm import LLMError
+        _audit(stage, MAX_REWRITES + 1, problems, 'fallback')
+        raise LLMError('MODEL_RESPONSE_INVALID')
+    kept = redact(body, pool)
+    if kept is not None:
+        _audit(stage, MAX_REWRITES + 1, problems, 'redacted')
+        debug_trace.record('reply_number_redacted', {'stage': stage, 'removed': [p.line() for p in problems]})
+        return hide_calculations(kept)
     _audit(stage, MAX_REWRITES + 1, problems, 'fallback')
     raise ReplyNumbersUngrounded(problems)
+
+
+UNVERIFIED_NOTE = '（这里的数字没能核对一致，已省略，请以任务卡或业务页面为准。）'
+
+
+def redact(text: str, pool: Pool) -> str | None:
+    """去掉数字没能核对一致的句子，每处换成一句说明；表格里的行直接省略并在表后说明。
+
+    去掉一句可能让后文失去依据（例如后文引用了它的算式结果），因此反复核验直到全文通过。
+    除说明外没有剩下实际内容时返回 None，由调用方改用其他兜底。
+    """
+    parts = segments(text)
+    removed: set[int] = set()
+    for _ in range(len(parts) + 1):
+        kept = [part for index, part in enumerate(parts) if index not in removed]
+        checker = Checker(pool)
+        checker.derived.extend(_formula_results(''.join(kept), checker))
+        failing = {index for index, part in enumerate(parts)
+                   if index not in removed and checker.check(part)}
+        if not failing:
+            break
+        removed |= failing
+    else:
+        return None
+    if not removed:
+        return text
+    out, table_dropped, last_note = [], False, False
+    for index, part in enumerate(parts):
+        if index not in removed:
+            out.append(part)
+            last_note = False
+            continue
+        if part.lstrip().startswith('|'):
+            table_dropped = True
+            continue
+        if not last_note:
+            out.append(UNVERIFIED_NOTE + ('\n' if part.endswith('\n') else ''))
+            last_note = True
+    body = ''.join(out).strip()
+    if table_dropped:
+        body += '\n\n' + UNVERIFIED_NOTE.strip('（）')
+    if not body.replace(UNVERIFIED_NOTE, '').replace(UNVERIFIED_NOTE.strip('（）'), '').strip():
+        return None
+    return body

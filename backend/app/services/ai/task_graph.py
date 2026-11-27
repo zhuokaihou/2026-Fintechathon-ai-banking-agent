@@ -429,6 +429,59 @@ def space_context(space: dict) -> list[dict]:
     return [_graph_context(graph) for graph in reversed(space['graphs']) if resumable(graph)]
 
 
+def _dropped_item(item) -> str:
+    goal = item.get("goal") if isinstance(item, dict) else None
+    if isinstance(goal, str) and goal.strip():
+        return f"“{goal.strip()[:60]}”这一项没能安排（规划结果格式不合规）"
+    return "有一项任务没能安排（规划结果格式不合规）"
+
+
+def _salvage(raw) -> tuple["SpaceDelta | None", list[str]]:
+    """修正轮输出仍不合规时，按节点逐个校验：合规的保留，不合规或超出数量上限的单独放弃。
+
+    只做结构校验，不改写模型给出的任何字段；放弃的条目如实列出，由回复告知用户。
+    """
+    if not isinstance(raw, str):
+        return None, []
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None, []
+    if not isinstance(data, dict):
+        return None, []
+    dropped: list[str] = []
+
+    def keep(items, model):
+        kept = []
+        for item in items if isinstance(items, list) else []:
+            try:
+                parsed = model.model_validate(item)
+            except ValidationError:
+                dropped.append(_dropped_item(item))
+                continue
+            if len(kept) >= MAX_NODES:
+                dropped.append(_dropped_item(item))
+                continue
+            kept.append(parsed)
+        return kept
+
+    new_nodes, node_updates = keep(data.get("new_nodes"), SpaceNode), keep(data.get("node_updates"), NodeUpdate)
+    continue_graphs = [item for item in data.get("continue_graphs") or [] if isinstance(item, str)][:4]
+    changes = bool(new_nodes or node_updates or continue_graphs)
+    rationale, clarification = data.get("rationale"), data.get("clarification")
+    try:
+        delta = SpaceDelta(
+            continue_graphs=continue_graphs, node_updates=node_updates, new_nodes=new_nodes,
+            clarification=clarification[:300] if isinstance(clarification, str) and not changes else None,
+            direct_reply=data.get("direct_reply") is True and not changes,
+            rationale=rationale[:200] if isinstance(rationale, str) else "")
+    except ValidationError:
+        return None, dropped
+    if not (changes or delta.clarification or delta.direct_reply):
+        return None, dropped
+    return delta, dropped
+
+
 async def update(client, messages: list[dict], catalog: dict, space: dict,
                  request_id: str | None) -> tuple[dict | None, str | None, bool]:
     """One structured delta call plus one repair round.
@@ -441,6 +494,7 @@ async def update(client, messages: list[dict], catalog: dict, space: dict,
         if (open_graphs := space_context(space)) else
         "目前没有未结束的任务图；本轮涉及业务时新建任务图，不涉及任务时填写 direct_reply。")}]
     for attempt in range(2):
+        salvaged: list[str] = []
         try:
             # 调用模型，输出如何修改当前的space
             delta = (await client.generate_structured(messages=prompt, schema=SpaceDelta,
@@ -452,11 +506,17 @@ async def update(client, messages: list[dict], catalog: dict, space: dict,
             debug_trace.record("task_space_error", {"error": code, "detail": detail})
             if code != "MODEL_SCHEMA_INVALID":
                 return None, None, False
-            prompt = [*prompt, {"role": "system", "content": (
-                "任务空间更新不符合输出格式" + (f"：{detail}" if detail else "") + "。"
-                "请按 schema 修正后重新输出，不要添加额外字段；"
-                f"本轮新增节点最多 {MAX_NODES} 个，超出时把同一业务里连续的查询与办理合并为一个节点。")}]
-            continue
+            if attempt == 0:
+                prompt = [*prompt, {"role": "system", "content": (
+                    "任务空间更新不符合输出格式" + (f"：{detail}" if detail else "") + "。"
+                    "请按 schema 修正后重新输出，不要添加额外字段；"
+                    f"本轮新增节点最多 {MAX_NODES} 个，超出时把同一业务里连续的查询与办理合并为一个节点。")}]
+                continue
+            # 修正轮仍不合规：逐个节点校验，保留合规的节点照常办理，只放弃不合规的几项。
+            delta, salvaged = _salvage(getattr(error, "raw_output", None))
+            if delta is None:
+                return None, None, False
+            debug_trace.record("task_space_salvaged", {"dropped": salvaged})
         if not isinstance(delta, SpaceDelta):
             return None, None, False
         updated, errors = apply(space, delta, catalog, request_id)
@@ -465,11 +525,14 @@ async def update(client, messages: list[dict], catalog: dict, space: dict,
             # updated:更新后的space，clarification:不知道怎么更新时向用户发出的提问
             if delta.direct_reply:
                 return None, None, True
+            if updated is not None and salvaged:
+                updated['dropped'] = [*updated.get('dropped', []), *salvaged]
             return updated, delta.clarification if updated is None else None, False
         if attempt == 1:
             # After the repair round, keep the valid operations and drop only the invalid ones.
             updated, _ = apply(space, delta, catalog, request_id, lenient=True)
             if updated is not None:
+                updated['dropped'] = [*updated.get('dropped', []), *salvaged]
                 debug_trace.record("task_space_partial", {"dropped": updated['dropped']})
                 return updated, None, False
             return None, None, False

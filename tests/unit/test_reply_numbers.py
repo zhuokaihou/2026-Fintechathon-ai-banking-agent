@@ -210,5 +210,120 @@ async def test_streaming_holds_a_sentence_until_a_later_formula_grounds_it():
                 {'role': 'system', 'content': '工具返回资料：' + json.dumps(LOSS)}]
     reply = '浮亏 ¥440.95（约**4.22%**）。计算：440.95 ÷ 10,448.72 ≈ **4.22%**。'
     client = ScriptedClient(reply)
-    assert await rn.generate_checked(client, messages, max_tokens=100, on_delta=on_delta) == reply
-    assert ''.join(pushed) == reply and len(client.calls) == 1
+    # 核验按含算式的原文进行；发给用户的文字只保留结果。
+    shown = '浮亏 ¥440.95（约**4.22%**）。计算：**4.22%**。'
+    assert await rn.generate_checked(client, messages, max_tokens=100, on_delta=on_delta) == shown
+    assert ''.join(pushed) == shown and len(client.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_exhausted_rewrites_drop_only_the_unverified_sentence():
+    reply = '可用余额合计 54,967.00 元。另有 12,345.00 元待到账。其余账户正常。'
+    client = ScriptedClient(*[reply] * (rn.MAX_REWRITES + 1))
+    with execution(subject_user_id='U-NUM') as audit:
+        text = await rn.generate_checked(client, context_messages(), max_tokens=100)
+        events = [e for e in audit.pending if e['action'] == 'answer.number_check']
+    assert text == '可用余额合计 54,967.00 元。' + rn.UNVERIFIED_NOTE + '其余账户正常。'
+    assert events[0]['outcome'] == 'redacted'
+
+
+def test_redact_drops_table_rows_and_rechecks_dependent_sentences():
+    source = pool(OVERVIEW)
+    table = '| 账户 | 可用 |\n|---|---|\n| 8842 | 44,967.00 元 |\n| 9999 | 77,777.00 元 |\n'
+    assert rn.redact(table + '以上为可用金额。', source) == (
+        '| 账户 | 可用 |\n|---|---|\n| 8842 | 44,967.00 元 |\n以上为可用金额。\n\n' + rn.UNVERIFIED_NOTE.strip('（）'))
+    # 后一句引用的算式在被去掉的句子里：后一句也失去依据，一并去掉。
+    text = '合计 44,967.00 + 3.33 = 44,970.33 元。也就是 44,970.33 元。'
+    assert rn.redact(text, source) is None
+
+
+def test_formulas_with_negative_numbers():
+    """浮亏、减少额等负数：负号是数字的一部分，不是减法；依据按绝对值核对。"""
+    source = pool(LOSS)
+    assert kinds('亏损比例 -440.95 ÷ 10,448.72 = -4.22%。', source) == []
+    assert kinds('亏损比例 −440.95 ÷ 10,448.72 ≈ **−4.22%**。', source) == []
+    assert kinds('成本 10,448.72 - 10,889.67 = -440.95 元。', pool(LOSS, {'value': {'fen': 1088967}})) == []
+    # 带负号的第一个数不再被丢掉符号后算成 440.95 + 10,448.72。
+    assert kinds('合计 -440.95 + 10,448.72 = 10,007.77 元。', source) == []
+    assert kinds('合计 -440.95 + 10,448.72 = 10,889.67 元。', source) == ['formula']
+    # 负数不能借“免查的小整数”绕过依据核对。
+    [problem] = rn.check_text('变化 -5000 ÷ 2 = -2500 元。', source)
+    assert (problem.reason, problem.subject) == ('formula_operand', '5000')
+
+
+DSML = ('<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="finish_node">\n'
+        '<｜｜DSML｜｜ parameter name="status" string="true">complete</｜｜DSML｜｜ parameter>\n'
+        '</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>')
+
+
+def test_tool_call_markup_is_recognised_and_stripped():
+    assert rn.has_tool_markup(DSML)
+    assert rn.has_tool_markup('<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>function<｜tool▁sep｜>finish_node')
+    assert not rn.has_tool_markup('可用余额 54,967.00 元，<b>没问题</b>。')
+    assert rn.strip_tool_markup('余额足够。\n' + DSML + '\n以上。') == '余额足够。\n以上。'
+    assert rn.strip_tool_markup(DSML) == ''
+    assert [p.reason for p in rn.check_text(DSML, pool(OVERVIEW))] == ['tool_markup']
+
+
+@pytest.mark.asyncio
+async def test_markup_is_never_streamed_and_triggers_a_text_only_rewrite():
+    pushed = []
+
+    async def on_delta(text):
+        pushed.append(text)
+
+    client = ScriptedClient('余额足够。\n' + DSML, '余额足够。可用余额合计 54,967.00 元。')
+    text = await rn.generate_checked(client, context_messages(), max_tokens=100, on_delta=on_delta)
+    assert text == '余额足够。可用余额合计 54,967.00 元。'
+    assert 'DSML' not in ''.join(pushed) and ''.join(pushed) == '余额足够。\n'
+    assert '不要调用任何工具' in client.calls[1]['messages'][-1]['content']
+
+
+@pytest.mark.asyncio
+async def test_markup_left_after_rewrites_is_removed_or_reported_as_invalid():
+    client = ScriptedClient(*['余额足够。\n' + DSML] * (rn.MAX_REWRITES + 1))
+    assert await rn.generate_checked(client, context_messages(), max_tokens=100) == '余额足够。'
+    client = ScriptedClient(*[DSML] * (rn.MAX_REWRITES + 1))
+    with pytest.raises(rn.LLMError if hasattr(rn, 'LLMError') else Exception) as raised:
+        await rn.generate_checked(client, context_messages(), max_tokens=100)
+    assert getattr(raised.value, 'code', None) == 'MODEL_RESPONSE_INVALID'
+
+
+def test_formulas_with_a_plus_sign():
+    """盈利常写成 +0.19%：正号同样是数字的一部分。"""
+    source = pool({'positions': [{'product_name': '现金快取01', 'cost': {'fen': 538654}, 'pnl': {'fen': 1042}}]})
+    text = '| 现金快取01 | 10.42 ÷ 5,386.54 = +0.19% |\n| 现金快取01 | +0.19% | 保持不动 |\n'
+    assert kinds(text, source) == []
+    assert kinds('+10.42 ÷ 5,386.54 = 0.19%。', source) == []
+    assert kinds('10.42 ÷ 5,386.54 = +0.29%。', source) == ['formula']
+
+
+def test_calculations_are_hidden_from_the_user():
+    """〔计算：…〕标注整段删除；正文里的算式只留结果；普通数字、日期和卡号不受影响。"""
+    assert rn.hide_calculations('剩余 9,975.00 元〔计算：10,000.00 − 25.00 = 9,975.00〕。') == '剩余 9,975.00 元。'
+    assert rn.hide_calculations('| 华夏 | −4.22% 【计算：−440.95 ÷ 10,448.72 = −4.22%】 |') == '| 华夏 | −4.22% |'
+    assert rn.hide_calculations('亏损比例 -440.95 ÷ 10,448.72 = -4.22%，超过 3%。') == '亏损比例 -4.22%，超过 3%。'
+    assert rn.hide_calculations('总成本：1,000.00 + 2,000.00 = **3,000.00 元**') == '总成本：**3,000.00 元**'
+    assert rn.hide_calculations('亏损比例 **440.95 ÷ 10,448.72 ≈ 4.22%**。') == '亏损比例 **4.22%**。'
+    plain = '11月30日 9:00，尾号 8842 可用 44,967.00 元，2026-11-27 到期。'
+    assert rn.hide_calculations(plain) == plain
+
+
+@pytest.mark.asyncio
+async def test_annotated_numbers_are_verified_then_shown_without_the_annotation():
+    pushed = []
+
+    async def on_delta(text):
+        pushed.append(text)
+
+    messages = [{'role': 'user', 'content': '华夏成长混合亏损超过3%了吗？'},
+                {'role': 'system', 'content': '工具返回资料：' + json.dumps(LOSS)}]
+    client = ScriptedClient('浮亏 440.95 元，亏损比例 4.22%〔计算：440.95 ÷ 10,448.72 = 4.22%〕。已超过 3%。')
+    text = await rn.generate_checked(client, messages, max_tokens=100, on_delta=on_delta)
+    assert text == '浮亏 440.95 元，亏损比例 4.22%。已超过 3%。' == ''.join(pushed)
+    assert len(client.calls) == 1
+    # 标注里的算式算错时照样不通过：隐藏计算过程不降低核验标准。
+    wrong = ScriptedClient(*['亏损比例 4.30%〔计算：440.95 ÷ 10,448.72 = 4.30%〕。'] * (rn.MAX_REWRITES + 1))
+    with pytest.raises(rn.ReplyNumbersUngrounded):
+        await rn.generate_checked(wrong, messages, max_tokens=100)
+    assert '〔计算：' in rn.NUMBER_RULE and '〔计算：' in rn.correction(rn.check_text('合计 77,777.00 元。', pool(LOSS)))

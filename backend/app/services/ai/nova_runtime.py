@@ -366,7 +366,8 @@ async def chat(message: str, history: list[dict], *, model=None,
     runtime_failed = False
     graph_handled = False
     try:
-        async with asyncio.timeout(90):
+        from .graph_runner import TURN_SECONDS
+        async with asyncio.timeout(TURN_SECONDS) as turn_scope:
             messages.append({"role": "system", "content": "业务能力目录：" + json.dumps(catalog, ensure_ascii=False)})
             if task_graph.enabled():
                 # 整个对话维护一个任务空间：本轮先由模型给出对空间的增量更新并持久化，再由节点调度器执行。
@@ -426,18 +427,21 @@ async def chat(message: str, history: list[dict], *, model=None,
                             graph_view.update(original)
                     space = updated
                     if space is not None and space.get('dropped'):
-                        messages.append({'role': 'system', 'content': '本轮有部分任务更新未被采纳，回答时如实告知用户这些项未能办理：'
+                        messages.append({'role': 'system', 'content': '本轮有部分事项没能安排，其余事项照常办理。'
+                                         '回答时用日常用语如实告知用户这些项没有办理，并请用户把它们单独再说一次：'
                                          + json.dumps(space['dropped'], ensure_ascii=False)})
                 await pass_gate()
                 if space is None:
                     runtime_failed = True
-                    result['reply'] = '任务空间更新暂时无法完成，尚未执行任何业务操作；请重试。'
+                    result['reply'] = ('这次没能把你的需求整理成可执行的步骤，尚未执行任何业务操作。'
+                                       '可以说“重试”再试一次；如果事项较多，也可以拆成几条分别发送。')
                     return result
                 from .graph_runner import run as run_graph
                 graph_handled = True
                 try: #按照规划图执行：
                     with perf_timing.span("执行任务图 graph_runner"):
-                        return await run_graph(context, client, space, catalog, allowed, messages, on_event)
+                        return await run_graph(context, client, space, catalog, allowed, messages, on_event,
+                                               deadline=turn_scope.when())
                 except Exception:
                     graph_handled = False
                     raise

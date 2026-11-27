@@ -410,7 +410,10 @@ class LLMService:
             strict_json(result.data)
             data = schema.model_validate_json(result.data)
         except ValidationError as error:
-            raise LLMError("MODEL_SCHEMA_INVALID", detail=_schema_issues(error)) from None
+            failure = LLMError("MODEL_SCHEMA_INVALID", detail=_schema_issues(error))
+            # 仅供调用方在服务端按条目抢救合规部分（如任务规划逐节点校验）；不进入日志、不发给模型。
+            failure.raw_output = result.data
+            raise failure from None
         except (ValueError, RecursionError):
             raise LLMError("MODEL_SCHEMA_INVALID") from None
         return LLMResult(data, result.evidence)

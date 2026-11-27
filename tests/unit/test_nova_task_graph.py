@@ -867,7 +867,8 @@ async def test_answer_node_runs_before_its_dependent_business_tool(context, monk
         'n3': [PlannedCall(name='manage_task_card', arguments={
             'action': 'create', 'card_type': 'calendar', 'calendar': {'action': 'add'}})]})
     result = await nova_runtime.chat('分析账单后记日程', [], model=model, context=context)
-    assert sequence == ['get_bill_analysis', 'answer', 'manage_task_card']
+    # 回答之后又生成了日程卡：最后补一段说明（第二个 answer），告诉用户这张卡在等确认。
+    assert sequence == ['get_bill_analysis', 'answer', 'manage_task_card', 'answer']
     assert statuses(only(result)) == {'n1': 'done', 'n2': 'done', 'n3': 'waiting_user'}
 
 
@@ -1729,3 +1730,130 @@ def test_one_turn_may_add_up_to_graph_capacity():
     assert len(draft(*nodes).new_nodes) == task_graph.MAX_GRAPH_NODES
     with pytest.raises(ValidationError):
         draft(*nodes, node("n99", "多出的一件事"))
+
+
+class TextCaptureModel(GraphModel):
+    """记录回答和总结时收到的消息；可让第一次回答抛出异常，或让总结故意慢于时限。"""
+
+    def __init__(self, graphs, *, fail_first_text=False, slow_summary=0, **kwargs):
+        super().__init__(graphs, **kwargs)
+        self.fail_first_text, self.slow_summary = fail_first_text, slow_summary
+        self.text_prompts = []
+
+    async def generate_text(self, **kwargs):
+        self.text_prompts.append(kwargs['messages'])
+        if self.fail_first_text:
+            self.fail_first_text = False
+            raise RuntimeError('unexpected failure inside a node')
+        if self.slow_summary:
+            await asyncio.sleep(self.slow_summary)
+        return SimpleNamespace(data="已按计划处理。")
+
+
+def _texts(model):
+    return [item['content'] for messages in model.text_prompts for item in messages if isinstance(item.get('content'), str)]
+
+
+def test_salvage_keeps_valid_nodes_and_names_the_dropped_ones():
+    valid = [task_graph.SpaceNode(graph='new1', **item.model_dump()).model_dump(mode='json') for item in BUDGET_NODES]
+    invalid = {'id': 'n5', 'goal': '汇总全部事项', 'kind': 'answer', 'graph': 'new1', 'done_when': '汇总完成',
+               'domains': ['bills', 'planning', 'cards', 'wealth', 'calendar']}
+    delta, dropped = task_graph._salvage(json.dumps({'new_nodes': [*valid, invalid], 'rationale': '先查后定'}))
+    assert [item.id for item in delta.new_nodes] == ['n1', 'n2', 'n3', 'n4']
+    assert dropped == ['“汇总全部事项”这一项没能安排（规划结果格式不合规）']
+    many = [{**valid[0], 'id': f'm{i}', 'goal': f'第{i}项'} for i in range(task_graph.MAX_NODES + 2)]
+    delta, dropped = task_graph._salvage(json.dumps({'new_nodes': many, 'rationale': 'r'}))
+    assert len(delta.new_nodes) == task_graph.MAX_NODES and len(dropped) == 2
+    assert task_graph._salvage('not json') == (None, []) and task_graph._salvage(None) == (None, [])
+
+
+@pytest.mark.asyncio
+async def test_plan_still_invalid_after_repair_runs_the_valid_nodes(context):
+    plan = json.loads(BUDGET_PLAN.model_dump_json())
+    plan['new_nodes'].append({'id': 'n5', 'goal': '汇总全部事项', 'kind': 'answer', 'graph': 'new1',
+                              'done_when': '汇总完成', 'domains': ['bills', 'planning', 'cards', 'wealth', 'calendar']})
+    final = LLMError('MODEL_SCHEMA_INVALID', detail='new_nodes.4.domains: List should have at most 4 items')
+    final.raw_output = json.dumps(plan, ensure_ascii=False)
+    model = TextCaptureModel([LLMError('MODEL_SCHEMA_INVALID'), final])
+    result = await nova_runtime.chat('规划', [], model=model, context=replace(context, request_id='salvage-1'))
+    assert [item['id'] for item in only(result)['nodes']] == ['n1', 'n2', 'n3', 'n4']
+    assert any('“汇总全部事项”这一项没能安排' in text and '单独再说一次' in text for text in _texts(model))
+
+
+@pytest.mark.asyncio
+async def test_unexpected_error_fails_only_that_node(context, monkeypatch):
+    async def execute(call, _context):
+        return {'data': {'total_fen': 1}}
+
+    monkeypatch.setattr(nova, 'execute_tool', execute)
+    plan = draft(node('n1', '解释预算方法', kind='answer'), node('n2', '查询账单', domains=['bills']))
+    model = TextCaptureModel([plan], fail_first_text=True, calls=[PlannedCall(name='get_bill_analysis')])
+    result = await nova_runtime.chat('规划', [], model=model, context=replace(context, request_id='isolate-1'))
+    graph = only(result)
+    assert statuses(graph) == {'n1': 'failed', 'n2': 'done'}
+    failed = next(item for item in graph['nodes'] if item['id'] == 'n1')
+    assert failed['error'] == 'GRAPH_NODE_ERROR' and '重试' in failed['next_step']
+
+
+@pytest.mark.asyncio
+async def test_near_the_time_limit_no_new_step_starts_and_reply_says_continue(context, monkeypatch):
+    monkeypatch.setattr(graph_runner, 'NODE_START_RESERVE', 10 ** 6)
+    model = TextCaptureModel([BUDGET_PLAN])
+    result = await nova_runtime.chat('规划', [], model=model, context=replace(context, request_id='budget-1'))
+    assert set(statuses(only(result)).values()) <= {'planned', 'blocked'}
+    assert any(graph_runner.TIME_LIMIT_NOTE in text for text in _texts(model))
+    assert result['reply'] == '已按计划处理。'
+
+
+@pytest.mark.asyncio
+async def test_summary_that_would_overrun_the_turn_falls_back_to_status(context, monkeypatch):
+    monkeypatch.setattr(graph_runner, 'NODE_START_RESERVE', 10 ** 6)
+    monkeypatch.setattr(graph_runner, 'SUMMARY_MARGIN', graph_runner.TURN_SECONDS)
+    model = TextCaptureModel([BUDGET_PLAN], slow_summary=3)
+    result = await nova_runtime.chat('规划', [], model=model, context=replace(context, request_id='budget-2'))
+    assert '总结回复没来得及生成' in result['reply'] and '说“继续”即可接着办' in result['reply']
+
+
+DSML_REPLY = '<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="finish_node">\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>'
+
+
+class ScriptedTextModel(TextCaptureModel):
+    def __init__(self, graphs, texts, **kwargs):
+        super().__init__(graphs, **kwargs)
+        self.texts = list(texts)
+
+    async def generate_text(self, **kwargs):
+        self.text_prompts.append(kwargs['messages'])
+        return SimpleNamespace(data=self.texts.pop(0) if self.texts else '已按计划处理。')
+
+
+@pytest.mark.asyncio
+async def test_answer_step_markup_is_rewritten_and_later_steps_get_a_follow_up(context, monkeypatch):
+    async def execute(call, _context):
+        return {'data': {'total_fen': 1}}
+
+    monkeypatch.setattr(nova, 'execute_tool', execute)
+    plan = draft(node('n1', '查询账单', domains=['bills']),
+                 node('n2', '分析账单', kind='answer', depends_on=['n1']),
+                 node('n3', '查询预算', domains=['planning'], depends_on=['n2']))
+    model = ScriptedTextModel([plan], [DSML_REPLY, '本月支出正常。', '预算也已查好。'],
+                              calls=[PlannedCall(name='get_bill_analysis')],
+                              node_calls={'n3': [PlannedCall(name='get_budget_status')]})
+    result = await nova_runtime.chat('看账单', [], model=model, context=replace(context, request_id='markup-1'))
+    assert statuses(only(result)) == {'n1': 'done', 'n2': 'done', 'n3': 'done'}
+    assert 'DSML' not in result['reply'] and result['reply'] == '本月支出正常。\n\n预算也已查好。'
+    texts = _texts(model)
+    assert any(graph_runner.TEXT_ONLY_RULE in text for text in texts)
+    assert any('上面的回答已经发给用户' in text for text in texts)
+
+
+@pytest.mark.asyncio
+async def test_no_follow_up_when_the_answer_is_the_last_step(context, monkeypatch):
+    async def execute(call, _context):
+        return {'data': {'total_fen': 1}}
+
+    monkeypatch.setattr(nova, 'execute_tool', execute)
+    plan = draft(node('n1', '查询账单', domains=['bills']), node('n2', '分析账单', kind='answer', depends_on=['n1']))
+    model = ScriptedTextModel([plan], ['本月支出正常。'], calls=[PlannedCall(name='get_bill_analysis')])
+    result = await nova_runtime.chat('看账单', [], model=model, context=replace(context, request_id='markup-2'))
+    assert result['reply'] == '本月支出正常。' and len(model.text_prompts) == 1
