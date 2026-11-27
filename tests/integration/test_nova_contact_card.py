@@ -145,7 +145,6 @@ def test_model_tool_schema_has_no_number_fields_and_prompts_forbid_handling_numb
         defs = schema["function"]["parameters"]["$defs"]
         assert not {"recipient_phone", "recipient_card"} & set(defs["TransferFieldValues"]["properties"])
         assert not {"phone", "card_number"} & set(defs["ContactFieldValues"]["properties"])
-    for prompt in (nova_runtime.GRAPH_SYSTEM_PROMPT, nova_runtime.SYSTEM_PROMPT):
-        assert "只由本人在任务卡上填写" in prompt and "一刻" in prompt
+    assert "只由本人在任务卡上填写" in nova_runtime.GRAPH_SYSTEM_PROMPT and "一刻" in nova_runtime.GRAPH_SYSTEM_PROMPT
     # 本人在卡片上提交的号码照常通过同一套 Schema 校验。
     assert task_cards.parse_user_changes("contact", {"set": {"phone": "13900000002"}}).set.phone == "13900000002"

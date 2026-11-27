@@ -54,14 +54,6 @@ def append_tool_skills(messages: list[dict], selected: set[str], loaded: set[str
         loaded.add(skill)
 
 
-SYSTEM_PROMPT = """## 
-你是Nova银行智能体。
-1. 请先调用 `describe_bank_capabilities` 查看当前业务能力。
-2. 使用当前可信任务摘要理解指代、修改或删除；明确新建另一张任务卡时保留已有任务。目标无法唯一确定时向用户询问。
-3. 根据能力目录和用户目标选择所需工具，调用动态工具提供器，将这些工具加入后续 LLM 调用的可选工具集合。
-4. 根据所选工具和用户目标生成工具使用计划并执行；执行过程中发现计划需要调整时重新生成计划。
-5. 本轮处理结束时调用 `llm_finish_tool`，记录最终任务状态并完成收尾。"""
-SYSTEM_PROMPT += "\n未完成任务卡可以同时保留，包括同一业务的多张卡。用户明确新建另一项操作时调用对应工具，不结束先前任务；修改或取消旧卡时用可信任务状态确定目标。引用先前卡片的日期或时间时先读取可信任务状态。"
 CARD_FOLLOWUP_PROMPT = (
     "用户用语音或文字补充已有任务卡的信息时，依据未完成任务和当前卡片的必填缺项确定目标；"
     "目标不唯一时先追问，不猜卡片。明确提供的字段使用 manage_task_card 读取并更新同一张卡，"
@@ -82,7 +74,6 @@ CARD_FOLLOWUP_PROMPT += SPOKEN_NUMBER_RULES
 VOICE_INPUT_NOTE = ("本轮消息来自语音识别：人名、地名、商户名可能被识别成读音相同或相近的字，数字和单位也可能识别有误。"
                     "结合任务卡、卡片候选和上下文理解；对象名称拿不准时，以卡片候选和本人的选择为准；"
                     "金额、日期和时间按口语规则还原；手机号、银行卡号不处理，请本人在卡片上填写。")
-SYSTEM_PROMPT += "\n" + CARD_FOLLOWUP_PROMPT
 
 GRAPH_SYSTEM_PROMPT = (
     "你是 NOVA 银行智能体。系统会提供业务能力目录和当前对话中的任务图状态。"
@@ -354,7 +345,7 @@ async def chat(message: str, history: list[dict], *, model=None,
         status["input_note"] = VOICE_INPUT_NOTE
     from .card_edits import context_message
     edit_message = context_message(card_edits or [])
-    messages = [{"role": "system", "content": GRAPH_SYSTEM_PROMPT if task_graph.enabled() else SYSTEM_PROMPT},
+    messages = [{"role": "system", "content": GRAPH_SYSTEM_PROMPT},
                 *([edit_message] if edit_message else []),
                 {"role": "user", "content": json.dumps({"system_status": status,
                     "message": message, "page_context": context.page.model_dump(mode="json", exclude_none=True)}, ensure_ascii=False)}]
@@ -369,83 +360,81 @@ async def chat(message: str, history: list[dict], *, model=None,
         from .graph_runner import TURN_SECONDS
         async with asyncio.timeout(TURN_SECONDS) as turn_scope:
             messages.append({"role": "system", "content": "业务能力目录：" + json.dumps(catalog, ensure_ascii=False)})
-            if task_graph.enabled():
-                # 整个对话维护一个任务空间：本轮先由模型给出对空间的增量更新并持久化，再由节点调度器执行。
-                from ..bank import nova_task_graphs
-                # 检查当前这一次request_id有没有自己的快照（如果是请求重试，这里就会有，否则是None）
-                with perf_timing.span("读取任务空间"):
-                    space = await nova_task_graphs.for_request(context.db, context.user_id,
-                                                               context.session_id, context.request_id)
-                if space is None:
-                    # 读取上一轮存的space
-                    with perf_timing.span("读取上一轮任务空间与卡片状态"):
-                        space = await nova_task_graphs.space(context.db, context.user_id, context.session_id)
-                        # 读取所有任务卡的状态
-                        live_states = ((context.card_states_cache if context.card_states_cache is not None
-                                        else await task_graph_status.card_states(context)) if space['graphs'] else {})
+            # 整个对话维护一个任务空间：本轮先由模型给出对空间的增量更新并持久化，再由节点调度器执行。
+            from ..bank import nova_task_graphs
+            # 检查当前这一次request_id有没有自己的快照（如果是请求重试，这里就会有，否则是None）
+            with perf_timing.span("读取任务空间"):
+                space = await nova_task_graphs.for_request(context.db, context.user_id,
+                                                           context.session_id, context.request_id)
+            if space is None:
+                # 读取上一轮存的space
+                with perf_timing.span("读取上一轮任务空间与卡片状态"):
+                    space = await nova_task_graphs.space(context.db, context.user_id, context.session_id)
+                    # 读取所有任务卡的状态
+                    live_states = ((context.card_states_cache if context.card_states_cache is not None
+                                    else await task_graph_status.card_states(context)) if space['graphs'] else {})
 
-                    view = {**space, 'graphs': []}
-                    for item in space['graphs']:
-                        # 重算节点状态（主要是关联了任务卡的节点+waiting_user的节点）
-                        derived = {**task_graph_status.derive(task_graph.public(item), live_states),
-                                   'node_results': item.get('node_results', [])}
-                        # 这个graph关联的所有任务卡编号
-                        linked_ids = {card_id for node in derived['nodes'] for card_id in node.get('task_ids', [])}
-                        derived['card_states'] = task_graph_status.public_states({
-                            card_id: live_states.get(card_id, {'state': 'missing'}) for card_id in linked_ids})
-                        view['graphs'].append(derived)
-                    
-                    # 返回更新后的图； 如果用户意思模糊不知道怎么更新，写clarification
-                    try:
-                        with perf_timing.span("任务规划 task_graph.update"):
-                            updated, clarification, direct = await task_graph.update(client, messages, catalog, view,
-                                                                                     context.request_id)
-                    except Exception:
-                        # 规划失败时，若护栏本就拦截，按护栏回复处理，而不是报规划错误。
-                        await pass_gate()
-                        raise
-                    # 规划只返回结构化结果、不落库；从这里开始的回复与执行都要等护栏放行。
-                    with perf_timing.span("等待护栏放行"):
-                        await pass_gate()
-                    if clarification:
-                        waiting_user = True
-                        result['reply'] = clarification
-                        return result
-                    if direct:
-                        # 本轮与任何任务无关（问候、问能力、一般问答）：不动任务空间，直接回答。
-                        with perf_timing.span("直接回答 direct_reply"):
-                            result['reply'] = await _direct_reply(client, messages, context, trace, on_event, result)
-                        return result
-                    if updated is not None:
-                        #对于space中这一轮没做修改的graphs，会换回原来数据库中储存的版本
-                        stored = {item['graph_id']: item for item in space['graphs']}
-                        for graph_view in updated['graphs']:
-                            original = stored.get(graph_view['graph_id'])
-                            if original is None or graph_view['graph_id'] in updated['touched']:
-                                continue
-                            graph_view.clear()
-                            graph_view.update(original)
-                    space = updated
-                    if space is not None and space.get('dropped'):
-                        messages.append({'role': 'system', 'content': '本轮有部分事项没能安排，其余事项照常办理。'
-                                         '回答时用日常用语如实告知用户这些项没有办理，并请用户把它们单独再说一次：'
-                                         + json.dumps(space['dropped'], ensure_ascii=False)})
-                await pass_gate()
-                if space is None:
-                    runtime_failed = True
-                    result['reply'] = ('这次没能把你的需求整理成可执行的步骤，尚未执行任何业务操作。'
-                                       '可以说“重试”再试一次；如果事项较多，也可以拆成几条分别发送。')
-                    return result
-                from .graph_runner import run as run_graph
-                graph_handled = True
-                try: #按照规划图执行：
-                    with perf_timing.span("执行任务图 graph_runner"):
-                        return await run_graph(context, client, space, catalog, allowed, messages, on_event,
-                                               deadline=turn_scope.when())
+                view = {**space, 'graphs': []}
+                for item in space['graphs']:
+                    # 重算节点状态（主要是关联了任务卡的节点+waiting_user的节点）
+                    derived = {**task_graph_status.derive(task_graph.public(item), live_states),
+                               'node_results': item.get('node_results', [])}
+                    # 这个graph关联的所有任务卡编号
+                    linked_ids = {card_id for node in derived['nodes'] for card_id in node.get('task_ids', [])}
+                    derived['card_states'] = task_graph_status.public_states({
+                        card_id: live_states.get(card_id, {'state': 'missing'}) for card_id in linked_ids})
+                    view['graphs'].append(derived)
+                
+                # 返回更新后的图； 如果用户意思模糊不知道怎么更新，写clarification
+                try:
+                    with perf_timing.span("任务规划 task_graph.update"):
+                        updated, clarification, direct = await task_graph.update(client, messages, catalog, view,
+                                                                                 context.request_id)
                 except Exception:
-                    graph_handled = False
+                    # 规划失败时，若护栏本就拦截，按护栏回复处理，而不是报规划错误。
+                    await pass_gate()
                     raise
+                # 规划只返回结构化结果、不落库；从这里开始的回复与执行都要等护栏放行。
+                with perf_timing.span("等待护栏放行"):
+                    await pass_gate()
+                if clarification:
+                    waiting_user = True
+                    result['reply'] = clarification
+                    return result
+                if direct:
+                    # 本轮与任何任务无关（问候、问能力、一般问答）：不动任务空间，直接回答。
+                    with perf_timing.span("直接回答 direct_reply"):
+                        result['reply'] = await _direct_reply(client, messages, context, trace, on_event, result)
+                    return result
+                if updated is not None:
+                    #对于space中这一轮没做修改的graphs，会换回原来数据库中储存的版本
+                    stored = {item['graph_id']: item for item in space['graphs']}
+                    for graph_view in updated['graphs']:
+                        original = stored.get(graph_view['graph_id'])
+                        if original is None or graph_view['graph_id'] in updated['touched']:
+                            continue
+                        graph_view.clear()
+                        graph_view.update(original)
+                space = updated
+                if space is not None and space.get('dropped'):
+                    messages.append({'role': 'system', 'content': '本轮有部分事项没能安排，其余事项照常办理。'
+                                     '回答时用日常用语如实告知用户这些项没有办理，并请用户把它们单独再说一次：'
+                                     + json.dumps(space['dropped'], ensure_ascii=False)})
             await pass_gate()
+            if space is None:
+                runtime_failed = True
+                result['reply'] = ('这次没能把你的需求整理成可执行的步骤，尚未执行任何业务操作。'
+                                   '可以说“重试”再试一次；如果事项较多，也可以拆成几条分别发送。')
+                return result
+            from .graph_runner import run as run_graph
+            graph_handled = True
+            try: #按照规划图执行：
+                with perf_timing.span("执行任务图 graph_runner"):
+                    return await run_graph(context, client, space, catalog, allowed, messages, on_event,
+                                           deadline=turn_scope.when())
+            except Exception:
+                graph_handled = False
+                raise
     except TimeoutError:
         runtime_failed = True
         raise LLMError("AGENT_TIMEOUT") from None

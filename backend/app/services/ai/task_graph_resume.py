@@ -75,7 +75,7 @@ async def prepare(context: ToolContext, history: list[dict]) -> Continuation | N
     """
     from ..bank import nova_task_graphs
     from .llm import get_mode
-    if not task_graph.enabled() or get_mode() != 'model' or await _locked(context):
+    if get_mode() != 'model' or await _locked(context):
         return None
     space = await nova_task_graphs.space(context.db, context.user_id, context.session_id)
     if not space['graphs']:

@@ -118,7 +118,6 @@ async def test_authenticated_http_sse_keep_model_reply_with_cards_and_history(db
     async def allow(*args, **kwargs):
         return None
     monkeypatch.setenv('LLM_MODE', 'model')
-    monkeypatch.setenv('NOVA_TASK_GRAPH', '1')
     from importlib import import_module
     from tests.integration.test_task_transfer_flow import InProcessBankApi
     monkeypatch.setattr(import_module('backend.app.routers.nova'), 'get_bank_api', lambda: InProcessBankApi(db))

@@ -87,8 +87,7 @@ def card_type(call):
     return (_json.loads(arguments) if isinstance(arguments, str) else arguments).get('card_type')
 
 @pytest_asyncio.fixture
-async def context(monkeypatch):
-    monkeypatch.setenv("NOVA_TASK_GRAPH", "1")
+async def context():
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
@@ -534,14 +533,6 @@ def test_adding_to_a_partially_cancelled_graph_preserves_its_branches():
     assert errors == []
     assert statuses(task_graph.graph_of(updated, "TG-old")) == {
         'n1': 'cancelled', 'n2': 'waiting_user', 'n4': 'planned'}
-
-
-@pytest.mark.asyncio
-async def test_graph_planning_can_be_switched_off(context, monkeypatch):
-    monkeypatch.setenv("NOVA_TASK_GRAPH", "0")
-    model = GraphModel([])
-    result = await nova_runtime.chat("规划", [], model=model, context=context)
-    assert "task_graphs" not in result and model.graph_prompts == []
 
 
 TRANSFER_AND_CALENDAR = draft(

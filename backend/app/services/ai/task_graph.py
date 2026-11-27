@@ -7,7 +7,6 @@ the graphs the turn touched.
 """
 import json
 import logging
-import os
 from copy import deepcopy
 from typing import Literal
 from uuid import uuid4
@@ -122,10 +121,6 @@ SPACE_PROMPT = (
     "上下文只包含未结束的任务图及其对话；已结束的任务只在 system_status.closed_task_index 中各留一行索引，"
     "它们只是历史，不影响本轮规划。用户提到过去办过的事并需要其中的细节（对象、金额、产品等）时，"
     "新建任务图，在 query 或 prepare 节点中用 read_task_history 按 graph_id 读取，不要凭索引猜测细节。")
-
-
-def enabled() -> bool:
-    return os.getenv("NOVA_TASK_GRAPH", "1") != "0"
 
 
 def dependency_satisfied(node: dict) -> bool:

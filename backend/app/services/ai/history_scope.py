@@ -66,7 +66,7 @@ def _request_graphs(snapshots: list[dict], graphs: list[dict]) -> dict[str, set[
 async def load(context: ToolContext) -> Scope | None:
     """读取任务空间并按实时卡片状态判断哪些任务图已结束；没有任务空间时返回 None。"""
     from ..bank import nova_task_graphs
-    if not (task_graph.enabled() and context.session_id):
+    if not context.session_id:
         return None
     snapshots = await nova_task_graphs.snapshots(context.db, context.user_id, context.session_id)
     space = await nova_task_graphs.space(context.db, context.user_id, context.session_id)
