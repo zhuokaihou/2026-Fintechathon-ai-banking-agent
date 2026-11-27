@@ -287,16 +287,16 @@ async def test_runtime_executes_ready_graph_nodes_and_persists_before_tools(cont
 async def test_turn_unrelated_to_tasks_answers_without_touching_the_space(context):
     class DirectModel(GraphModel):
         async def generate_with_tools(self, **kwargs):
-            assert [tool['function']['name'] for tool in kwargs['tools']] == ['get_current_time']
-            if not any(item.get('role') == 'tool' for item in kwargs['messages']):
-                return SimpleNamespace(data={'role': 'assistant', 'content': None, 'tool_calls': [
-                    tool_message('time-1', 'get_current_time', {})]})
-            return SimpleNamespace(data={'role': 'assistant', 'content': '你好，现在是北京时间。'})
+            raise AssertionError('直接回答不提供任何工具')
+
+        async def generate_text(self, **kwargs):
+            assert 'tools' not in kwargs
+            return SimpleNamespace(data='你好，现在是北京时间。')
 
     model = DirectModel([delta(direct_reply=True)])
     result = await nova_runtime.chat("你好，现在几点", [], model=model, context=context)
     assert result['reply'] == "你好，现在是北京时间。" and 'task_graphs' not in result
-    assert any(item['name'] == 'get_current_time' and 'local_time' in item['result'] for item in result['tool_calls'])
+    assert not [item for item in result['tool_calls'] if not item.get('internal') and item['name'] != 'llm_finish_tool']
     assert await latest_snapshot(context.db, "u1", "graph-session") is None
 
     # Mixing the flag with real updates is repaired; a repeat keeps the updates and drops the flag.

@@ -55,7 +55,7 @@ def wealth_body(name: str, result: dict) -> list[str]:
 
 TOOL_LABELS = {
     'describe_bank_capabilities': 'BankAgent 业务能力',
-    'get_current_time': '当前时间', 'get_financial_overview': '账户概览', 'verify_outgoing_transfer': '转账核验',
+    'get_financial_overview': '账户概览', 'verify_outgoing_transfer': '转账核验',
     'get_bill_analysis': '账单分析', 'list_transactions': '流水查询', 'get_transaction': '流水详情',
     'list_contacts': '联系人查询', 'search_contacts': '联系人查询',
     'list_cards': '卡片查询', 'get_card': '卡片详情', 'list_card_transactions': '用卡记录',
@@ -300,10 +300,8 @@ def body(name: str, result: dict) -> list[str]:
             operations = '、'.join(literal(entry['description']) for entry in item['operations']) or '暂无可由 Agent 发起的操作'
             lines.append(f'{literal(item["name"])}：可查询 {queries}；可办理 {operations}。')
         return lines
-    if name not in {'get_current_time', 'manage_task_card'} and not isinstance(d, dict):
+    if name != 'manage_task_card' and not isinstance(d, dict):
         raise ValueError('INVALID_EVIDENCE_SHAPE')
-    if name == 'get_current_time':
-        return [f'当前时间 {literal(result["local_time"])}，时区 {literal(result["timezone"])}。']
     if name == 'discuss_wealth_planning':
         if not result.get('trusted_reply'):
             raise ValueError('KNOWLEDGE_EVIDENCE_UNAVAILABLE')
@@ -549,7 +547,7 @@ def evidence_for(index: int, item: dict) -> Evidence | None:
         prefix.append(f'数据类型：模拟店铺，店铺 {literal(result.get("shop_name", "未提供"))}。')
     elif kind == 'user_calendar':
         prefix.append('数据类型：本人日历。')
-    at = result.get('as_of') or result.get('server_time_utc')
+    at = result.get('as_of')
     if at:
         prefix.append(f'查询截止时间：{literal(at)}。')
     text = f'**{title}**\n' + '\n'.join(prefix + lines)

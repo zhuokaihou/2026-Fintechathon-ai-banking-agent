@@ -44,7 +44,7 @@ async page => {
     const fixtureReply = '# UI隔离长内容示例\n\n' + '这段合成文字只检查界面滚动，不是模型或银行结果。\n\n'.repeat(30) + '| 项目 | 较长的说明文字 |\n|---|---|\n| 示例 | ' + '很长的表格内容'.repeat(30) + ' |';
     await page.route(pattern, async route => {
       await page.waitForTimeout(600);
-      const events = [{type:'tool',name:'get_current_time'},{type:'delta',text:fixtureReply},{type:'done',reply:fixtureReply,mode:'offline',tool_calls:[]}];
+      const events = [{type:'tool',name:'get_financial_overview'},{type:'delta',text:fixtureReply},{type:'done',reply:fixtureReply,mode:'offline',tool_calls:[]}];
       await route.fulfill({status:200,contentType:'text/event-stream',body:events.map(event => 'data: '+JSON.stringify(event)+'\n\n').join('')});
     });
     await input.fill('UI隔离检查：显示长内容');

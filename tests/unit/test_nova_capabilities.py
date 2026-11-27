@@ -15,7 +15,8 @@ async def test_capability_tool_lists_current_businesses_without_identity():
     assert result["data_kind"] == "service_catalog"
     domains = {item["domain"] for item in result["businesses"]}
     assert {"accounts", "bills", "contacts", "transfer", "collection",
-            "cards", "subscriptions", "calendar", "shops", "wealth", "time"} <= domains
+            "cards", "subscriptions", "calendar", "shops", "wealth"} <= domains
+    assert "time" not in domains
     for business in result["businesses"]:
         for feature in [*business["queries"], *business["operations"]]:
             assert feature["tool"] in nova.TOOL_REGISTRY
@@ -30,12 +31,12 @@ async def test_capability_tool_lists_current_businesses_without_identity():
 
 
 def test_capability_catalog_hides_unregistered_features():
-    result = describe_capabilities({"get_current_time", "manage_task_card"})
+    result = describe_capabilities({"manage_task_card"})
     # 统一任务卡工具服务所有办理类业务，因此这些业务都只剩办理项；未注册的查询工具全部隐藏。
     assert {item["domain"] for item in result["businesses"]} == {
-        "time", "transfer", "collection", "contacts", "bills", "cards", "subscriptions", "calendar", "scheduled_tasks",
+        "transfer", "collection", "contacts", "bills", "cards", "subscriptions", "calendar", "scheduled_tasks",
         "shops", "wealth"}
-    assert all(item["queries"] == [] for item in result["businesses"] if item["domain"] != "time")
+    assert all(item["queries"] == [] for item in result["businesses"])
     transfer = next(item for item in result["businesses"] if item["domain"] == "transfer")
     assert transfer["queries"] == []
     assert [item["tool"] for item in transfer["operations"]] == ["manage_task_card"]

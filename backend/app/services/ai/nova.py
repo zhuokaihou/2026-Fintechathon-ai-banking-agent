@@ -10,11 +10,9 @@ from dataclasses import replace
 from typing import Literal
 
 from fastapi.encoders import jsonable_encoder
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from ...domain.time import BUSINESS_TIMEZONE, utc_iso, utc_now
 from .llm import LLMError, get_mode
 from .nova_tools import ToolContext, business_tools, OverviewArguments
 from .transfer_manager import ManagerError
@@ -60,20 +58,6 @@ async def _stream_reply(on_event: EventCallback | None, result: dict) -> None:
         await on_event({'type': 'delta', 'text': reply[offset:offset + 18]})
         if offset + 18 < len(reply):
             await asyncio.sleep(0.012)
-
-
-class TimeArguments(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    timezone: str = Field(default=BUSINESS_TIMEZONE, max_length=80)
-
-    @field_validator("timezone")
-    @classmethod
-    def valid_timezone(cls, value: str) -> str:
-        try:
-            ZoneInfo(value)
-        except (ZoneInfoNotFoundError, ValueError):
-            raise ValueError("请使用合法 IANA 时区，例如 Asia/Shanghai") from None
-        return value
 
 
 class GoalTool(BaseModel):
@@ -129,12 +113,6 @@ def declare_goal_plan(arguments: GoalPlanArguments) -> dict:
     return {"accepted": True, "plan": arguments.model_dump()}
 
 
-def get_current_time(arguments: TimeArguments) -> dict:
-    now = utc_now()
-    return {"server_time_utc": utc_iso(now), "timezone": arguments.timezone,
-            "local_time": now.astimezone(ZoneInfo(arguments.timezone)).isoformat(timespec="seconds")}
-
-
 # 核心工具。下方 build_tool_registry() 合并各业务模块，形成完整注册表。
 _CORE_TOOLS = {
     "declare_goal_plan": {
@@ -151,19 +129,11 @@ _CORE_TOOLS = {
         "arguments": GoalPlanArguments,
         "execute": declare_goal_plan,
     },
-    "get_current_time": {
-        "schema": {"type": "function", "function": {
-            "name": "get_current_time",
-            "description": "查询现实世界当前时间。默认北京时间；其他地点使用 IANA 时区。",
-            "parameters": TimeArguments.model_json_schema(),
-        }},
-        "arguments": TimeArguments, "execute": get_current_time,
-    },
     "list_payment_requests": {
         "schema": {"type": "function", "function": {
             "name": "list_payment_requests",
             "description": ("只读查询本人可见的现有收款申请：本人发出的（outgoing）和别人向本人发起的（incoming），"
-                            "可按对方姓名、整数分金额、带时区的创建时间范围筛选；相对日期先调用 get_current_time。"
+                            "可按对方姓名、整数分金额、带时区的创建时间范围筛选；相对日期按 system_status.server_time 的北京时间换算。"
                             "要取消、支付或拒绝申请时用 manage_task_card（card_type=payment_request）打开任务卡。"),
             "parameters": ListPaymentRequestsArguments.model_json_schema(),
         }},

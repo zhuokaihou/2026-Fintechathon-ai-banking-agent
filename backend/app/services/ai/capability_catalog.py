@@ -158,13 +158,6 @@ _CAPABILITIES = (
             {"tool": "manage_task_card", "description": "card_type=wealth_returns：打开可切换周期的整体收益卡片；wealth_view：在聊天中打开产品比较卡片（查看单只产品用 get_wealth_product，聊天会自动展示其详情卡）", "skill": "wealth"},
         ],
     },
-    {
-        "domain": "time", "name": "当前时间",
-        "queries": [
-            {"tool": "get_current_time", "description": "现实当前时间及指定 IANA 时区的本地时间"},
-        ],
-        "operations": [],
-    },
 )
 
 

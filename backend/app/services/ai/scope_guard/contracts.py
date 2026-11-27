@@ -3,7 +3,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 Target = Literal['accounts','bills','planning','contacts','transfer','collection','cards','subscriptions',
-                 'wealth','calendar','scheduled_tasks','shops','time','capabilities']
+                 'wealth','calendar','scheduled_tasks','shops','capabilities']
 
 class ChatTurn(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)

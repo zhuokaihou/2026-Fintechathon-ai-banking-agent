@@ -222,45 +222,17 @@ def server_time_status() -> dict:
             "timezone": BUSINESS_TIMEZONE}
 
 
-# 不规划任务节点时也可使用的基础工具：无副作用、不读取本人账户或业务数据。
-DIRECT_TOOLS = ('get_current_time',)
-MAX_DIRECT_STEPS = 3
-
-
-async def _direct_reply(client, messages: list[dict], context: ToolContext, trace: list[dict],
-                        on_event=None, result: dict | None = None) -> str:
-    """Answer a turn that touches no task. Only the basic tools are offered; nothing is changed."""
-    from .graph_runner import MAX_REPLY_TOKENS, _delta_sink, _reply_failure, _tool_content
-    from .nova import TOOL_REGISTRY, execute_tool
-    tools = [TOOL_REGISTRY[name]['schema'] for name in DIRECT_TOOLS if name in TOOL_REGISTRY]
+async def _direct_reply(client, messages: list[dict], on_event=None, result: dict | None = None) -> str:
+    """Answer a turn that touches no task. No tool is offered; nothing is changed."""
+    from .graph_runner import MAX_REPLY_TOKENS, _delta_sink, _reply_failure
     conversation = [*messages, {'role': 'system', 'content':
         '本轮不涉及办理或查询业务，直接回答用户。介绍 NOVA 能做什么时依据业务能力目录；'
-        '需要现实当前时间等基础信息时调用提供的基础工具，不要凭空推测。'
+        '现实当前时间以 system_status.server_time 的北京时间为准，不要凭空推测。'
         '本轮不能查询或修改本人账户与业务，不得声称已查询、办理或修改任何业务，也不要编造账户数据。'}]
     try:
-        for step in range(MAX_DIRECT_STEPS + 1):
-            assistant = (await client.generate_with_tools(
-                messages=conversation, tools=tools, max_tokens=MAX_REPLY_TOKENS,
-                tool_choice='auto' if step < MAX_DIRECT_STEPS else 'none',
-                on_delta=_delta_sink(result, on_event) if result is not None else None)).data
-            calls = assistant.get('tool_calls') or []
-            if not calls:
-                return assistant.get('content') or ''
-            conversation.append({key: assistant[key] for key in ('role', 'content', 'tool_calls') if key in assistant})
-            for call in calls:
-                function = call.get('function') or {}
-                name = function.get('name') or ''
-                if name not in DIRECT_TOOLS:
-                    value = {'error': 'DIRECT_TOOL_NOT_ALLOWED', 'message': '本轮只能使用基础工具'}
-                else:
-                    if on_event is not None:
-                        await on_event({'type': 'tool', 'name': name})
-                    value = await execute_tool({'function': {'name': name,
-                                                             'arguments': function.get('arguments') or '{}'}}, context)
-                trace.append({'name': name, 'arguments': function.get('arguments') or '{}', 'result': value})
-                debug_trace.record('tool_call', {'name': name, 'arguments': function.get('arguments'), 'result': value})
-                conversation.append({'role': 'tool', 'tool_call_id': call.get('id'), 'content': _tool_content(value)})
-        return ''
+        return (await client.generate_text(
+            messages=conversation, max_tokens=MAX_REPLY_TOKENS,
+            on_delta=_delta_sink(result, on_event) if result is not None else None)).data or ''
     except LLMError as error:
         task_graph.logger.warning('NOVA direct reply unavailable: %s', error.code)
         return _reply_failure(error)
@@ -404,7 +376,7 @@ async def chat(message: str, history: list[dict], *, model=None,
                 if direct:
                     # 本轮与任何任务无关（问候、问能力、一般问答）：不动任务空间，直接回答。
                     with perf_timing.span("直接回答 direct_reply"):
-                        result['reply'] = await _direct_reply(client, messages, context, trace, on_event, result)
+                        result['reply'] = await _direct_reply(client, messages, on_event, result)
                     return result
                 if updated is not None:
                     #对于space中这一轮没做修改的graphs，会换回原来数据库中储存的版本

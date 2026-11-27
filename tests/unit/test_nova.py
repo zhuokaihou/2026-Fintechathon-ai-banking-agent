@@ -1,6 +1,5 @@
 """工具闭环协议、时区和边界；不访问外网。"""
 import json
-from datetime import datetime, timezone
 
 import httpx
 import pytest
@@ -22,15 +21,9 @@ def test_chat_rejects_business_selection_context(field):
 
 
 @pytest.mark.asyncio
-async def test_time_and_invalid_arguments(monkeypatch):
-    monkeypatch.setattr(nova, 'utc_now', lambda: datetime(2026, 10, 10, 23, 30, tzinfo=timezone.utc))
-    result = nova.get_current_time(nova.TimeArguments())
-    assert result['local_time'] == '2026-10-11T07:30:00+08:00'
-    assert result['server_time_utc'] == '2026-10-10T23:30:00Z'
-    ny = nova.get_current_time(nova.TimeArguments(timezone='America/New_York'))
-    assert ny['local_time'] == '2026-10-10T19:30:00-04:00'
-    for arguments in ['{"timezone":"bad/timezone"}', '{"timezone":12}', '{"execute":true}', 'no json', 'null']:
-        call = {'function': {'name': 'get_current_time', 'arguments': arguments}}
+async def test_invalid_arguments_and_unknown_tool():
+    for arguments in ['{"execute":true}', '{"account_id":12}', 'no json', 'null']:
+        call = {'function': {'name': 'get_financial_overview', 'arguments': arguments}}
         assert (await nova.execute_tool(call))['error'] == 'INVALID_ARGUMENTS'
     assert (await nova.execute_tool({'function': {'name': 'transfer_money'}}))['error'] == 'UNKNOWN_TOOL'
 

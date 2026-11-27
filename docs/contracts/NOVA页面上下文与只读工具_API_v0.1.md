@@ -63,7 +63,6 @@ NOVA 已在时间查询 Agent Loop 上增加本人账户概览、账单统计、
 
 | 工具 | 参数 | 返回信息 |
 |---|---|---|
-| get_current_time | timezone，可省略 | 现实 UTC/指定时区时间，保持原有契约 |
 | get_financial_overview | 空对象 | 本人账户列表、账面/可用/占款总额、口径说明 |
 | get_bill_analysis | period/date/account_id/category，可省略 | 完整统计、上期比较、分类、趋势、异常与报告 |
 | list_transactions | 上述筛选及 page/page_size/tx_ids | 已完成流水、总数、分页及 has_more |

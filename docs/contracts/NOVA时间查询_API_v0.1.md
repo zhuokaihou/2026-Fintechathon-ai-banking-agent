@@ -1,5 +1,7 @@
 # NOVA 时间查询与最小 Agent Loop
 
+> **已下线（2026-11-27）**：`get_current_time` 工具已移除。NOVA 每轮上下文的 `system_status.server_time` 提供服务端北京时间与星期，相对日期和“现在几点”均以此为准；能力目录不再包含 `time` 业务域。本文仅作历史记录。
+
 本文记录时间工具基础契约。后续已扩展本人账户、账单、日历及店铺工具，当前页面协议、身份上下文及查询范围以 [NOVA只读工具契约](NOVA页面上下文与只读工具_API_v0.1.md) 为准。
 
 已实现登录后的时间查询闭环：NOVA 对话面板 → POST /api/v1/nova/chat → 原生模型 tool_calls → 时间工具 → role=tool 回传 → 模型最终回答。

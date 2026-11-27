@@ -93,8 +93,8 @@ async def test_history_is_sanitized_for_both_router_and_submodels(monkeypatch):
 async def test_ambiguous_tool_arguments_never_execute(arguments, monkeypatch):
     def forbidden(*args):
         pytest.fail('invalid arguments were executed')
-    monkeypatch.setitem(nova.TOOL_REGISTRY['get_current_time'], 'execute', forbidden)
-    result = await nova.execute_tool({'function': {'name': 'get_current_time', 'arguments': arguments}})
+    monkeypatch.setitem(nova.TOOL_REGISTRY['get_financial_overview'], 'execute', forbidden)
+    result = await nova.execute_tool({'function': {'name': 'get_financial_overview', 'arguments': arguments}})
     assert result['error'] == 'INVALID_ARGUMENTS'
 
 

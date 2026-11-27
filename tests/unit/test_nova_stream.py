@@ -41,7 +41,7 @@ async def test_client_streams_text_deltas_and_returns_full_message(monkeypatch):
     client = LLMService(httpx.MockTransport(handler))
     try:
         result = await client.generate_with_tools(messages=[{'role': 'user', 'content': 'hi'}],
-                                                  tools=[nova.TOOL_REGISTRY['get_current_time']['schema']], on_delta=on_delta)
+                                                  tools=[nova.TOOL_REGISTRY['get_financial_overview']['schema']], on_delta=on_delta)
         assert deltas == ['你好，', '这是', '流式回答']
         assert result.data == {'role': 'assistant', 'content': '你好，这是流式回答'}
         assert seen[0]['stream'] is True
@@ -83,7 +83,7 @@ async def test_malformed_stream_and_http_errors(monkeypatch):
         try:
             with pytest.raises(LLMError, match=code):
                 await client.generate_with_tools(messages=[{'role': 'user', 'content': 'hi'}],
-                                                 tools=[nova.TOOL_REGISTRY['get_current_time']['schema']], on_delta=on_delta)
+                                                 tools=[nova.TOOL_REGISTRY['get_financial_overview']['schema']], on_delta=on_delta)
         finally:
             await client.aclose()
 

@@ -94,7 +94,7 @@ CARD_TYPES: dict[str, CardType] = {
     "payment_request": CardType("payment_request", "现有收款申请", payment_request_card, payment_request_card.PaymentRequestChanges, (
         "只处理已经存在的收款申请（新建向别人收款用 collection；对方没有发来申请、本人主动给钱用 transfer）。新建时 action 必填：cancel 取消本人发出的待处理申请，"
         "respond 支付或拒绝别人向本人发起的申请；filters 按对方姓名、整数分金额、带时区的创建时间范围或已查到的申请 ID 筛选，"
-        "都不填时列出该方向全部可处理申请（相对日期先查当前时间）。卡上 options.requests 列出申请及勾选状态，"
+        "都不填时列出该方向全部可处理申请（相对日期按 system_status.server_time 换算）。卡上 options.requests 列出申请及勾选状态，"
         "用 select/deselect 勾选或取消勾选；respond 卡的付款账户从 options.payer_accounts 选，填入 set.payer_account_id。"
         "取消、支付、拒绝都须本人在卡片上点击；关闭卡片用 cancel，不会改变申请。")),
     "card_virtual": CardType("card_virtual", "申请虚拟卡", card_virtual_card, card_virtual_card.VirtualCardChanges, (

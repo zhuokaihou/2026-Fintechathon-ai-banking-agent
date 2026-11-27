@@ -75,7 +75,7 @@ class SpaceDelta(BaseModel):
     direct_reply: bool = Field(default=False, description=(
         "本轮既不办理或查询业务，也不续接、修改任何已有任务（如问候、致谢、询问 NOVA 能做什么、"
         "不涉及本人账户的银行金融常识或服务渠道问答、询问暂未接入的服务、询问现实当前时间）时为 true，表示无需更新任务空间、直接回答用户，"
-        "回答时可使用当前时间等基础工具；"
+        "现实当前时间以 system_status.server_time 为准；"
         "为 true 时不得同时修改任务空间或填写 clarification"))
     rationale: str = Field(max_length=200, description="本轮为何这样更新任务空间")
 
