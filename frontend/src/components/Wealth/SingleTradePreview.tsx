@@ -8,6 +8,7 @@ import VerificationDialog from '../SecondFactor/VerificationDialog';
 import TradeConfirmation from './TradeConfirmation';
 import {statusLabels} from './tradeStatus';
 import {wealthRequestFailure} from '../../utils/wealthFeedback';
+import { captureActiveSession } from '../../utils/sessionAuthentication';
 
 /** Bank preview/confirm/verify/execute shared by the three B4 input modes. */
 export default function SingleTradePreview({preview:initial,onClose,onActivity,onCompleted,redemption}:{preview:w.Preview;onClose:()=>void;onActivity:()=>void;onCompleted?:(message:string)=>void;redemption?:{holding_ratio:string;estimated_market_value_fen:number}}){
@@ -16,17 +17,28 @@ export default function SingleTradePreview({preview:initial,onClose,onActivity,o
   const [factor,setFactor]=useState<Factor|null>({method:'totp'});const [code,setCode]=useState('');
   const [busy,setBusy]=useState(false);const [notice,setNotice]=useState('');const [done,setDone]=useState(false);
   const [showVerification,setShowVerification]=useState(true);
-  const act=async(work:()=>Promise<void>)=>{setBusy(true);setNotice('');try{await work();}catch(error){setNotice(wealthRequestFailure(error));}finally{setBusy(false);}};
-  const execute=async()=>{const result=await w.post<w.Order>(`/previews/${preview.authorization_id}/execute`,{});setDone(true);setCode('');const message=`${statusLabels[result.status]??'状态待核对'}；${result.status==='SETTLED'?'模拟即时成交成功，资金与持仓已刷新':'交易结果待核对，请刷新状态'}。`;setNotice(message);onCompleted?.(message);onActivity();if(result.status==='SETTLED'&&finishTask){onClose();finishTask();}};
+  const act=async(work:(isCurrent:()=>boolean)=>Promise<void>)=>{
+    const isCurrent = captureActiveSession();
+    if (!isCurrent()) return;
+    setBusy(true);setNotice('');
+    try{await work(isCurrent);}catch(error){if(isCurrent())setNotice(wealthRequestFailure(error));}finally{setBusy(false);}
+  };
+  const execute=async(isCurrent:()=>boolean)=>{
+    if (!isCurrent()) return;
+    const result=await w.post<w.Order>(`/previews/${preview.authorization_id}/execute`,{});
+    if (!isCurrent()) return;
+    setDone(true);setCode('');const message=`${statusLabels[result.status]??'状态待核对'}；${result.status==='SETTLED'?'模拟即时成交成功，资金与持仓已刷新':'交易结果待核对，请刷新状态'}。`;setNotice(message);onCompleted?.(message);onActivity();if(result.status==='SETTLED'&&finishTask){onClose();finishTask();}
+  };
   const direction=preview.command.direction==='purchase'?'申购':'赎回';
   const verifying=!done&&preview.authorization_status==='AWAITING_MFA';
   const verify = () => {
     if (!factor) return;
-    return act(async () => {
+    return act(async isCurrent => {
       const result=await w.post<{status:string}>(`/previews/${preview.authorization_id}/verify`,{
         proof:code,method:factor.method,challenge_id:factor.method==='sms'?factor.challengeId:undefined,
       });
-      setPreview({...preview,authorization_status:result.status});setCode('');await execute();
+      if (!isCurrent()) return;
+      setPreview({...preview,authorization_status:result.status});setCode('');await execute(isCurrent);
     });
   };
   if (verifying && !finishTask && showVerification) return <VerificationDialog purpose="wealth" referenceId={preview.authorization_id}

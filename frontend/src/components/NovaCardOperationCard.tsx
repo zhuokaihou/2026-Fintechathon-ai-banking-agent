@@ -1,6 +1,6 @@
 import { trackCardSave } from './NovaTaskPresentation';
 import {requestFeedback} from '../utils/requestFeedback';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import * as bank from '../services/bank';
 import {
   cancelNovaTaskCard, changeNovaTaskCard, getNovaTaskSession, type NovaCardChanges, type NovaCardOperationCardView,
@@ -9,7 +9,7 @@ import {
 import CardOperationConfirmation from './CardManagement/CardOperationConfirmation';
 import { SecondFactor } from './SecondFactor';
 import { WorkbenchVerification } from './SecondFactor/VerificationDialog';
-import { formatFen } from '../utils/money';
+import { formatFen, yuanTextToFen } from '../utils/money';
 import { ACTION_HINTS, ACTION_LABELS, CHANNELS, STATUS_LABELS } from './CardManagement/cardActions';
 import { useTaskField } from './NovaTaskPresentation';
 
@@ -159,6 +159,11 @@ function SelectCard(props: Props) {
 
 type Limits = { single_txn_limit: string; daily_txn_limit: string; credit_limit: string };
 
+function sameLimit(left: string, right: string): boolean {
+  const amount = yuanTextToFen(left);
+  return left === right || (amount !== null && amount === yuanTextToFen(right));
+}
+
 /** 综合卡：绑定一张银行卡，横条切换栏目，可同时记录多项修改，一次生成确认信息、一次确认。 */
 function OperationCard(props: Props) {
   const { task } = props;
@@ -175,13 +180,24 @@ function OperationCard(props: Props) {
   const setLimits=(value:Limits)=>{
     setSingleLimit(value.single_txn_limit);setDailyLimit(value.daily_txn_limit);setCreditLimit(value.credit_limit);
   };
+  const savedLimits = useRef(limitsOf());
   const [revising, setRevising] = useState(false);
-  useEffect(() => { setLimits(limitsOf()); setRevising(false); }, [view.version, task.operation?.operation_id, task.operation?.status]);
+  useEffect(() => {
+    const before = savedLimits.current;
+    const saved = limitsOf();
+    const refresh = (local: string, key: keyof Limits) =>
+      view.status !== 'DRAFT' || sameLimit(local, before[key]) || sameLimit(local, saved[key]) ? saved[key] : local;
+    savedLimits.current = saved;
+    setSingleLimit(local => refresh(local, 'single_txn_limit'));
+    setDailyLimit(local => refresh(local, 'daily_txn_limit'));
+    setCreditLimit(local => refresh(local, 'credit_limit'));
+    setRevising(false);
+  }, [view.version, task.operation?.operation_id, task.operation?.status]);
   const editing = view.status === 'DRAFT' || (revising && view.editable);
   const tab = fields.tab;
   const operation = task.operation ?? null;
   const dirtyLimits = () => Object.fromEntries((['single_txn_limit', 'daily_txn_limit', 'credit_limit'] as const)
-    .filter(key => key in fields && limits[key] !== (fields[key] ?? '') && limits[key] !== '').map(key => [key, limits[key]]));
+    .filter(key => key in fields && limits[key] !== '' && !sameLimit(limits[key], fields[key] ?? '')).map(key => [key, limits[key]]));
   const saveLimits = () => { const set = dirtyLimits(); if (Object.keys(set).length) void writer.save({ set }); };
   const tabs = view.options.tabs.filter(item => item.available);
   const statusOption = tab && !SETTING_TABS.has(tab) ? view.options.status_actions.find(item => item.option_id === tab) : undefined;

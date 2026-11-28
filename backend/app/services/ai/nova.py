@@ -323,9 +323,9 @@ async def chat(message: str, history: list[dict], *, model=None, context: ToolCo
 
     # 护栏与规划并行：护栏不读写数据库，规划模型调用也不落库；运行时在保存任务空间、执行节点、
     # 推送事件或给出任何回复之前会等护栏放行（scope_gate）。护栏拦截时规划结果整体丢弃。
+    edits = await card_edits.pending(context)
     guard = asyncio.create_task(guarded_check())
     try:
-        edits = await card_edits.pending(context)
         with perf_timing.span("Agent 运行时"):
             result = await runtime_chat(message, history, model=model, context=context, on_event=on_event,
                                         card_edits=edits, scope_gate=lambda: guard)

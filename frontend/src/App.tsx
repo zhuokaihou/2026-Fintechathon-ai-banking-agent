@@ -1,5 +1,6 @@
 import type {NovaBillAction} from './services/nova';
 import WorkspaceScrollbar from './components/WorkspaceScrollbar';
+import ContentBoundary from './components/ContentBoundary';
 import {focusWorkspaceTarget} from './utils/workspaceFocus';
 import Modal from './components/Modal';
 import TransferTiming from './components/TransferTiming';
@@ -9,7 +10,7 @@ import { FormEvent, useCallback, lazy, Suspense, useEffect, useRef, useState } f
 import * as bank from './services/bank';
 import {manualDrafts} from './services/wealthManualDraft';
 import {post as wealthPost} from './services/wealth';
-import {AUTHENTICATION_EXPIRED_EVENT,authenticationExpiredMessage} from './utils/sessionAuthentication';
+import {AUTHENTICATION_EXPIRED_EVENT,authenticationExpiredMessage,beginSignOut,captureActiveSession,finishSignOut} from './utils/sessionAuthentication';
 import BeijingClock from './components/BeijingClock';
 import SecurityNotice from './components/SecurityNotice';
 import TransferContacts, { type TransferChoice } from './components/TransferContacts';
@@ -48,6 +49,13 @@ const wealthConsumerPreviewEnabled = import.meta.env.DEV && new URLSearchParams(
 const CardManagement = lazy(() => import('./components/CardManagement'));
 const ThirdPartyServices = lazy(() => import('./components/ThirdPartyServices'));
 const MerchantDashboard = lazy(() => import('./components/MerchantDashboard'));
+
+function WorkspaceUnavailable() {
+  return <section className="card">
+    <p role="alert">此工作台暂时无法打开。</p>
+    <button type="button" className="secondary" onClick={() => window.location.reload()}>刷新页面</button>
+  </section>;
+}
 
 function positionAuthMask(app: HTMLElement) {
   const width = document.documentElement.clientWidth, height = window.innerHeight;
@@ -114,6 +122,9 @@ function App() {
   const [accounts, setAccounts] = useState<bank.Account[]>([]);
   const [recipients, setRecipients] = useState<bank.Recipient[]>([]);
   const [transactions, setTransactions] = useState<bank.Transaction[]>([]);
+  const activeBankUser = useRef(user?.user_id);
+  activeBankUser.current = user?.user_id;
+  const bankReadSequence = useRef(0);
   const [bankRevision, setBankRevision] = useState(0);
   const [novaPrompts, setNovaPrompts] = useState<NovaPromptRequest[]>([]);
   useEffect(() => { setNovaPrompts([]); }, [user?.user_id]);
@@ -178,7 +189,6 @@ function App() {
   const [appView, setAppView] = useState<'banking' | 'thirdParty'>('banking');
   const [bankingSection, setBankingSection] = useState<BankingSection>(wealthConsumerPreviewEnabled ? 'wealth' : 'home');
   const prepareNovaLogout = useRef<(() => Promise<void>) | null>(null);
-  const logoutPending = useRef(false);
   const [agentOpen, setAgentOpen] = useState(() => window.matchMedia('(min-width: 1101px)').matches);
   const [agentExpanded, setAgentExpanded] = useState(!wealthConsumerPreviewEnabled);
   const [agentModeDirection, setAgentModeDirection] = useState<'expanding' | 'collapsing' | null>(null);
@@ -407,7 +417,7 @@ function App() {
   const [enrollOpen, setEnrollOpen] = useState(false);
   const [enrollData, setEnrollData] = useState<bank.TotpEnroll | null>(null);
   const [enrollCode, setEnrollCode] = useState('');
-  const [rebindConfirmOpen, setRebindConfirmOpen] = useState(false);
+  const [authenticatorInfoOpen, setAuthenticatorInfoOpen] = useState(false);
   const assetSummary=useAssetSummary(user&&!['U007','U008'].includes(user.user_id)?user.user_id:null,bankRevision,
     appView==='banking'&&['home','wealth'].includes(bankingSection)?bankingSection:null);
   const bankShellRef = useRef<HTMLDivElement>(null);
@@ -421,7 +431,17 @@ function App() {
   };
 
   const load = async () => {
-    if (!user) return;
+    if (!user || activeBankUser.current !== user.user_id) return;
+    const token = localStorage.getItem('token');
+    if (!token) {
+      logout();
+      setStatus(authenticationExpiredMessage);
+      return;
+    }
+    const read = ++bankReadSequence.current;
+    const isCurrent = () => read === bankReadSequence.current && activeBankUser.current === user.user_id
+      && localStorage.getItem('token') === token;
+
     setOverviewLoading(true); setOverviewError('');
     try {
       if (['U007', 'U008'].includes(user.user_id)) {
@@ -429,12 +449,14 @@ function App() {
           bank.accounts(user.user_id),
           bank.history(),
         ]);
+        if (!isCurrent()) return;
         setAccounts(merchantAccounts);
         setTransactions(merchantTransactions);
         setBankRevision(value => value + 1);
         return;
       }
       const [a, r, h, requests, subscriptionItems] = await Promise.all([bank.accounts(user.user_id), bank.recipients(), bank.history(), bank.paymentRequests(), bank.listSubscriptions()]);
+      if (!isCurrent()) return;
       setAccounts(a); setRecipients(r); setTransactions(h); setPaymentRequests(requests); setSubscriptions(subscriptionItems);
       setBankRevision(value => value + 1);
       const defaultFrom = a.find(acc => acc.account_type === 'savings')?.account_id || a[0]?.account_id || '';
@@ -442,12 +464,15 @@ function App() {
       setFromAccount(current => current && a.some(acc => acc.account_id === current && canPayTransfer(acc.account_type)) ? current : defaultPayer);
       setRequestPayerIds(current => current.filter(id => r.some(rec => rec.user_id === id)));
       setRequestAccountId(current => current && a.some(acc => acc.account_id === current) ? current : defaultFrom);
-      bank.totpStatus().then(s => setTotpEnabled(s.enabled)).catch(() => {});
+      bank.totpStatus().then(s => { if (isCurrent()) setTotpEnabled(s.enabled); }).catch(() => {});
     } catch (error) {
-      if (!localStorage.getItem('token')) {
-        logout(); setStatus('登录已过期，请重新登录');
-      } else { setStatus(message(error)); setOverviewError('账户与订阅读取失败，请重试。'); }
-    } finally { setOverviewLoading(false); }
+      if (isCurrent()) {
+        setStatus(message(error));
+        setOverviewError('账户与订阅读取失败，请重试。');
+      }
+    } finally {
+      if (isCurrent()) setOverviewLoading(false);
+    }
   };
 
   useEffect(() => { load(); }, [user?.user_id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -465,25 +490,38 @@ function App() {
     }
   }, [appView, bankingSection, transferTab]);
   useEffect(() => {
-    if (!activeTask || !['WAITING_EXECUTION', 'EXECUTING', 'RECONCILING'].includes(activeTask.phase)) return;
+    if (!user || !activeTask || !['WAITING_EXECUTION', 'EXECUTING', 'RECONCILING'].includes(activeTask.phase)) return;
+    const token = localStorage.getItem('token');
+    let live = true;
+    let polling = false;
+    const isCurrent = () => live && activeBankUser.current === user.user_id && localStorage.getItem('token') === token;
     const timer = window.setInterval(async () => {
+      if (polling || !isCurrent()) return;
+      polling = true;
       try {
         const task = await bank.getTask(activeTask.task_id);
+        if (!isCurrent()) return;
         setActiveTask(task); setStatus(task.message);
         if (task.phase === 'FINISHED') {
-          if (user) localStorage.removeItem(`scheduled-task-${user.user_id}`);
+          localStorage.removeItem('scheduled-task-' + user.user_id);
           await load();
         }
-      } catch (error) { setStatus(message(error)); }
+      } catch (error) {
+        if (isCurrent()) setStatus(message(error));
+      } finally {
+        polling = false;
+      }
     }, 1500);
-    return () => window.clearInterval(timer);
-  }, [activeTask?.task_id, activeTask?.phase]); // eslint-disable-line react-hooks/exhaustive-deps
+    return () => { live = false; window.clearInterval(timer); };
+  }, [user?.user_id, activeTask?.task_id, activeTask?.phase]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     setActiveTask(null);
     if (!user) return;
     const userId = user.user_id;
+    const token = localStorage.getItem('token');
     let cancelled = false;
+    const isCurrent = () => !cancelled && activeBankUser.current === userId && localStorage.getItem('token') === token;
     const scheduledKey = `scheduled-task-${userId}`;
     const activeKey = `active-task-${userId}`;
     const scheduledTaskId = localStorage.getItem(scheduledKey);
@@ -496,7 +534,7 @@ function App() {
         if (!taskId) continue;
         try {
           const task = await bank.getTask(taskId);
-          if (cancelled) return;
+          if (!isCurrent()) return;
           if (task.phase === 'FINISHED' && taskId === scheduledTaskId && !restoredPayment) {
             localStorage.removeItem(scheduledKey);
             if (taskId === activeTaskId) localStorage.removeItem(activeKey);
@@ -505,7 +543,7 @@ function App() {
             return;
           }
         } catch (error) {
-          if (cancelled) return;
+          if (!isCurrent()) return;
           const code = (error as { response?: { status?: number } }).response?.status;
           if (code !== 404) { setStatus(message(error)); return; }
           if (taskId === activeTaskId) localStorage.removeItem(activeKey);
@@ -515,11 +553,11 @@ function App() {
       // Only recover an existing task from the retired transfer conversation.
       if (!legacySession || restoredPayment) return;
       const { task } = await bank.getConversation(legacySession);
-      if (cancelled || !task || !task.allowed_actions.length) return;
+      if (!isCurrent() || !task || !task.allowed_actions.length) return;
       setHandoffTransferId(task.task_id);
       setActiveTask(current => current ?? task);
     }
-    void restoreTransfer().catch(error => { if (!cancelled) setStatus(message(error)); });
+    void restoreTransfer().catch(error => { if (isCurrent()) setStatus(message(error)); });
     return () => { cancelled = true; };
   }, [user?.user_id]);
 
@@ -572,8 +610,18 @@ function App() {
     finally { authenticationPending.current = false; setIsAuthenticating(false); }
   };
 
+  const captureOperationSession = () => {
+    const owner = user?.user_id;
+    const isActive = captureActiveSession();
+    return () => !!owner && activeBankUser.current === owner && isActive();
+  };
+
+  const preparingTransfer = useRef<symbol | null>(null);
+  const transferDraftRequest = useRef<{ key: string; request_id: string; operation_id: string } | null>(null);
   const submitTransfer = async (event: FormEvent) => {
-    event.preventDefault(); setStatus(''); setTransferError('');
+    event.preventDefault();
+    if (preparingTransfer.current || isActing || !user) return;
+    setStatus(''); setTransferError('');
     if (!fromAccount) return setTransferError('请选择付款账户');
     if (!recipientName.trim()) return setTransferError('请填写收款人户名或备注名');
     if (!/^\d+(\.\d{1,2})?$/.test(amount.trim()) || Number(amount) <= 0) return setTransferError('请输入大于 0 的金额，最多两位小数');
@@ -581,28 +629,50 @@ function App() {
       if (!scheduledAt) return setTransferError('请选择定时执行时间');
       if (new Date(fromBeijingInput(scheduledAt)).getTime() <= Date.now()) return setTransferError('定时执行时间必须晚于当前时间');
     }
-    setIsActing(true);
+    const isCurrent = captureOperationSession();
+    if (!isCurrent()) return;
+    const preparation = Symbol();
+    preparingTransfer.current = preparation; setIsActing(true);
+    let sent = false;
     try {
       const choice = await bank.resolveTransferRecipient(recipientName.trim(), recipientMode,
         recipientNumbers[recipientMode].trim(), recipientAccountIds[recipientMode]);
-      const task = await bank.createTransferTask({
-        request_id: newId(), operation_id: newId(), from_account: fromAccount,
+      if (!isCurrent()) return;
+      const draft = {
+        from_account: fromAccount,
         to_account: choice.account_id,
         recipient_phone: recipientMode === 'phone' && recipientNumbers.phone.trim()
           ? recipientNumbers.phone.trim() : undefined,
         recipient_card_number: recipientMode === 'card' && recipientNumbers.card.trim()
           ? recipientNumbers.card.trim() : undefined,
         amount: Number(amount), note: note.trim() ? note : null,
-        note_source: note.trim() ? 'manual' : 'cleared',
+        note_source: note.trim() ? 'manual' as const : 'cleared' as const,
         scheduled_at: transferMode === 'scheduled' ? fromBeijingInput(scheduledAt) : undefined,
-      });
+      };
+      const key = JSON.stringify([user.user_id, draft]);
+      if (transferDraftRequest.current?.key !== key) {
+        transferDraftRequest.current = { key, request_id: newId(), operation_id: newId() };
+      }
+      const { request_id, operation_id } = transferDraftRequest.current;
+      sent = true;
+      const task = await bank.createTransferTask({ ...draft, request_id, operation_id });
+      if (!isCurrent()) return;
+      transferDraftRequest.current = null;
       if (user && transferMode === 'scheduled') {
         localStorage.setItem(`scheduled-task-${user.user_id}`, task.task_id);
       }
       setActiveTask(task); setTransferFocus('task'); setStatus(task.message);
       if (user) localStorage.setItem(`active-task-${user.user_id}`, task.task_id);
-    } catch (error) { setTransferError(message(error)); }
-    finally { setIsActing(false); }
+    } catch (error) {
+      if (!isCurrent()) return;
+      const statusCode = (error as { response?: { status: number } })?.response?.status;
+      setTransferError(sent && (!statusCode || statusCode >= 500)
+        ? '暂时无法核对草稿。保留当前输入，再点“核对转账”可接回这笔。'
+        : message(error));
+    } finally {
+      if (preparingTransfer.current === preparation) preparingTransfer.current = null;
+      if (isCurrent()) setIsActing(false);
+    }
   };
 
   const chooseTransferRecipient = (choice: TransferChoice) => {
@@ -616,6 +686,8 @@ function App() {
 
   const saveEditedNote = async () => {
     if (!activeTask || editingNote === null) return;
+    const isCurrent = captureOperationSession();
+    if (!isCurrent()) return;
     setIsActing(true);
     try {
       const updated = await bank.modifyTask(activeTask, {
@@ -624,38 +696,72 @@ function App() {
         note: editNoteCleared ? null : editingNote,
         note_source: editNoteCleared ? 'cleared' : 'manual',
       });
+      if (!isCurrent()) return;
       setActiveTask(updated); setEditingNote(null); setStatus('备注已更新，请重新确认新计划');
-    } catch (error) { setStatus(message(error)); }
-    finally { setIsActing(false); }
+    } catch (error) { if (isCurrent()) setStatus(message(error)); }
+    finally { if (isCurrent()) setIsActing(false); }
   };
 
+  const sendingPaymentRequest = useRef<symbol | null>(null);
+  const paymentRequestDraft = useRef<{ payloadKey: string; idempotencyKey: string } | null>(null);
   const submitPaymentRequest = async (event: FormEvent) => {
-    event.preventDefault(); setStatus(''); setRequestError('');
+    event.preventDefault();
+    if (sendingPaymentRequest.current || isActing || !user) return;
+    setStatus(''); setRequestError('');
     if (requestPayerIds.length === 0 || !requestAccountId) return setRequestError('请至少选择一位付款人和收款账户');
     if (!/^\d+(\.\d{1,2})?$/.test(requestAmount.trim()) || Number(requestAmount) <= 0) return setRequestError('请输入大于 0 的金额，最多两位小数');
     const amountFen = Math.round(Number(requestAmount) * 100);
     if (splitEqually && amountFen % requestPayerIds.length !== 0) {
       return setRequestError('总金额无法精确均分到分，请调整金额');
     }
+
+    const isCurrent = captureOperationSession();
+    if (!isCurrent()) return;
+    const payload = {
+      payer_user_ids: [...requestPayerIds].sort(),
+      receive_account_id: requestAccountId,
+      amount: Number(requestAmount),
+      split_equally: splitEqually,
+      note: requestNote || undefined,
+    };
+    const payloadKey = JSON.stringify([user.user_id, payload]);
+    if (paymentRequestDraft.current?.payloadKey !== payloadKey) {
+      paymentRequestDraft.current = { payloadKey, idempotencyKey: newId() };
+    }
+    const submission = paymentRequestDraft.current;
+    const sending = Symbol();
+    sendingPaymentRequest.current = sending;
     setIsActing(true);
     try {
-      await bank.createPaymentRequestBatch({
-        payer_user_ids: requestPayerIds, receive_account_id: requestAccountId,
-        amount: Number(requestAmount), split_equally: splitEqually,
-        note: requestNote || undefined, idempotency_key: newId(),
-      });
-      setRequestAmount(''); setRequestNote(''); setStatus(`已向 ${requestPayerIds.length} 人发出收款申请`); await load();
-    } catch (error) { setRequestError(message(error)); }
-    finally { setIsActing(false); }
+      const requests = await bank.createPaymentRequestBatch({ ...payload, idempotency_key: submission.idempotencyKey });
+      if (!isCurrent() || paymentRequestDraft.current !== submission) return;
+      paymentRequestDraft.current = null;
+      setRequestAmount(current => current === requestAmount ? '' : current);
+      setRequestNote(current => current === requestNote ? '' : current);
+      setStatus('已向 ' + requests.length + ' 人发出收款申请');
+      await load();
+    } catch (error) {
+      if (!isCurrent() || paymentRequestDraft.current !== submission) return;
+      const statusCode = (error as { response?: { status: number } })?.response?.status;
+      setRequestError(!statusCode || statusCode === 408 || statusCode >= 500
+        ? '暂时无法核对发送结果。保留当前输入，再点“发出收款申请”可核对原批次。'
+        : message(error));
+    } finally {
+      if (sendingPaymentRequest.current === sending) sendingPaymentRequest.current = null;
+      if (isCurrent()) setIsActing(false);
+    }
   };
 
   const actOnPaymentRequest = async (request: bank.PaymentRequest, action: 'accept' | 'reject' | 'cancel') => {
     if (isActing) return;
+    const isCurrent = captureOperationSession();
+    if (!isCurrent()) return;
     setIsActing(true); setStatus('');
     try {
       if (action === 'accept') {
         if (!fromAccount) throw new Error('请选择付款账户');
         const task = await bank.acceptPaymentRequest(request, fromAccount);
+        if (!isCurrent()) return;
         const payment = { taskId: task.task_id, requestId: request.payment_request_id };
         setPaymentTask(payment);
         setActiveTask(task);
@@ -671,86 +777,131 @@ function App() {
       }
       else if (action === 'reject') await bank.rejectPaymentRequest(request);
       else await bank.cancelPaymentRequest(request);
+      if (!isCurrent()) return;
       setStatus(action === 'reject' ? '已拒绝收款申请' : '已取消收款申请');
       await load();
-    } catch (error) { setStatus(message(error)); }
-    finally { setIsActing(false); }
+    } catch (error) { if (isCurrent()) setStatus(message(error)); }
+    finally { if (isCurrent()) setIsActing(false); }
   };
 
   const reviewBillSubscription = async (id: string) => {
     if (isActing) return;
+    const isCurrent = captureOperationSession();
+    if (!isCurrent()) return;
     const visit=navigationVersion.current;
     setIsActing(true); setStatus('');
     try {
       const subscription = subscriptions.find(item => item.subscription_id === id) || (await bank.listSubscriptions()).find(item => item.subscription_id === id);
+      if (!isCurrent() || visit !== navigationVersion.current) return;
       if (!subscription) throw new Error('订阅已变化，请刷新后重试');
       const preview = await bank.previewSubscriptionCancellation(subscription);
-      if (visit!==navigationVersion.current) return;
+      if (!isCurrent() || visit !== navigationVersion.current) return;
       openSection('subscriptions', false);
       setSelectedSubscriptionId(id);
       setSubscriptionFocusId(id);
       setPendingChargeSubscription(null); setPendingSubscription(preview.subscription);
       setSubscriptionCancellationToken(preview.confirmation_token);
-    } catch (error) { setStatus(message(error)); }
-    finally { setIsActing(false); }
+    } catch (error) { if (isCurrent() && visit === navigationVersion.current) setStatus(message(error)); }
+    finally { if (isCurrent()) setIsActing(false); }
+  };
+
+  const beginSubscriptionCancellation = async (subscription: bank.Subscription) => {
+    if (isActing) return;
+    const isCurrent = captureOperationSession();
+    if (!isCurrent()) return;
+    setIsActing(true); setSubscriptionError(null); setPendingSubscription(subscription); setSubscriptionCancellationToken('');
+    setPendingChargeSubscription(null); setSubscriptionChargeId('');
+    try {
+      const preview = await bank.previewSubscriptionCancellation(subscription);
+      if (!isCurrent()) return;
+      setPendingSubscription(preview.subscription);
+      setSubscriptionCancellationToken(preview.confirmation_token);
+    } catch (error) {
+      if (isCurrent()) setSubscriptionError({ id: subscription.subscription_id, message: message(error) });
+    } finally {
+      if (isCurrent()) setIsActing(false);
+    }
   };
 
   const confirmSubscriptionCancellation = async () => {
     if (!pendingSubscription || !subscriptionCancellationToken || isActing) return;
+    const isCurrent = captureOperationSession();
+    if (!isCurrent()) return;
     setIsActing(true); setStatus(''); setSubscriptionError(null);
     try {
       const updated = await bank.cancelSubscription(pendingSubscription, subscriptionCancellationToken);
+      if (!isCurrent()) return;
       setSubscriptions(items => items.map(item => item.subscription_id === updated.subscription_id ? updated : item));
       setPendingSubscription(null); setSubscriptionCancellationToken('');
       await load();
-    } catch (error) { setSubscriptionError({ id: pendingSubscription.subscription_id, message: message(error) }); }
-    finally { setIsActing(false); }
+    } catch (error) { if (isCurrent()) setSubscriptionError({ id: pendingSubscription.subscription_id, message: message(error) }); }
+    finally { if (isCurrent()) setIsActing(false); }
   };
 
   const restoreSubscriptionForTesting = async (subscription: bank.Subscription) => {
     if (isActing) return;
+    const isCurrent = captureOperationSession();
+    if (!isCurrent()) return;
     setIsActing(true); setStatus(''); setSubscriptionError(null);
     try {
       const updated = await bank.restoreSubscriptionForTesting(subscription);
+      if (!isCurrent()) return;
       setSubscriptions(items => items.map(item => item.subscription_id === updated.subscription_id ? updated : item));
       await load();
-    } catch (error) { setSubscriptionError({ id: subscription.subscription_id, message: message(error) }); }
-    finally { setIsActing(false); }
+    } catch (error) { if (isCurrent()) setSubscriptionError({ id: subscription.subscription_id, message: message(error) }); }
+    finally { if (isCurrent()) setIsActing(false); }
   };
 
   const confirmSubscriptionCharge = async () => {
     if (!pendingChargeSubscription || !subscriptionChargeId || isActing) return;
+    const isCurrent = captureOperationSession();
+    if (!isCurrent()) return;
     setIsActing(true); setStatus(''); setSubscriptionError(null);
     try {
       const result = await bank.simulateSubscriptionCharge(pendingChargeSubscription, subscriptionChargeId);
+      if (!isCurrent()) return;
       setSubscriptions(items => items.map(item => item.subscription_id === result.subscription.subscription_id ? result.subscription : item));
       setPendingChargeSubscription(null); setSubscriptionChargeId('');
       await load();
-    } catch (error) { setSubscriptionError({ id: pendingChargeSubscription.subscription_id, message: message(error) }); }
-    finally { setIsActing(false); }
+    } catch (error) { if (isCurrent()) setSubscriptionError({ id: pendingChargeSubscription.subscription_id, message: message(error) }); }
+    finally { if (isCurrent()) setIsActing(false); }
   };
 
-  const actOnTask = async (action: 'confirm' | 'cancel' | 'reconcile') => {
-    if (!activeTask || isActing) return;
+  const showTransferResult = async (task: bank.TaskSnapshot) => {
+    setActiveTask(task); setStatus(task.message);
+    if (task.phase !== 'FINISHED') return;
+    if (user) {
+      localStorage.removeItem(`scheduled-task-${user.user_id}`);
+      localStorage.removeItem(`active-task-${user.user_id}`);
+      if (paymentTask?.taskId === task.task_id) localStorage.removeItem(`active-payment-request-${user.user_id}`);
+    }
+    setAmount(''); setNote(''); setScheduledAt(''); await load();
+  };
+
+  const actOnTask = async (action: 'confirm' | 'accept' | 'cancel' | 'reconcile') => {
+    if (!activeTask?.allowed_actions.includes(action) || isActing) return;
+    const isCurrent = captureOperationSession();
+    if (!isCurrent()) return;
     setIsActing(true);
     try {
-      let task = action === 'confirm' ? await bank.confirmTask(activeTask, newId())
-        : action === 'cancel' ? await bank.cancelTask(activeTask, newId())
-        : await bank.reconcileTask(activeTask, newId());
+      const transition = { confirm: bank.confirmTask, accept: bank.acceptTask, cancel: bank.cancelTask, reconcile: bank.reconcileTask };
+      let task = await transition[action](activeTask, newId());
+      if (!isCurrent()) return;
       if (action === 'confirm' && task.allowed_actions.includes('accept')) {
+        setActiveTask(task); setStatus(task.message);
         task = await bank.acceptTask(task, newId());
       }
-      setActiveTask(task); setStatus(task.message);
-      if (action === 'confirm' && task.allowed_actions.includes('verify')) openTransferVerification();
-      if (task.phase === 'FINISHED') {
-        if (user) {
-          localStorage.removeItem(`scheduled-task-${user.user_id}`);
-          localStorage.removeItem(`active-task-${user.user_id}`);
-        }
-        setAmount(''); setNote(''); setScheduledAt(''); await load();
-      }
-    } catch (error) { setStatus(message(error)); }
-    finally { setIsActing(false); }
+      if (!isCurrent()) return;
+      await showTransferResult(task);
+      if (isCurrent() && action === 'confirm' && task.allowed_actions.includes('verify')) openTransferVerification();
+    } catch (error) {
+      if (!isCurrent()) return;
+      const latest = await bank.getTask(activeTask.task_id).catch(() => null);
+      if (!isCurrent()) return;
+      if (latest && latest.state_version !== activeTask.state_version) await showTransferResult(latest);
+      else setStatus(message(error));
+    }
+    finally { if (isCurrent()) setIsActing(false); }
   };
 
   const errorCode = (error: unknown) =>
@@ -763,62 +914,87 @@ function App() {
   // 提交 TOTP 验证码完成红色路径强验证。
   const submitMfa = async () => {
     if (!activeTask || !mfaFactor || mfaCode.length !== 6 || isActing) return;
+    const isCurrent = captureOperationSession();
+    if (!isCurrent()) return;
     setIsActing(true); setStatus(''); setMfaError('');
     try {
       let task = await bank.verifyTask(activeTask, newId(), mfaCode, mfaFactor);
+      if (!isCurrent()) return;
+      setActiveTask(task); setStatus(task.message); setMfaOpen(false); setMfaCode('');
       if (task.allowed_actions.includes('accept')) {
         task = await bank.acceptTask(task, newId());
       }
-      setActiveTask(task); setStatus(task.message);
-      setMfaOpen(false); setMfaCode('');
-      if (task.phase === 'FINISHED') {
-        if (user) {
-          localStorage.removeItem('scheduled-task-' + user.user_id);
-          localStorage.removeItem('active-task-' + user.user_id);
-          localStorage.removeItem('active-payment-request-' + user.user_id);
-        }
-        setAmount(''); setNote(''); setScheduledAt(''); await load();
-      }
+      if (isCurrent()) await showTransferResult(task);
     } catch (error) {
-      setMfaError(message(error));
+      if (!isCurrent()) return;
+      const latest = await bank.getTask(activeTask.task_id).catch(() => null);
+      if (!isCurrent()) return;
+      if (latest && !latest.allowed_actions.includes('verify')) {
+        setMfaOpen(false); setMfaCode(''); await showTransferResult(latest);
+      } else {
+        if (latest) setActiveTask(latest);
+        setMfaError(message(error));
+      }
       // 尚未绑定验证器时，直接引导去绑定。
-      if (errorCode(error) === 'TOTP_NOT_ENROLLED') { setMfaOpen(false); setMfaCode(''); void startEnroll(); }
-    } finally { setIsActing(false); }
+      if (isCurrent() && errorCode(error) === 'TOTP_NOT_ENROLLED') { setMfaOpen(false); setMfaCode(''); void startEnroll(); }
+    } finally { if (isCurrent()) setIsActing(false); }
   };
 
   // 打开绑定弹窗：向后端申请新密钥与二维码。
-  // 后端每次 enroll 都会重置密钥并作废已绑定的验证器，所以已绑定时先请本人确认，确认后才申请新密钥。
   const openEnroll = () => {
     if (isActing) return;
     setStatus('');
-    if (totpEnabled) { setRebindConfirmOpen(true); return; }
+    if (totpEnabled) { setAuthenticatorInfoOpen(true); return; }
     void startEnroll();
   };
   const startEnroll = async () => {
-    setRebindConfirmOpen(false);
+    const isCurrent = captureOperationSession();
+    if (!isCurrent()) return;
     try {
       const data = await bank.totpEnroll();
-      setTotpEnabled(false); // 新密钥确认前不生效，旧验证器已作废
+      if (!isCurrent()) return;
       setEnrollData(data); setEnrollCode(''); setEnrollOpen(true);
-    } catch (error) { setStatus(message(error)); }
+    } catch (error) {
+      if (!isCurrent()) return;
+      if (errorCode(error) === 'TOTP_ALREADY_ENROLLED') setTotpEnabled(true);
+      setStatus(message(error));
+    }
   };
 
   // 确认绑定：校验一次验证码后正式启用。
   const submitEnroll = async () => {
     if (enrollCode.length !== 6 || isActing) return;
+    const isCurrent = captureOperationSession();
+    if (!isCurrent()) return;
     setIsActing(true); setStatus('');
     try {
       await bank.totpConfirm(enrollCode);
+      if (!isCurrent()) return;
       setTotpEnabled(true); setEnrollOpen(false); setEnrollData(null); setEnrollCode('');
       setStatus('验证器绑定成功，后续大额转账可用它完成身份验证');
-    } catch (error) { setStatus(message(error)); }
-    finally { setIsActing(false); }
+    } catch (error) {
+      if (!isCurrent()) return;
+      if (errorCode(error) === 'TOTP_ALREADY_ENROLLED') {
+        setTotpEnabled(true); setEnrollOpen(false); setEnrollData(null); setEnrollCode('');
+      }
+      setStatus(message(error));
+    }
+    finally { if (isCurrent()) setIsActing(false); }
   };
 
   const logout = () => {
+    activeBankUser.current = undefined;
+    bankReadSequence.current++;
+    setOverviewLoading(false); setOverviewError('');
+    setTransferError(''); setRequestError(''); setSubscriptionError(null);
     clearModeTransition();
     setAgentModeDirection(null);
     manualDrafts.clear();
+    transferDraftRequest.current = null;
+    paymentRequestDraft.current = null;
+    preparingTransfer.current = null;
+    sendingPaymentRequest.current = null;
+    setIsActing(false);
     localStorage.removeItem('token'); localStorage.removeItem('bank-user');
     setUser(null); setAccounts([]); setRecipients([]); setTransactions([]); setPaymentRequests([]); setSubscriptions([]); setPendingSubscription(null); setSubscriptionCancellationToken(''); setPendingChargeSubscription(null); setSubscriptionChargeId('');
     setActiveTask(null); setStatus('');
@@ -827,7 +1003,7 @@ function App() {
     setAmount(''); setNote(''); setEditingNote(null); setEditNoteCleared(false); setTransferMode('instant');
     setRequestAmount(''); setRequestNote(''); setSplitEqually(false);
     setHandoffTransferId(undefined); setTransferTab('transfer'); setPaymentTask(undefined); setTransferFocus(undefined);
-    setTotpEnabled(false); setMfaOpen(false); setMfaCode(''); setEnrollOpen(false); setEnrollData(null); setEnrollCode(''); setRebindConfirmOpen(false);
+    setTotpEnabled(false); setMfaOpen(false); setMfaCode(''); setEnrollOpen(false); setEnrollData(null); setEnrollCode(''); setAuthenticatorInfoOpen(false);
     setSelectedCardId(undefined); setSelectedSubscriptionId(undefined);
     setBillPageContext({ version: 1, page: 'insights' });
     setThirdPartyPageContext({ version: 1, page: 'thirdParty' });
@@ -836,13 +1012,14 @@ function App() {
   };
 
   const signOut = async () => {
-    if (logoutPending.current) return;
-    logoutPending.current = true;
+    // Stop new operation steps immediately while NOVA prepares a blank conversation.
+    const token = beginSignOut();
+    if (!token) return;
     try {
       await prepareNovaLogout.current?.();
     } finally {
-      if (localStorage.getItem('token')) logout();
-      logoutPending.current = false;
+      if (localStorage.getItem('token') === token) logout();
+      finishSignOut(token);
     }
   };
 
@@ -935,7 +1112,10 @@ function App() {
   const dispatchScheduledTask = (task: bank.ScheduledTask) => {
     const id = task.dispatch_request_id;
     if (!id || !user) return;
-    setNovaPrompts(items => [...items, { id, text: task.description, context: { version: 1, page: 'home' }, userId: user.user_id }]);
+    const openOnly = task.dispatch_pending === false && !!task.dispatch_session_id;
+    setNovaPrompts(items => [...items, { id: openOnly ? newId() : id, text: task.description,
+      context: { version: 1, page: 'home' }, userId: user.user_id,
+      sessionId: task.dispatch_session_id, openOnly }]);
     showWorkbench();
     setAgentOpen(true);
   };
@@ -944,9 +1124,9 @@ function App() {
     busy={isAuthenticating} status={status} onPhone={setPhone} onPassword={setPassword} onName={setName}
     onSubmit={authenticate} onMode={() => { setLoginMode(loginMode === 'login' ? 'register' : 'login'); setStatus(''); }} />;
 
-  if (['U007', 'U008'].includes(user.user_id)) return <><BeijingClock /><button className="secondary" onClick={() => setBankingSection(section => section === 'audit' ? 'home' : 'audit')}>{bankingSection === 'audit' ? '返回商户工作台' : '操作记录'}</button><Suspense fallback={<main className="auth"><section className="card"><p>正在加载商户工作台…</p></section></main>}>
+  if (['U007', 'U008'].includes(user.user_id)) return <><BeijingClock /><button className="secondary" onClick={() => setBankingSection(section => section === 'audit' ? 'home' : 'audit')}>{bankingSection === 'audit' ? '返回商户工作台' : '操作记录'}</button><ContentBoundary key={bankingSection} fallback={<WorkspaceUnavailable />}><Suspense fallback={<main className="auth"><section className="card"><p>正在加载商户工作台…</p></section></main>}>
     {bankingSection === 'audit' ? <Audit key={user.user_id} /> : <MerchantDashboard user={user} accounts={accounts} transactions={transactions} revision={bankRevision} accountsLoading={overviewLoading} accountError={overviewError} onRefresh={load} onLogout={logout} />}
-  </Suspense></>;
+  </Suspense></ContentBoundary></>;
 
   const confirmationCard = activeTask?.confirmation_card;
   const payerCardTail = confirmationCard?.payer_card_masked?.slice(-4)
@@ -972,6 +1152,7 @@ function App() {
       <div className="confirm">
         {activeTask.allowed_actions.includes('cancel') && <button className="secondary" disabled={isActing} onClick={() => actOnTask('cancel')}>取消任务</button>}
         {activeTask.allowed_actions.includes('confirm') && <button disabled={isActing} onClick={() => actOnTask('confirm')}>{activeTask.scheduled_at ? '确认定时转账' : linkedPaymentTask ? '确认付款' : '确认转账'}</button>}
+        {activeTask.allowed_actions.includes('accept') && <button disabled={isActing} onClick={() => actOnTask('accept')}>{linkedPaymentTask ? '继续提交付款' : '继续提交转账'}</button>}
         {activeTask.allowed_actions.includes('verify') && <button disabled={isActing} onClick={openTransferVerification}>身份验证</button>}
         {activeTask.allowed_actions.includes('reconcile') && <button disabled={isActing} onClick={() => actOnTask('reconcile')}>核对银行结果</button>}
       </div>
@@ -1008,6 +1189,7 @@ function App() {
         <SecurityNotice userId={user.user_id} />
         {status && !(appView === 'banking' && bankingSection === 'subscriptions') && <p className="notice global-notice">{status}</p>}
         <div className="workspace-content" ref={setWorkbenchInert}>
+        <ContentBoundary key={appView === 'thirdParty' ? appView : bankingSection} fallback={<WorkspaceUnavailable />}>
         {appView==='banking'&&bankingSection==='wealth'&&import.meta.env.DEV&&import.meta.env.VITE_B6_BROWSER_TEST==='true'&&<p className="notice" role="status">B6 理财验收环境 · 固定方案与独立账户</p>}
         {appView === 'thirdParty' ? <Suspense fallback={<section className="card"><p>正在加载第三方服务…</p></section>}>
           <ThirdPartyServices requestedTab={manualService} onContextChange={updateThirdPartyPageContext} revision={bankRevision} onGoBank={goToBankPayment}
@@ -1120,16 +1302,7 @@ function App() {
         const active = subscription.status === 'ACTIVE';
         const confirming = pendingSubscription?.subscription_id === subscription.subscription_id || pendingChargeSubscription?.subscription_id === subscription.subscription_id;
         const operationError = subscriptionError?.id === subscription.subscription_id ? subscriptionError.message : undefined;
-        return <li key={subscription.subscription_id} id={'subscription-' + subscription.subscription_id} tabIndex={-1} className={[selectedSubscriptionId === subscription.subscription_id ? 'nova-selected-row' : '', highlighted ? 'subscription-date-selected' : '', confirming ? 'subscription-confirming' : ''].join(' ')}><div className="subscription-face" aria-hidden={confirming || undefined} {...(confirming ? { inert: '' } : {})}><span className="subscription-monogram" aria-hidden="true">{subscription.merchant_name.slice(0, 1)}</span><span className="subscription-info"><strong>{subscription.merchant_name}</strong><b className="subscription-price">{formatYuan(subscription.amount)}<small> / 月</small></b><small>扣费账户：{subscription.debit_account_label}</small><small>{active ? `计划扣费：${beijingTime(subscription.next_charge_at)}` : `已于 ${subscription.cancelled_at ? beijingTime(subscription.cancelled_at) : '-'} 取消`}</small>{subscription.source_transaction_id && <small>识别依据：已有历史扣费</small>}</span><div className="subscription-action"><strong className={active ? 'in' : 'hint'}>{active ? '生效中' : '已取消'}</strong>{active ? <><button disabled={isActing} onClick={() => { setPendingSubscription(null); setPendingChargeSubscription(subscription); setSubscriptionChargeId(newId()); }}>模拟扣费</button><button className="secondary" disabled={isActing} onClick={async () => {
-          setIsActing(true); setSubscriptionError(null); setPendingSubscription(subscription); setSubscriptionCancellationToken('');
-          setPendingChargeSubscription(null); setSubscriptionChargeId('');
-          try {
-            const preview = await bank.previewSubscriptionCancellation(subscription);
-            setPendingSubscription(preview.subscription);
-            setSubscriptionCancellationToken(preview.confirmation_token);
-          } catch (error) { setSubscriptionError({ id: subscription.subscription_id, message: message(error) }); }
-          finally { setIsActing(false); }
-        }}>取消订阅</button></> : <button className="secondary" disabled={isActing} onClick={() => restoreSubscriptionForTesting(subscription)}>恢复订阅（测试专用）</button>}</div></div>{confirming && <SubscriptionConfirmation label={`${subscription.merchant_name}操作确认`} returnFocusLabel={pendingSubscription?.subscription_id === subscription.subscription_id ? '取消订阅' : '模拟扣费'} busy={isActing} onBack={() => { setPendingSubscription(null); setSubscriptionCancellationToken(''); setPendingChargeSubscription(null); setSubscriptionChargeId(''); setSubscriptionError(null); }}>
+        return <li key={subscription.subscription_id} id={'subscription-' + subscription.subscription_id} tabIndex={-1} className={[selectedSubscriptionId === subscription.subscription_id ? 'nova-selected-row' : '', highlighted ? 'subscription-date-selected' : '', confirming ? 'subscription-confirming' : ''].join(' ')}><div className="subscription-face" aria-hidden={confirming || undefined} {...(confirming ? { inert: '' } : {})}><span className="subscription-monogram" aria-hidden="true">{subscription.merchant_name.slice(0, 1)}</span><span className="subscription-info"><strong>{subscription.merchant_name}</strong><b className="subscription-price">{formatYuan(subscription.amount)}<small> / 月</small></b><small>扣费账户：{subscription.debit_account_label}</small><small>{active ? `计划扣费：${beijingTime(subscription.next_charge_at)}` : `已于 ${subscription.cancelled_at ? beijingTime(subscription.cancelled_at) : '-'} 取消`}</small>{subscription.source_transaction_id && <small>识别依据：已有历史扣费</small>}</span><div className="subscription-action"><strong className={active ? 'in' : 'hint'}>{active ? '生效中' : '已取消'}</strong>{active ? <><button disabled={isActing} onClick={() => { setPendingSubscription(null); setPendingChargeSubscription(subscription); setSubscriptionChargeId(newId()); }}>模拟扣费</button><button className="secondary" disabled={isActing} onClick={() => void beginSubscriptionCancellation(subscription)}>取消订阅</button></> : <button className="secondary" disabled={isActing} onClick={() => restoreSubscriptionForTesting(subscription)}>恢复订阅（测试专用）</button>}</div></div>{confirming && <SubscriptionConfirmation label={`${subscription.merchant_name}操作确认`} returnFocusLabel={pendingSubscription?.subscription_id === subscription.subscription_id ? '取消订阅' : '模拟扣费'} busy={isActing} onBack={() => { setPendingSubscription(null); setSubscriptionCancellationToken(''); setPendingChargeSubscription(null); setSubscriptionChargeId(''); setSubscriptionError(null); }}>
       {pendingSubscription?.subscription_id === subscription.subscription_id && <div className="subscription-confirm">
         <SubscriptionCancellationConfirmation subscription={pendingSubscription} />
         <div className="confirm"><button className="secondary" disabled={isActing} onClick={() => { setPendingSubscription(null); setSubscriptionCancellationToken(''); }}>返回</button><button disabled={isActing || !subscriptionCancellationToken} onClick={confirmSubscriptionCancellation}>{isActing ? (subscriptionCancellationToken ? '正在取消…' : '正在核对…') : '确认取消'}</button></div>
@@ -1149,6 +1322,7 @@ function App() {
 
       }} />}
     </>}
+        </ContentBoundary>
         </div>
       </div>
     </div>
@@ -1158,13 +1332,12 @@ function App() {
       summary={<ConfirmationHeading title={confirmationCard?.recipient_name || '付款金额'}
         label={confirmationCard?.recipient_name ? '收款人' : undefined} amount={formatYuan(confirmationCard?.amount ?? activeTask.operation.amount)} />}
       onSubmit={submitMfa} onDismiss={() => { setMfaOpen(false); setMfaCode(''); }} />}
-    {rebindConfirmOpen && <Modal onClick={() => setRebindConfirmOpen(false)} onDismiss={() => setRebindConfirmOpen(false)}>
-      <div className="card" role="dialog" aria-modal="true" aria-labelledby="rebind-title" style={{ width: 400, maxWidth: '90vw' }} onClick={e => e.stopPropagation()}>
-        <h2 id="rebind-title">🔐 重新绑定验证器</h2>
-        <p className="hint">你已经绑定过验证器。重新绑定会立即作废当前验证器里的 NOVA 条目，完成新绑定之前，大额转账、调高卡片额度等需要验证器的操作都无法进行。</p>
+    {authenticatorInfoOpen && <Modal onClick={() => setAuthenticatorInfoOpen(false)} onDismiss={() => setAuthenticatorInfoOpen(false)}>
+      <div className="card" role="dialog" aria-modal="true" aria-labelledby="authenticator-title" style={{ width: 400, maxWidth: '90vw' }} onClick={e => e.stopPropagation()}>
+        <h2 id="authenticator-title">已绑定验证器</h2>
+        <p className="hint">需要身份验证时，请打开现有验证器查看验证码。此页面只支持首次绑定。</p>
         <div className="confirm">
-          <button className="secondary" onClick={() => setRebindConfirmOpen(false)}>保留当前验证器</button>
-          <button onClick={() => void startEnroll()}>作废并重新绑定</button>
+          <button onClick={() => setAuthenticatorInfoOpen(false)}>知道了</button>
         </div>
       </div>
     </Modal>}

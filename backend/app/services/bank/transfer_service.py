@@ -429,12 +429,18 @@ async def submit_transfer(
         await require_reconciled(db, sender.account_id)
         # 定时任务锁定的资金只能由关联到该锁定的付款使用。
         from .scheduled_holds import draw, drawable_hold
-        funding_hold = await drawable_hold(db, account_id=sender.account_id, operation_id=command.operation_id,
-                                           payment_request_id=payment_request.payment_request_id if payment_request else None)
-        drawable_fen = min(command.amount_fen, funding_hold.amount_fen - funding_hold.used_fen) if funding_hold else 0
-        if await available_cash(db, sender.account_id, balance_fen) + drawable_fen < command.amount_fen:
+        funding_hold = None
+        try:
+            funding_hold = await drawable_hold(db, account_id=sender.account_id, operation_id=command.operation_id,
+                                               payment_request_id=payment_request.payment_request_id if payment_request else None)
+        except BankError as funding_error:
+            error = (funding_error.code, funding_error.message)
+        remaining_fen = funding_hold.amount_fen - funding_hold.used_fen if funding_hold else 0
+        if error is None and funding_hold and funding_hold.purpose == "custom_task" and remaining_fen < command.amount_fen:
+            error = ("SCHEDULED_BUDGET_EXCEEDED", "任务锁定资金不足，本次付款未执行")
+        if error is None and await available_cash(db, sender.account_id, balance_fen) + min(command.amount_fen, remaining_fen) < command.amount_fen:
             error = ("INSUFFICIENT_FUNDS", "余额不足")
-        elif daily_used_fen + command.amount_fen > limit_fen:
+        if error is None and daily_used_fen + command.amount_fen > limit_fen:
             error = ("DAILY_LIMIT_EXCEEDED", "超过付款账户日转账限额")
 
         bank_operation = BankOperationORM(

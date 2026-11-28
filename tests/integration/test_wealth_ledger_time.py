@@ -4,10 +4,13 @@ from datetime import datetime, timezone, timedelta
 import pytest
 from sqlalchemy import select, func
 
-from tests.integration.test_wealth_bank import store, REAL_BUSINESS_NOW, assess, authorize, command, move
+from tests.integration.test_wealth_bank import store, REAL_BUSINESS_NOW, authorize, command
+from tests.integration.test_wealth_instant import bound, setup
+from tests.integration.test_wealth_shared_accounts import seed_legacy_purchase_hold
 from backend.app.domain.time import BEIJING, utc_iso, as_utc, utc_now
 from backend.app.models import AccountORM, TransactionORM
-from backend.app.models.wealth import WealthClockORM, WealthLedgerReviewORM
+from backend.app.models.wealth import WealthClockORM, WealthLedgerReviewORM, WealthOrderORM
+from backend.app.services.bank.audit_service import record_bank_event
 from backend.app.services.bank import wealth_service as bank, wealth_research as research
 from backend.app.services.bank.wealth_reconciliation import reconcile, require_reconciled
 from backend.app.services.bank.transfer_service import BankError
@@ -28,21 +31,22 @@ async def test_ordinary_clock_ignores_mock_but_disposable_context_uses_business_
 
 
 @pytest.mark.asyncio
-async def test_reconciliation_preserves_money_and_restricts_ordinary_future_pricing(store):
+async def test_reconciliation_preserves_money_and_restricts_ordinary_future_pricing(store, monkeypatch):
     async with store() as db:
-        await assess(db)
-        cmd = command("historic-future-pricing")
-        await bank.accept_many(db, "U1", [(cmd, await authorize(db, cmd))])
-        await move(db, 30)
-        # 强制结算测试合同未来净值，复现旧普通账户污染（仅隔离库）。
-        result = await bank.settle(db, cmd.operation_id)
+        await setup(db, monkeypatch)
+        cmd = await bound(db, command("historic-future-pricing"))
+        result = (await bank.accept_many(db, "U1", [(cmd, await authorize(db, cmd))]))[0]
         assert result["status"] == "SETTLED"
+        # Restore historical clock anomalies in the isolated test ledger.
+        order = await db.get(WealthOrderORM, cmd.operation_id)
+        order.pricing_date = (utc_now() + timedelta(days=100)).astimezone(BEIJING).date()
         tx = await db.get(TransactionORM, bank.stable_id("WPT", cmd.operation_id))
         tx.timestamp = utc_now() + timedelta(days=100)
         await db.commit()
         before = (await db.get(AccountORM, "A1")).balance_fen
         preview = await reconcile(db)
         assert preview["rows"][0]["status"] == "RECONCILIATION_REQUIRED"
+        assert preview["rows"][0]["future_pricing_at_recording"]
         assert await db.scalar(select(func.count()).select_from(WealthLedgerReviewORM)) == 0
         await reconcile(db, apply=True)
         assert (await db.get(AccountORM, "A1")).balance_fen == before
@@ -54,13 +58,12 @@ async def test_reconciliation_preserves_money_and_restricts_ordinary_future_pric
 
 
 @pytest.mark.asyncio
-async def test_proven_legacy_transaction_backlink_is_metadata_only_and_idempotent(store):
+async def test_proven_legacy_transaction_backlink_is_metadata_only_and_idempotent(store, monkeypatch):
     async with store() as db:
-        await assess(db)
-        cmd = command('legacy-backlink')
-        await bank.accept_many(db, 'U1', [(cmd, await authorize(db, cmd))])
-        await move(db, 12)
-        assert (await bank.settle(db, cmd.operation_id))['status'] == 'SETTLED'
+        await setup(db, monkeypatch)
+        cmd = await bound(db, command('legacy-backlink'))
+        result = (await bank.accept_many(db, 'U1', [(cmd, await authorize(db, cmd))]))[0]
+        assert result['status'] == 'SETTLED'
         tx = await db.get(TransactionORM, bank.stable_id('WPT', cmd.operation_id))
         tx.operation_id = None
         await db.commit()
@@ -77,18 +80,17 @@ async def test_proven_legacy_transaction_backlink_is_metadata_only_and_idempoten
 @pytest.mark.asyncio
 @pytest.mark.parametrize('evidence',[True,False])
 async def test_legacy_acceptance_time_requires_bound_audit_and_preserves_business_dates(store,evidence):
-    from backend.app.models.wealth import WealthOrderORM
     async with store() as db:
-        await assess(db)
-        cmd=command('legacy-acceptance-clock')
-        await bank.accept_many(db,'U1',[(cmd,await authorize(db,cmd))])
-        row=await db.get(WealthOrderORM,cmd.operation_id)
-        dates=(row.pricing_date,row.confirm_date,row.cash_date)
-        row.accepted_at=utc_now()+timedelta(days=100)
-        if not evidence:
-            from sqlalchemy import delete
-            from backend.app.models.audit_log import AuditLogORM
-            await db.execute(delete(AuditLogORM).where(AuditLogORM.action=='investment_accept'))
+        operation_id = 'legacy-acceptance-clock'
+        await seed_legacy_purchase_hold(db, operation_id, 100_000)
+        row = await db.get(WealthOrderORM, operation_id)
+        dates = (row.pricing_date, row.confirm_date, row.cash_date)
+        row.accepted_at = utc_now() + timedelta(days=100)
+        if evidence:
+            record_bank_event(db, event_key=operation_id, subject_user_id='U1',
+                action='investment_accept', result='success',
+                facts={'operation_id': operation_id, 'version_id': row.version_id, 'digest': row.param_digest},
+                decision_chain=['historical_fixture_acceptance'])
         await db.commit()
         preview=await reconcile(db)
         assert preview['acceptance_times'][0]['evidence_verified']==evidence

@@ -74,6 +74,8 @@ class Anomaly(BaseModel):
     reason: str
     tx_ids: list[str] = Field(default_factory=list)
     category: str | None = None
+    priority: Literal["check_first", "attention", "recurring"] | None = None
+    merchant_name: str | None = None
 
 
 from .bill_insights import BillTransaction, ChangeExplanation

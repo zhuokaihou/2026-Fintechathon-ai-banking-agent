@@ -88,6 +88,11 @@ GRAPH_SYSTEM_PROMPT = (
     + CARD_FOLLOWUP_PROMPT)
 
 
+PLANNER_SYSTEM_PROMPT = (
+    "你是 NOVA 的任务规划器，只规划已接入的银行和生活服务。需本人确认、验证或付款时保留任务卡。"
+    + SPOKEN_NUMBER_RULES)
+
+
 def _phase_tools(registry: dict) -> set[str]:
     # 只有能力目录中登记过的工具能进入白名单，即使模型请求其他已注册工具的名字也不行。
     return catalog_tools(set(registry))
@@ -331,7 +336,7 @@ async def chat(message: str, history: list[dict], *, model=None,
     try:
         from .graph_runner import TURN_SECONDS
         async with asyncio.timeout(TURN_SECONDS) as turn_scope:
-            messages.append({"role": "system", "content": "业务能力目录：" + json.dumps(catalog, ensure_ascii=False)})
+            messages.append({"role": "system", "content": "业务能力目录：" + json.dumps(catalog, ensure_ascii=False, separators=(',', ':'))})
             # 整个对话维护一个任务空间：本轮先由模型给出对空间的增量更新并持久化，再由节点调度器执行。
             from ..bank import nova_task_graphs
             # 检查当前这一次request_id有没有自己的快照（如果是请求重试，这里就会有，否则是None）
@@ -360,8 +365,9 @@ async def chat(message: str, history: list[dict], *, model=None,
                 # 返回更新后的图； 如果用户意思模糊不知道怎么更新，写clarification
                 try:
                     with perf_timing.span("任务规划 task_graph.update"):
-                        updated, clarification, direct = await task_graph.update(client, messages, catalog, view,
-                                                                                 context.request_id)
+                        planning_messages = [{"role": "system", "content": PLANNER_SYSTEM_PROMPT}, *messages[1:]]
+                        updated, clarification, direct = await task_graph.update(
+                            client, planning_messages, catalog, view, context.request_id)
                 except Exception:
                     # 规划失败时，若护栏本就拦截，按护栏回复处理，而不是报规划错误。
                     await pass_gate()

@@ -79,15 +79,25 @@ async def place_hold(db: AsyncSession, *, hold_id: str, subject_user_id: str, ac
     return hold_view(hold)
 
 
-async def link_hold(db: AsyncSession, *, hold_id: str, subject_user_id: str, link_key: str) -> None:
+async def stage_hold_link(db: AsyncSession, *, hold_id: str, subject_user_id: str, link_key: str,
+                          amount_fen: int | None = None) -> None:
+    """Stage the link with the caller's business write, under the funding account lock."""
     hold = await _owned(db, hold_id, subject_user_id)
+    await _lock_account(db, hold.account_id)
+    await db.refresh(hold)
     if hold.status != HELD:
-        return
+        raise BankError("任务资金已退回，不能继续使用原付款", "SCHEDULED_HOLD_CLOSED", 409)
+    if amount_fen is not None and hold.amount_fen - hold.used_fen < amount_fen:
+        raise BankError("订单超过任务剩余预算，请调整商品或数量", "SCHEDULED_BUDGET_EXCEEDED", 409)
     link = await db.get(ScheduledCashHoldLinkORM, link_key)
     if link is None:
         db.add(ScheduledCashHoldLinkORM(link_key=link_key, hold_id=hold_id))
     elif link.hold_id != hold_id:
         raise BankError("该付款已关联其他锁定资金", "HOLD_LINK_CONFLICT", 409)
+
+
+async def link_hold(db: AsyncSession, *, hold_id: str, subject_user_id: str, link_key: str) -> None:
+    await stage_hold_link(db, hold_id=hold_id, subject_user_id=subject_user_id, link_key=link_key)
     await db.commit()
 
 
@@ -132,8 +142,11 @@ async def drawable_hold(db: AsyncSession, *, account_id: str, operation_id: str,
         if link is None:
             continue
         hold = await db.get(ScheduledCashHoldORM, link.hold_id, populate_existing=True)
-        if hold is not None and hold.status == HELD and hold.account_id == account_id:
-            return hold
+        if hold is None or hold.status != HELD:
+            raise BankError("任务资金已退回或用完，原付款未执行", "SCHEDULED_HOLD_CLOSED", 409)
+        if hold.account_id != account_id:
+            raise BankError("请使用本任务的锁定账户付款", "SCHEDULED_ACCOUNT_MISMATCH", 409)
+        return hold
     return None
 
 

@@ -85,9 +85,7 @@ def paginate(items, page, size):
 
 async def list_products(arguments, context):
     shop = resolve_shop(arguments, context)
-    items = shop_reads.products(shop)
-    if arguments.keyword:
-        items = [item for item in items if arguments.keyword.casefold() in (item['name'] + ' ' + item['description']).casefold()]
+    items = shop_reads.products(shop, keyword=arguments.keyword)
     if arguments.min_price_fen is not None:
         items = [item for item in items if item['price_fen'] >= arguments.min_price_fen]
     if arguments.max_price_fen is not None:
@@ -131,10 +129,12 @@ async def get_order(arguments, context):
     return envelope(shop, 'shop.order', item)
 
 
-async def chat_shop_tasks(db, user_id: str, state: dict) -> list[dict]:
+async def chat_shop_tasks(db, user_id: str, state: dict, session_id: str | None = None) -> list[dict]:
+    from .scheduled_funding import payment_budget
     from .task_cards.shop import card_view, payment_accounts
     views = []
     accounts = None
+    budget = None
     for entry in state.get('shop_tasks', []):
         if entry.get('closed'):
             continue
@@ -145,11 +145,12 @@ async def chat_shop_tasks(db, user_id: str, state: dict) -> list[dict]:
             except shop_reads.ShopReadError:
                 continue
         if accounts is None:
-            accounts = await payment_accounts(db, user_id)
+            budget = await payment_budget(db, user_id, session_id)
+            accounts = await payment_accounts(db, user_id, budget)
         views.append({'entry_id': entry['entry_id'], 'origin_request_id': entry['origin_request_id'],
                       'shop': entry.get('shop'), 'shop_name': shop_reads.SHOPS[entry['shop']]['name'] if entry.get('shop') else None,
                       'prefill': entry['prefill'], 'notice': entry.get('notice'), 'order': order,
-                      'card': card_view(entry, order, accounts)})
+                      'card': card_view(entry, order, accounts, budget)})
     return views
 
 

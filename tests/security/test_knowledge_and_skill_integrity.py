@@ -164,3 +164,31 @@ def test_skill_tampering_fails_closed(monkeypatch, tmp_path, mutation):
         manifest.write_text('{}')
     with pytest.raises(ValueError, match='SKILL_INTEGRITY_REJECTED'):
         release.load_verified_skill('wealth')
+
+
+def test_logins_issued_in_the_same_second_are_distinct_and_old_tokens_still_verify(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    from jose import jwt
+
+    from backend.app.middleware import auth
+
+    issued = datetime.now(timezone.utc).replace(microsecond=0)
+
+    class FixedTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return issued.astimezone(tz) if tz else issued.replace(tzinfo=None)
+
+    monkeypatch.setattr(auth, "datetime", FixedTime)
+    first = auth.create_access_token({"sub": "U001"})
+    second = auth.create_access_token({"sub": "U001"})
+    assert first != second
+    first_claims, second_claims = auth.verify_token(first), auth.verify_token(second)
+    assert first_claims["sub"] == second_claims["sub"] == "U001"
+    assert first_claims["exp"] == second_claims["exp"]
+    assert first_claims["jti"] != second_claims["jti"]
+
+    older = jwt.encode({"sub": "U001", "exp": issued + timedelta(hours=1)},
+                       auth.JWT_SECRET, algorithm=auth.JWT_ALGORITHM)
+    assert auth.verify_token(older)["sub"] == "U001"

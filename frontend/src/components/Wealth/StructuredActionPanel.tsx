@@ -3,7 +3,7 @@ import type {ReactNode} from 'react';
 import WorkspaceTabs from '../WorkspaceTabs';
 import type { ManualPrefill } from '../../services/manualPrefill';
 import AgentStepCard,{WealthStepContext,useStepInstruction,useStepReady,useStepVisible,PICKING_STAGES} from './AgentStepCard';
-import type {NovaWealthView,NovaWealthCommand,NovaWealthCard} from '../../services/nova';
+import {isWealthReadCommand,type NovaWealthView,type NovaWealthCommand,type NovaWealthCard} from '../../services/nova';
 import {ManualDraftStore} from '../../services/wealthManualDraft';
 import {emptyProductSelection,selectRefs,displayedShare,type ProductSelectionState} from './productSelection';
 import {wealthFeedback,wealthRequestFailure} from '../../utils/wealthFeedback';
@@ -64,6 +64,7 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentV
   const commandApplied=useRef<string|null>(null);
   const [facts,setFacts]=useState<{owner:string;assets:w.Assets;products:w.Product[];tasks:w.WealthTask[];accountId:string}|null>(null);
   const ready=facts?.owner===userId?facts:null;
+  const needsCatalogue = !agentCommand || agentCommand.kind === 'compare' || !isWealthReadCommand(agentCommand.kind);
   const contextId=ready?.assets.context_id??'legacy-v1';
   const shared=useManualDraft(ready?draftScope(userId,contextId,ready.assets.cash.map(a=>a.account_id)):null,contextId,draftStore);
   const [candidateGroups,setCandidateGroups]=shared('candidateGroups');
@@ -254,14 +255,13 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentV
     if(agentContext&&assets.context_id!==agentContext)throw new Error('理财任务的账户范围已变化，请重新生成任务。');
     const context=assets.context_id??'legacy-v1';const cached=displayCatalogue.current;
     const requestScope=userId+':'+context;
-    const needsCatalogue=agentCommand?.kind!=='returns';
     if(needsCatalogue&&!(cached?.user===userId&&cached.context===context) && catalogueRequest.current?.scope!==requestScope){
       const promise=w.get<w.Product[]>('/products').catch(e=>{if(catalogueRequest.current?.scope===requestScope)catalogueRequest.current=null;throw e;});
       catalogueRequest.current={scope:requestScope,promise};
     }
     const products=!needsCatalogue?[]:cached?.user===userId&&cached.context===context?cached.products:await catalogueRequest.current!.promise;
     if(!active)return;
-    displayCatalogue.current={user:userId,context,products};
+    if(needsCatalogue)displayCatalogue.current={user:userId,context,products};
     draftStore.bind(draftScope(userId,assets.context_id??'legacy-v1',assets.cash.map(a=>a.account_id)),assets.context_id??'legacy-v1');
     const nextScope=draftScope(userId,assets.context_id??'legacy-v1',assets.cash.map(a=>a.account_id));
     if(factScope.current!==nextScope){setActivityNotice('');setDetailView(null);setCompareView(false);setResults({});setActionErrors({});setConfirm(null);setReviewing(false);client.current.setContext(null);}
@@ -283,7 +283,7 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentV
     factScope.current=nextScope;
     client.current.setContext(assets.context_id??'legacy-v1');
     setFacts({owner:userId,assets,products,tasks:tasks.items,accountId:contexts.selected===context?contexts.items.find(c=>c.context_id===context)?.account_id??'':''});
-  }).catch(()=>{if(active){client.current.setContext(null);setDetailView(null);setCompareView(false);setFacts(null);setError('账户资料读取失败，请重试。');}}).finally(()=>{if(active)setReading(false);});return()=>{active=false;};},[userId,revision,reload]);
+  }).catch(()=>{if(active){client.current.setContext(null);setDetailView(null);setCompareView(false);setFacts(null);setError('账户资料读取失败，请重试。');}}).finally(()=>{if(active)setReading(false);});return()=>{active=false;};},[userId,revision,reload,agentContext,needsCatalogue]);
   useEffect(()=>{const refresh=()=>{if(document.visibilityState==='visible')setReload(n=>n+1);};window.addEventListener('focus',refresh);return()=>window.removeEventListener('focus',refresh);},[]);
   const blockedAccounts=ready?.tasks.filter(t=>!['COMPLETED','PARTIAL_COMPLETED','CANCELLED','FAILED'].includes(t.status)&&(t.control_mode!=='AGENT'||t.status==='PAUSED')).map(t=>t.account_id)??[];
   scope.current=ready?.assets.context_id??null;
@@ -402,7 +402,7 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentV
     void apply().catch(e=>setError(wealthRequestFailure(e)));
   },[ready,reading,agentVisible,agentCommand,agentTaskId,agentRequestId,run,contextId]);
   const loadDetail=useCallback<ProductDetailLoader>(async(id,period,version)=>{
-    const response=await run('show_product_detail',{product_id:id,product_version:version,period},version?{object_type:'products',ids:[`${id}:${version}`]}:undefined);
+    const response=await run('show_product_detail',{product_id:id,product_version:version,period});
     if(response?.status!=='ok')throw new Error(response?.message??'详情查询失败');
     return response.data as ProductDetailData;
   },[run]);
@@ -584,7 +584,7 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentV
       {result.required_fields.map(field=><div key={field.field}><p>{field.reason}</p>{field.options&&field.options.length>0&&<label>补充选择<select defaultValue="" onChange={e=>{if(field.field==='redemption.position_key'){setPositionState(current=>({...current,selected:[e.target.value]}));}else if(field.field==='product_id'){setTarget(e.target.value);}}}><option value="">请选择</option>{field.options.map(x=><option value={x.id} key={x.id}>{x.label}</option>)}</select></label>}</div>)}
       {page&&page.table_data.object_type==='positions'&&<AgentStepCard stage="holdings" title="勾选要赎回的持仓" canContinue={positionState.selected.length>0}><PositionTable stepped={!!agentCommand} data={{...page.table_data,scope_key:JSON.stringify([userId,contextId,page.table_data.scope_key])}} control={{state:positionState,onChange:next=>{setPositionState(next);if(redeemForm){if(next.selected.join('|')!==positionState.selected.join('|'))holdingsChange(next);}else if(onView)onView(holdingsSelection(page.table_data.rows as w.PositionRow[],next.selected));}}} loadDetail={loadDetail} blockedAccounts={blockedAccounts} onRedeem={agentCommand?undefined:selectRedeem} onReturns={agentCommand?undefined:openReturns}/></AgentStepCard>}
       {converted&&<><p>赎回{converted.resolved_units}份 · 比例{(Number(converted.holding_ratio)*100).toFixed(4)}% · 市值{w.money(converted.estimated_market_value_fen)}</p><p>预计费用{w.money(converted.estimated_fee_fen)} · 预计到账{w.money(converted.estimated_net_cash_fen)}</p><button onClick={()=>setConfirm(converted)}>继续本人确认与验证</button></>}
-      {detail&&<article><h4>{detail.name} · {detail.product_id}</h4><p>风险等级 {detail.risk_level??'尚未核实'} · 最新净值 {detail.latest_nav?.nav??'缺少资料'}（{detail.latest_nav?.date??'未知'}）</p><p>{detail.chart?.notice??'暂无行情'} · 已读取{detail.chart?.points.length??0}个行情点。可继续打开下方完整详情查看图表。</p><details><summary>起购、持有与到账规则</summary><p>起购 {w.money(detail.rules?.min_amount_fen)} · 持有期 {detail.rules?.holding_days??'未核实'}天 · 赎回成交后即时到账</p><p>资料时点（北京时间）：{beijingTime(detail.as_of)}</p></details><button className="secondary" onClick={()=>{const p=ready?.products.find(p=>p.product_id===detail.product_id);if(p)setDetailView({id:p.product_id,version:p.version});}}>打开完整产品详情</button></article>}
+      {detail&&<article><h4>{detail.name} · {detail.product_id}</h4><p>风险等级 {detail.risk_level??'尚未核实'} · 最新净值 {detail.latest_nav?.nav??'缺少资料'}（{detail.latest_nav?.date??'未知'}）</p><p>{detail.chart?.notice??'暂无行情'} · 已读取{detail.chart?.points.length??0}个行情点。可继续打开下方完整详情查看图表。</p><details><summary>起购、持有与到账规则</summary><p>起购 {w.money(detail.rules?.min_amount_fen)} · 持有期 {detail.rules?.holding_days??'未核实'}天 · 赎回成交后即时到账</p><p>资料时点（北京时间）：{beijingTime(detail.as_of)}</p></details><button className="secondary" onClick={()=>setDetailView({id:detail.product_id,version:detail.product_version})}>打开完整产品详情</button></article>}
       {compared&&<><p>已比较{compared.length}只产品：{compared.map(p=>p.name).join('、')}。</p><button className="secondary" onClick={()=>setCompareView(true)}>重新选择并查看比较</button></>}
     </>}</section>;
   };
@@ -666,7 +666,7 @@ export default function StructuredActionPanel({userId,revision,onActivity,agentV
       </fieldset>
     </div>}
     {/* 聊天中的产品详情卡：卡片要展示的产品资料与净值图内联在卡内，不弹出浮层，也不能关掉。 */}
-    {agentCommand?.kind==='detail'&&agentCommand.products[0]&&<ProductDetail inline productId={agentCommand.products[0].product_id} productVersion={agentCommand.products[0].product_version} loadDetail={loadDetail} onClose={()=>{}}
+    {agentVisible&&ready&&!reading&&agentCommand?.kind==='detail'&&agentCommand.products[0]&&<ProductDetail inline productId={agentCommand.products[0].product_id} productVersion={agentCommand.products[0].product_version} onClose={()=>{}}
       chartPeriod={agentCard?.view_context?.chart_period??'1y'} onChartPeriod={displayForm?period=>change({chart_period:period}):undefined}/>}
     {detailView&&!(agentCommand?.kind==='detail'&&agentCommand.products[0]?.product_id===detailView.id&&agentCommand.products[0]?.product_version===detailView.version)&&<ProductDetail productId={detailView.id} productVersion={detailView.version} loadDetail={loadDetail} onClose={()=>setDetailView(null)}
       chartPeriod={displayForm?agentCard?.view_context?.chart_period??'1y':detailView.period} onChartPeriod={displayForm?period=>change({chart_period:period}):undefined}/>}

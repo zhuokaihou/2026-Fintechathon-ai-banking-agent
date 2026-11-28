@@ -101,16 +101,51 @@ async def test_concurrent_partial_refunds_serialize_original_remaining_amount(st
 
 
 @pytest.mark.asyncio
-async def test_partial_order_can_continue_refunding_and_customer_sees_remaining(store,monkeypatch):
-    from backend.app.models.flower_order import FlowerOrderORM
-    from backend.app.services.flower_shop import order_service as shop
-    monkeypatch.setattr(shop,'AsyncSessionLocal',store)
+@pytest.mark.parametrize('shop_kind', ['flower', 'cake'])
+async def test_partial_order_can_continue_refunding_and_customer_sees_remaining(store, monkeypatch, shop_kind):
+    if shop_kind == 'flower':
+        from backend.app.models.flower_order import FlowerOrderORM as Order
+        from backend.app.services.flower_shop import order_service as shop
+        error_type = shop.FlowerShopError
+    else:
+        from backend.app.models.cake_order import CakeOrderORM as Order
+        from backend.app.services.cake_shop import order_service as shop
+        monkeypatch.setattr(shop, 'CAKE_MERCHANT_USER_ID', 'U007')
+        error_type = shop.CakeShopError
+    monkeypatch.setattr(shop, 'AsyncSessionLocal', store)
     async with store() as db:
-        db.add(FlowerOrderORM(order_id='order',customer_user_id='U1',product_id='ROSE_CLASSIC',product_name='鲜花',product_description='花',quantity=1,unit_price_fen=10000,total_fen=10000,currency='CNY',payment_request_id='paid',status='COMPLETED',state_version=1,request_digest='x',idempotency_key='order'))
+        db.add(Order(order_id='order', customer_user_id='U1', product_id='TEST-PRODUCT', product_name='模拟商品',
+            product_description='退款测试', quantity=1, unit_price_fen=10000, total_fen=10000, currency='CNY',
+            payment_request_id='paid', status='COMPLETED', state_version=1, request_digest='x', idempotency_key='order'))
         await db.commit()
-    first=await shop.refund_order(merchant_user_id='U007',order_id='order',state_version=1,amount_fen=3000,operation_id='shop1')
-    assert first['status']=='PARTIALLY_REFUNDED' and first['refunded_fen']==3000 and first['remaining_refundable_fen']==7000
-    observed=await shop.get_order(customer_user_id='U1',order_id='order')
-    assert observed['status']=='PARTIALLY_REFUNDED'
-    second=await shop.refund_order(merchant_user_id='U007',order_id='order',state_version=first['state_version'],amount_fen=7000,operation_id='shop2')
-    assert second['status']=='REFUNDED' and second['refunded_fen']==10000
+
+    async def submit(version, operation, amount):
+        return await shop.refund_order(merchant_user_id='U007', order_id='order', state_version=version,
+                                       amount_fen=amount, operation_id=operation)
+
+    first, concurrent = await asyncio.gather(submit(1, 'shop1', 3000), submit(1, 'shop1', 3000))
+    assert concurrent['refunded_fen'] == 3000
+    assert first['state_version'] == concurrent['state_version'] == 2
+    assert first['status'] == 'PARTIALLY_REFUNDED'
+    assert (first['refunded_fen'], first['remaining_refundable_fen']) == (3000, 7000)
+    assert (await shop.get_order(customer_user_id='U1', order_id='order'))['status'] == 'PARTIALLY_REFUNDED'
+    recovered = await submit(1, 'shop1', 3000)
+    assert recovered['state_version'] == first['state_version'] and recovered['refunded_fen'] == 3000
+    with pytest.raises(error_type) as mismatch:
+        await submit(1, 'shop1', 2999)
+    assert mismatch.value.code == 'IDEMPOTENCY_CONFLICT'
+    with pytest.raises(error_type) as stale:
+        await submit(1, 'stale-new-id', 7000)
+    assert stale.value.code == 'STALE_STATE_VERSION'
+
+    second = await submit(first['state_version'], 'shop2', 7000)
+    assert second['status'] == 'REFUNDED' and second['refunded_fen'] == 10000
+    assert (await submit(first['state_version'], 'shop2', 7000))['state_version'] == second['state_version']
+    assert (await submit(1, 'shop1', 3000))['refunded_fen'] == 10000
+    with pytest.raises(error_type) as already_refunded:
+        await submit(second['state_version'], 'new-id', 1)
+    assert already_refunded.value.code == 'PAYMENT_ALREADY_REFUNDED'
+    async with store() as db:
+        assert await db.scalar(select(func.count()).select_from(Part)) == 2
+        assert (await db.get(AccountORM, 'A1')).balance_fen == 100000
+        assert (await db.get(AccountORM, 'A008')).balance_fen == 10000

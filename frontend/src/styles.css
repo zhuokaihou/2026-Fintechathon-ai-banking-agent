@@ -201,6 +201,7 @@ button:not(:disabled):hover { transform: translateY(-1px); }
 @media (max-width: 560px) { .nova-transfer-form { grid-template-columns: 1fr; } }
 .agent-compose input { min-width: 0; }
 
+.nova-plain-reply { white-space: pre-wrap; overflow-wrap: anywhere; }
 .nova-markdown { color: #30384d; font-size: 14px; line-height: 1.75; }
 .nova-markdown > :first-child { margin-top: 10px; }
 .nova-markdown > :last-child { margin-bottom: 0; }
@@ -360,3 +361,11 @@ label:has(> input[type="checkbox"]) > input[type="checkbox"] {
 .nova-contact-options legend{padding:0 4px;font-size:.9em;color:var(--muted,#6b7280)}
 .nova-contact-options .payer-option{display:flex;align-items:center;gap:8px}
 .nova-contact-notice{margin:0;padding:8px 10px;border-radius:10px;background:#fff7e6;color:#8a5a00;font-size:.9em}
+
+.nova-turn-audit { margin-top: 8px; font-size: 12px; }
+.nova-turn-audit > summary { width: fit-content; padding: 5px 0; color: #614782; cursor: pointer; }
+.nova-turn-audit > summary:focus-visible { outline: 2px solid #7654a7; outline-offset: 3px; }
+.nova-turn-audit ol { margin: 6px 0; padding-inline-start: 22px; }
+.nova-turn-audit li { margin: 0 0 8px; padding-inline-start: 2px; }
+.nova-turn-audit li small { margin-inline-start: 6px; }
+.nova-turn-audit li p { margin: 3px 0; overflow-wrap: anywhere; }

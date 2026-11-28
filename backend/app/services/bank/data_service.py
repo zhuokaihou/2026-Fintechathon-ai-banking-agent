@@ -25,11 +25,10 @@ from ...models.sms_challenge import SmsChallengeORM
 from ...security import sms, circuit_breaker as safety
 from ...security.passwords import hash_password, verify_password
 from ...security.totp import (
-    current_timestep,
     generate_secret,
+    matching_timestep,
     provisioning_uri,
     qr_data_uri,
-    verify_code,
 )
 from .transfer_service import BankError, default_receiving_accounts, transfer_directory, _daily_used_fen
 from .phone import mask_phone, normalize_phone
@@ -244,15 +243,14 @@ async def totp_status(user_id: str) -> dict:
 
 @audited("identity")
 async def begin_totp_enrollment(user_id: str) -> dict:
-    """开始绑定：生成新密钥并置为未启用，返回扫码所需信息。
-
-    每次调用都会重置密钥，因此重新绑定会作废旧的验证器条目。
-    """
+    """为尚未绑定的用户生成扫码所需信息。"""
     async with AsyncSessionLocal() as session:
-        state = await safety.require_trade(session, user_id)
+        await safety.require_trade(session, user_id)
         user = await session.get(UserORM, user_id, with_for_update=True, populate_existing=True)
         if user is None:
             raise BankError("用户不存在", "CUSTOMER_NOT_FOUND", 404)
+        if user.totp_enabled:
+            raise BankError("验证器已绑定，请继续使用现有验证器", "TOTP_ALREADY_ENROLLED", 409)
         secret = generate_secret()
         user.totp_secret = secret
         user.totp_enabled = False
@@ -271,18 +269,20 @@ async def confirm_totp_enrollment(user_id: str, code: str) -> dict:
         user = await session.get(UserORM, user_id, with_for_update=True, populate_existing=True)
         if user is None:
             raise BankError("用户不存在", "CUSTOMER_NOT_FOUND", 404)
+        if user.totp_enabled:
+            raise BankError("验证器已绑定，请继续使用现有验证器", "TOTP_ALREADY_ENROLLED", 409)
         if not user.totp_secret:
             raise BankError("请先开始绑定流程", "TOTP_NOT_STARTED", 409)
-        row = state
-        if not verify_code(user.totp_secret, code):
+        step = matching_timestep(user.totp_secret, code)
+        if step is None:
             await session.rollback()
             row = await safety.record_failure(session, key=safety.user_key(user_id), user_id=user_id,
                 scope="trade", category="mfa", reason="TOTP_INVALID")
             safety.ensure_unlocked(row)
             raise BankError("验证码错误，请确认验证器时间已同步后重试", "TOTP_INVALID", 401)
-        safety.success(row, "mfa")
+        safety.success(state, "mfa")
         user.totp_enabled = True
-        user.totp_last_timestep = current_timestep()
+        user.totp_last_timestep = step
         await session.commit()
     return {"enabled": True}
 
@@ -304,9 +304,9 @@ async def _verify_totp_for_operation(
             "TOTP_NOT_ENROLLED",
             409,
         )
-    if not verify_code(user.totp_secret, code):
+    step = matching_timestep(user.totp_secret, code)
+    if step is None:
         raise BankError("验证码错误或已过期", "TOTP_INVALID", 401)
-    step = current_timestep()
     if user.totp_last_timestep is not None and step <= user.totp_last_timestep:
         raise BankError("该验证码已被使用，请等待新验证码", "TOTP_REPLAY", 409)
     user.totp_last_timestep = step

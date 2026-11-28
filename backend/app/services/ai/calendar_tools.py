@@ -1,14 +1,18 @@
 """本人日历查询工具；事件系列搜索与实际发生时间分开返回。"""
 from datetime import date, datetime, time, timedelta, timezone as utc_zone
 import json
+from hashlib import sha256
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from ...domain.time import utc_iso, utc_now
+from ...schemas.calendar import CalendarEventCreate
 from ...schemas.nova import StrictModel
 from ...models import CalendarEventORM
+from ...models.nova_task import NovaSessionORM
+from ..audit.spans import audited
 from ..calendar import events, reads
 
 
@@ -211,6 +215,35 @@ async def update_chat_calendar_task(db, *, user_id: str, session_id: str, entry_
         entry.update(event_id=event_id, notice=None)
     state['calendar_tasks'] = entries
     row.state = state
+    await db.commit()
+    return await chat_calendar_tasks(db, user_id, state)
+
+
+@audited('calendar')
+async def create_legacy_calendar_event(db, *, user_id: str, session_id: str, entry_id: str,
+                                       request: CalendarEventCreate) -> list[dict]:
+    """Save the old card's event and result atomically, with one event per card."""
+    from .card_subscription_tools import CardTaskError, _owned_session
+
+    if db.get_bind().dialect.name == 'sqlite':
+        # SQLite needs a write lock before reading the task state.
+        await db.execute(update(NovaSessionORM).where(
+            NovaSessionORM.session_id == session_id, NovaSessionORM.user_id == user_id,
+        ).values(version=NovaSessionORM.version))
+    row = await _owned_session(db, user_id, session_id)
+    state = json.loads(json.dumps(row.state or {})) if row else {}
+    entry = next((item for item in state.get('calendar_tasks', [])
+                  if item.get('entry_id') == entry_id and item.get('kind') != 'mutation' and not item.get('closed')), None)
+    if entry is None:
+        raise CardTaskError('日程任务不存在', 'CALENDAR_TASK_NOT_FOUND', 404)
+    digest = sha256(request.model_dump_json().encode()).hexdigest()
+    if entry.get('event_id'):
+        if entry.get('creation_digest') not in (None, digest):
+            raise CardTaskError('该任务已创建日程，请打开原日程核对', 'CALENDAR_ALREADY_CREATED', 409)
+    else:
+        event = events.add_manual_event(db, user_id, request)
+        entry.update(event_id=event.event_id, notice=None, status='COMPLETED', creation_digest=digest)
+        row.state = state
     await db.commit()
     return await chat_calendar_tasks(db, user_id, state)
 

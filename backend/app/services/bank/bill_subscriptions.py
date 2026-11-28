@@ -32,7 +32,6 @@ async def subscription_insights(db, user_id, query: BillQuery, *, now=None):
             group['previous'].append(tx)
     # Use the bank scope for account eligibility, including research-account exclusion.
     from ...models.account import AccountORM
-    from ...models.wealth_research import WealthContextORM
     subs = (await db.scalars(select(SubscriptionORM).join(AccountORM, AccountORM.account_id == SubscriptionORM.debit_account_id).where(
         SubscriptionORM.user_id == user_id, AccountORM.user_id == user_id,
         AccountORM.account_id.not_in(isolated_account_ids()),
@@ -43,51 +42,57 @@ async def subscription_insights(db, user_id, query: BillQuery, *, now=None):
     for sub in subs:
         if sub.status == 'ACTIVE':
             merchant_active[identity(sub.merchant_name)].append(sub)
+    def evidence(transactions):
+        return [transaction_view(tx, metadata.get(tx.tx_id)) for tx in transactions[:5]]
+
     items = []
     for (account, merchant_key), group in sorted(groups.items()):
         merchant = names.get(merchant_key, merchant_key)
         current, previous, relations = group['current'], group['previous'], group['subscriptions']
         active = [s for s in relations if s.status == 'ACTIVE']
-        flags, explanations = [], []
+        findings = []
+
+        def finding(code, explanation, transactions=()):
+            findings.append(dict(code=code, explanation=explanation, transactions=evidence(transactions)))
+
         if current and previous and current[0].amount_fen > previous[0].amount_fen:
-            flags.append('charge_increase')
-            explanations.append(f'最近单笔实际扣费由 {money(previous[0].amount_fen)} 增至 {money(current[0].amount_fen)}；不代表已确认合同涨价。')
+            finding('charge_increase',
+                    f'最近单笔实际扣费由 {money(previous[0].amount_fen)} 增至 {money(current[0].amount_fen)}，请核对合同价格。',
+                    [previous[0], current[0]])
         ordered = sorted(current, key=lambda t: (aware(t.timestamp), t.tx_id))
         recent = {}
         for tx in ordered:
             last = recent.get(tx.amount_fen)
             if last and (aware(tx.timestamp) - aware(last.timestamp)).total_seconds() <= 300:
-                flags.append('possible_duplicate')
-                explanations.append(f'同账户同商户两笔 {money(tx.amount_fen)} 扣费在5分钟内发生，请核对。')
+                finding('possible_duplicate', f'同账户同商户两笔 {money(tx.amount_fen)} 扣费在 5 分钟内发生。',
+                        [last, tx])
                 break
             recent[tx.amount_fen] = tx
         if len(merchant_active[merchant_key]) > 1:
-            flags.append('multiple_active')
-            explanations.append('同商户存在多条活跃订阅关系，可能对应不同套餐或账户；需要本人核对。')
+            finding('multiple_active', '同商户存在多条活跃订阅关系，可能对应不同套餐或账户。')
         if not relations and current:
-            flags.append('unlinked_charge')
-            explanations.append('存在实际订阅扣费，但未找到同账户同商户的订阅关系，不能从此处直接取消。')
+            finding('unlinked_charge', '这笔扣费未关联同账户同商户的订阅关系，请向商户核对扣费来源。',
+                    current[:1])
         if len(relations) > 1:
-            flags.append('ambiguous_link')
-            explanations.append('此组对应多条订阅关系，流水没有订阅ID，不能确定每笔属于哪条关系。')
+            finding('ambiguous_link', '此组对应多条订阅关系，每笔扣费的具体订阅需要核对。')
         if len(relations) == 1 and relations[0].status == 'CANCELLED' and relations[0].cancelled_at:
             after = [t for t in current if aware(t.timestamp) > aware(relations[0].cancelled_at)]
             if after:
-                flags.append('charge_after_cancellation')
-                explanations.append('取消记录之后仍有已完成扣费，请核对实际流水时间和商户合同。')
+                finding('charge_after_cancellation', '取消记录之后仍有已完成扣费，请核对流水时间和商户合同。', after)
         last = (current or previous)
         if len(active) == 1 and last and active[0].currency == 'CNY' and active[0].amount_fen != last[0].amount_fen:
-            flags.append('plan_differs')
-            explanations.append(f'当前计划金额 {money(active[0].amount_fen)} 与最近实际扣费 {money(last[0].amount_fen)} 不同；计划金额并非已扣款。')
+            finding('plan_differs',
+                    f'当前计划金额 {money(active[0].amount_fen)} 与最近实际扣费 {money(last[0].amount_fen)} 不同。',
+                    last[:1])
         items.append(dict(account_id=account, merchant=merchant,
                           subscription_ids=[s.subscription_id for s in relations],
                           active_subscription_ids=[s.subscription_id for s in active],
                           configured_monthly_fen=sum(s.amount_fen for s in active if s.currency == 'CNY' and s.billing_cycle == 'MONTHLY'),
                           current_fen=sum(t.amount_fen for t in current), previous_fen=sum(t.amount_fen for t in previous),
-                          current_count=len(current), previous_count=len(previous), flags=flags,
-                          explanations=explanations or ['本期未触发订阅专项规则；计划与实际扣费分开展示。'],
-                          current_evidence=[transaction_view(t, metadata.get(t.tx_id)) for t in current[:5]],
-                          previous_evidence=[transaction_view(t, metadata.get(t.tx_id)) for t in previous[:5]]))
+                          current_count=len(current), previous_count=len(previous),
+                          flags=[item['code'] for item in findings], findings=findings,
+                          explanations=[item['explanation'] for item in findings] or ['本期未触发订阅专项规则。'],
+                          current_evidence=evidence(current), previous_evidence=evidence(previous)))
     items.sort(key=lambda item: (not bool(item['flags']), -item['current_fen'], item['merchant'], item['account_id']))
     return dict(as_of=b['as_of'], items=items, notices=[
         '实际扣费只统计所选账户内已完成的交易。消费类别不影响订阅核对。',

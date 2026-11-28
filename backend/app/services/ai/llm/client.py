@@ -23,14 +23,15 @@ T = TypeVar("T")
 ModelT = TypeVar("ModelT", bound=BaseModel)
 DeltaCallback = Callable[[str], Awaitable[None]]
 
-# 快速失败的临时故障（限流、服务端 5xx、连接失败）自动退避重试；等满总超时的 MODEL_TIMEOUT 不重试，
-# 以免一次请求的等待翻倍。流式请求只在尚未推送任何正文时重试，避免前端收到重复内容。
-RETRYABLE_CODES = frozenset({'MODEL_HTTP_429', 'MODEL_NETWORK_ERROR'})
+# 连接失败与服务端 5xx 退避重试。限流可能是额度用尽，立即交给上层提示。
+# 超时不重试。流式请求只在尚未推送正文时重试，避免前端收到重复内容。
 RETRY_DELAYS = (0.6, 1.8)
 
 
 def _retryable(error: LLMError) -> bool:
-    return error.code in RETRYABLE_CODES or (error.code.startswith('MODEL_HTTP_5') and len(error.code) == len('MODEL_HTTP_500'))
+    return error.code == 'MODEL_NETWORK_ERROR' or (
+        error.code.startswith('MODEL_HTTP_5') and len(error.code) == len('MODEL_HTTP_500')
+    )
 
 
 def _validate_messages(messages: list[dict[str, Any]]) -> None:

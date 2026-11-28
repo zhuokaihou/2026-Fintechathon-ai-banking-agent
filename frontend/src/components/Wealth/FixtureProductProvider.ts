@@ -62,7 +62,7 @@ export const recordedDetail: ProductDetailLoader = async (id, period) => {
   const cutoff = period === '1m' ? '2026-08-30' : period === '3m' ? '2026-06-30' : '2025-09-30';
   const points = [{date: firstDate, nav:'1.0000'}, {date:'2026-09-30', nav:'1.0420'}].filter(point => point.date >= cutoff);
   const metric = { value_percent: points.length === 2 ? '4.20' : null, reason: points.length === 2 ? null : 'AT_LEAST_TWO_OBSERVATIONS' };
-  return { name: candidate.name + (share.share_class ? ` · ${share.share_class}类` : ''), product_id: id,
+  return { name: candidate.name + (share.share_class ? ` · ${share.share_class}类` : ''), product_id: id, product_version: share.product_version,
     identity: 'F09契约样例 · 虚构数据', category: candidate.bucket, risk_level: share.product_risk_level??undefined,
     as_of: share.data_as_of??'来源日期未知', latest_nav: candidate.bucket === 'cash_management' ? undefined : { nav: '1.0420', date:'2026-09-30' },
     rules: { min_amount_fen: share.min_amount_fen??undefined, purchase_fee_rate: share.fees.purchase_fee_rate, sales_service_fee_rate: share.fees.sales_service_fee_rate },

@@ -279,8 +279,11 @@ async def _secure_funding(
     if link is not None:
         owner = await db.get(ScheduledTaskORM, link.custom_task_id)
         funding = await db.get(ScheduledTaskFundingORM, link.custom_task_id)
-        if owner is not None and owner.user_id == user_id and owner.status == "STARTED" and funding is not None:
-            custom = funding
+        if owner is None or owner.user_id != user_id or owner.status != "STARTED" or funding is None:
+            raise TaskError("原定时任务已结束或不可用，请核对任务状态", 409, "SCHEDULED_HOLD_CLOSED")
+        if operation.from_account != funding.account_id:
+            raise TaskError("请使用本任务的锁定账户付款", 409, "SCHEDULED_ACCOUNT_MISMATCH")
+        custom = funding
     if custom is None and not plan.params.get("scheduled_at"):
         return
     if bank is None:

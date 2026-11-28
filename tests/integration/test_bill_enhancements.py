@@ -81,7 +81,13 @@ async def test_subscription_price_duplicates_and_ambiguous_relations(db):
     assert set(item['flags']) >= {'charge_increase', 'possible_duplicate', 'ambiguous_link', 'multiple_active'}
     assert item['current_fen'] == 3000 and item['configured_monthly_fen'] == 3000
     assert item['subscription_ids'] == ['S1', 'S2']
-    assert next(i for i in result['items'] if i['merchant'] == '未关联商户')['flags'] == ['unlinked_charge']
+    evidence = {entry['code']: [tx['tx_id'] for tx in entry['transactions']] for entry in item['findings']}
+    assert evidence['charge_increase'] == ['old-sub', 'new-sub2']
+    assert evidence['possible_duplicate'] == ['new-sub1', 'new-sub2']
+    assert evidence['ambiguous_link'] == []
+    unlinked = next(i for i in result['items'] if i['merchant'] == '未关联商户')
+    assert unlinked['flags'] == ['unlinked_charge']
+    assert [tx['tx_id'] for tx in unlinked['findings'][0]['transactions']] == ['unlinked']
     SubscriptionInsights.model_validate(result)
     assert await ledger_counts(db) == before
     with pytest.raises(BankError):
@@ -98,7 +104,10 @@ async def test_subscription_after_cancellation_and_plan_mismatch(db):
     result = await subscription_insights(db, 'U1', QUERY, now=NOW)
     old = next(i for i in result['items'] if i['merchant']=='旧订阅')
     assert 'charge_after_cancellation' in old['flags'] and old['active_subscription_ids'] == []
-    assert 'plan_differs' in next(i for i in result['items'] if i['merchant']=='新订阅')['flags']
+    assert old['findings'][0]['transactions'][0]['tx_id'] == 'after'
+    new = next(i for i in result['items'] if i['merchant']=='新订阅')
+    assert new['flags'] == ['plan_differs']
+    assert new['findings'][0]['transactions'][0]['tx_id'] == 'different'
 
 
 async def history(db):

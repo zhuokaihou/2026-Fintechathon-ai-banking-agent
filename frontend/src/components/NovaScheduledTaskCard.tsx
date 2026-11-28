@@ -121,6 +121,7 @@ export default function NovaScheduledTaskCard({ task, sessionId, disabled, onUpd
       {view.status === 'SCHEDULED' && <p className="hint">到执行时间后，可在这里点击“开始执行”，NOVA 才会按任务内容办理。</p>}
       <div className="nova-transfer-actions">
         {view.can_start && <button type="button" disabled={off} onClick={() => void start()}>开始执行</button>}
+        {view.can_resume && <button type="button" disabled={off} onClick={() => void start()}>继续办理</button>}
         {view.can_finish && <button type="button" disabled={off} onClick={() => void end(true)}>完成任务</button>}
         {view.can_cancel && <button type="button" className="secondary" disabled={off} onClick={() => void end(false)}>{lock ? '取消任务并退回资金' : '取消任务'}</button>}
         <button type="button" className="secondary" disabled={off} onClick={() => onNavigate(view.task_id)}>在日历中查看</button>

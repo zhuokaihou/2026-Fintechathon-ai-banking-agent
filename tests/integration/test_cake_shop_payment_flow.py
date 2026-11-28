@@ -1,5 +1,8 @@
 """蛋糕下单到银行原子转账、订单完成的集成链路。"""
 
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+
 import pytest
 import pytest_asyncio
 from sqlalchemy import select, text
@@ -217,3 +220,57 @@ async def test_cake_order_payment_completes_through_transfer_task(
     all_transactions = (await cake_payment_store.execute(select(TransactionORM))).scalars().all()
     assert len(all_transactions) == 4
     assert all("鲜花" not in (item.note or "") for item in all_transactions)
+
+
+@pytest.mark.asyncio
+async def test_scheduled_shop_flow_uses_budget_and_returns_only_unused_cash(cake_payment_store):
+    from backend.app.models.scheduled_task import ScheduledTaskORM
+    from backend.app.services import scheduled_tasks
+    from backend.app.services.ai.task_cards import shop
+    from backend.app.services.ai.task_cards.base import CardContext
+    from backend.app.services.bank.available_funds import held_cash
+
+    db = cake_payment_store
+    now = datetime.now(timezone.utc)
+    scheduled = await scheduled_tasks.create_custom_task(
+        db, user_id="U1", description="查看生日蛋糕报价", scheduled_at=now + timedelta(minutes=1),
+        lock_amount_fen=15000, lock_account_id="A1",
+    )
+    (await db.get(ScheduledTaskORM, scheduled["task_id"])).scheduled_at = now - timedelta(seconds=1)
+    await db.commit()
+    started = await scheduled_tasks.start_custom_task(db, user_id="U1", task_id=scheduled["task_id"])
+    bank = InProcessBankApi(db)
+    card_context = CardContext(db, bank, "U1", started["dispatch_session_id"], "gift-draft", "user")
+    too_much = await shop.apply_changes(card_context, card_id=None, expected_version=None, changes=shop.ShopChanges(
+        set=shop.ShopFieldValues(shop="cake", product_id="STRAWBERRY_CREAM", quantity=2), submit=True,
+    ))
+    assert too_much["submit_error"]["code"] == "SCHEDULED_BUDGET_EXCEEDED"
+    draft = too_much["card"]
+    assert draft["payment_budget"]["remaining_fen"] == 15000 and draft["order"] is None
+    order_card = (await shop.apply_changes(replace(card_context, request_id="gift-order"), card_id=draft["card_id"],
+        expected_version=draft["version"], changes=shop.ShopChanges(set=shop.ShopFieldValues(quantity=1), submit=True),
+    ))["card"]
+    assert order_card["order"]["status"] == "PENDING_PAYMENT"
+    assert await held_cash(db, "A1") == 15000
+
+    payment_id = order_card["order"]["payment_request_id"]
+    payment = next(item for item in await payment_request_service.list_payment_requests(user_id="U1", role="incoming")
+                   if item["payment_request_id"] == payment_id)
+    prepared = await payment_request_service.prepare_payment_request_payment(
+        payment_request_id=payment_id, payer_user_id="U1", payer_account_id="A1",
+        state_version=payment["state_version"],
+    )
+    task = await create_transfer_task(
+        db, bank, user_id="U1", request_id="gift-pay-prepare", operation_id=prepared["operation_id"],
+        from_account=prepared["payer_account_id"], to_account=prepared["receive_account_id"],
+        amount=prepared["amount"], note=prepared["note"],
+    )
+    ready = await confirm_task(db, task_id=task["task_id"], user_id="U1", request_id="gift-pay-confirm",
+                               state_version=task["state_version"], plan_version=task["plan_version"])
+    paid = await accept_task(db, bank, task_id=ready["task_id"], user_id="U1", request_id="gift-pay-accept",
+                             state_version=ready["state_version"])
+    assert paid["outcome"] == "SUCCEEDED" and await held_cash(db, "A1") == 5100
+    finished = await scheduled_tasks.end_custom_task(db, user_id="U1", task_id=scheduled["task_id"], finished=True)
+    assert finished["lock"]["used_fen"] == 9900 and finished["lock"]["returned_fen"] == 5100
+    assert await held_cash(db, "A1") == 0
+    assert (await db.get(AccountORM, "A1", populate_existing=True)).balance_fen == 90100

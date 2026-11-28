@@ -411,7 +411,7 @@ async def test_schema_violation_detail_names_fields_without_model_output(service
 
 
 @pytest.mark.asyncio
-async def test_http_network_timeout_are_sanitized_without_retries(service):
+async def test_rate_limit_network_and_timeout_failures_are_sanitized(service):
     client, _ = service
     calls = []
 
@@ -427,19 +427,23 @@ async def test_http_network_timeout_are_sanitized_without_retries(service):
     await client.aclose()
 
     def network_failure(request):
+        calls.append(request)
         raise httpx.ConnectError("test-secret", request=request)
 
     client._transport = httpx.MockTransport(network_failure)
     with pytest.raises(LLMError, match="^MODEL_NETWORK_ERROR$"):
         await client.generate_text(messages=MESSAGES)
+    assert len(calls) == 4  # The network failure retries twice after the one rate-limited request.
     await client.aclose()
 
     def timeout(request):
+        calls.append(request)
         raise httpx.ReadTimeout("test-secret", request=request)
 
     client._transport = httpx.MockTransport(timeout)
     with pytest.raises(LLMError, match="^MODEL_TIMEOUT$"):
         await client.generate_text(messages=MESSAGES)
+    assert len(calls) == 5
 
 
 @pytest.mark.asyncio

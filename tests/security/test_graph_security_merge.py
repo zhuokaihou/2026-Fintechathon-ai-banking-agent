@@ -143,3 +143,14 @@ async def test_cash_share_uses_bank_cash_and_rejects_invalid_ratio(monkeypatch):
     bad = changes.model_copy(update={'set': changes.set.model_copy(update={'cash_share_percent': '150'})})
     grounded, rejected = await transfer.ground_agent_changes(cc, bad)
     assert grounded.set.recipient == '李四' and grounded.set.amount_fen is None and rejected
+
+
+def test_number_fallback_shows_verified_amount_and_partial_graph_status():
+    trace = [{'name': 'get_bill_analysis', 'result': {'data': {'totals': {'consumption_fen': 12345}}}}]
+    graphs = [{'nodes': [{'goal': '查询账单', 'status': 'done'},
+                         {'goal': '准备后续事项', 'status': 'failed'},
+                         {'goal': '办理剩余事项', 'status': 'skipped'}]}]
+    reply = graph_runner._numbers_fallback(trace, graphs)
+    assert '123.45 CNY' in reply
+    assert '准备后续事项：未能完成' in reply and '办理剩余事项：' in reply
+    assert graph_runner.STATUS_LABELS['skipped'] in reply

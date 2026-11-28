@@ -1,5 +1,6 @@
 import {lazy,Suspense,useState} from 'react';
 import type {NovaBillResult,BillResultTarget,BillResultMetric} from '../services/nova';
+import ContentBoundary from './ContentBoundary';
 import './novaBillResults.css';
 const ResultChart=lazy(()=>import('./NovaBillResultChart'));
 export const billResultMoney=(value:number|null|undefined)=>value===null||value===undefined?'尚未核实':(value/100).toLocaleString('zh-CN',{style:'currency',currency:'CNY'});
@@ -17,7 +18,9 @@ export default function NovaBillResults({card,onNavigate}:{card:NovaBillResult;o
   <div className="bill-result-scope">{card.scope.map((scope,index)=><span key={index}>{scope}</span>)}</div>
   <p className="bill-result-time">截至 {time(card.as_of)}（北京时间）</p>
   {!!card.metrics.length&&<Metrics items={card.metrics}/>}
-  {card.charts.map((chart,index)=><Suspense key={index} fallback={<p role="status">正在加载图表…</p>}><ResultChart chart={chart} onNavigate={onNavigate}/></Suspense>)}
+  {card.charts.map((chart,index)=><ContentBoundary key={index} fallback={<p role="alert">图表暂时无法显示。</p>}>
+    <Suspense fallback={<p role="status">正在加载图表…</p>}><ResultChart chart={chart} onNavigate={onNavigate}/></Suspense>
+  </ContentBoundary>)}
   {!!rows.length&&<div className="bill-result-rows">{rows.map((row,index)=><section key={index} className="bill-result-row">
     <div className="bill-result-row-head"><strong>{row.title}</strong>{row.badge&&<span className="bill-result-badge">{row.badge}</span>}</div>
     {row.description&&<p>{row.description}</p>}

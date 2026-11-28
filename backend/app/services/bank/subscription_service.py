@@ -67,6 +67,17 @@ async def list_subscriptions(*, user_id: str, session: AsyncSession | None = Non
     return [_view(subscription, account) for subscription, account in rows]
 
 
+async def due_monthly_subscriptions(db: AsyncSession, now: datetime) -> list[tuple[str, str, int, datetime]]:
+    """Snapshot the due references; charging still validates each version under lock."""
+    rows = (await db.execute(select(SubscriptionORM.subscription_id, SubscriptionORM.user_id,
+                                    SubscriptionORM.state_version, SubscriptionORM.next_charge_at).where(
+        SubscriptionORM.status == ACTIVE,
+        SubscriptionORM.billing_cycle == "MONTHLY",
+        SubscriptionORM.next_charge_at <= now,
+    ).order_by(SubscriptionORM.next_charge_at, SubscriptionORM.subscription_id).limit(1000))).all()
+    return [tuple(row) for row in rows]
+
+
 def _confirmation_key() -> bytes:
     # Separate signing domain: confirmation tokens are never login JWTs.
     return hmac.new(auth.JWT_SECRET.encode(), b"subscription-cancel-v1", hashlib.sha256).digest()

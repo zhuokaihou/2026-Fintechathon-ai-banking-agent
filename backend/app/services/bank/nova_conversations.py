@@ -1,12 +1,14 @@
 """Bank-side conversation API. Plaintext is confined to this service boundary."""
 from ..audit.spans import audited
 import base64
+import binascii
 import hashlib
 import os
 import re
 from uuid import uuid4
 from datetime import datetime, timezone
 
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from sqlalchemy import select, func, delete
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,6 +23,13 @@ class ConversationError(Exception):
         super().__init__(message)
 
 
+class ConversationUnreadable(ConversationError):
+    code = "CONVERSATION_DATA_UNAVAILABLE"
+
+    def __init__(self):
+        super().__init__("这段对话暂时无法读取。可以继续使用其他对话。", 409)
+
+
 def _key() -> bytes:
     secret = os.getenv("NOVA_CONVERSATION_KEY") or jwt_signing_secret()
     return hashlib.sha256(("nova-conversations-v1:" + secret).encode()).digest()
@@ -33,7 +42,16 @@ def _encrypt(value: str) -> str:
 
 def _decrypt(value: str) -> str:
     raw = base64.urlsafe_b64decode(value)
+    if len(raw) < 28:  # 12 bytes for the nonce and 16 bytes for the authentication tag.
+        raise InvalidTag
     return AESGCM(_key()).decrypt(raw[:12], raw[12:], None).decode()
+
+
+def _read_text(ciphertext: str) -> str:
+    try:
+        return redact(_decrypt(ciphertext))
+    except (binascii.Error, InvalidTag, UnicodeDecodeError):
+        raise ConversationUnreadable() from None
 
 
 def redact(value: str) -> str:
@@ -51,42 +69,96 @@ def redact_proof(value: str) -> str:
 
 @audited("assistant")
 async def create(db: AsyncSession, user_id: str) -> dict:
-    now = datetime.now(timezone.utc)
-    row = NovaConversationORM(conversation_id="NOVA-" + uuid4().hex, user_id=user_id,
-                              title_ciphertext=_encrypt("新对话"), created_at=now, updated_at=now)
-    db.add(row)
+    row = add_conversation(db, user_id, "NOVA-" + uuid4().hex)
     await db.commit()
     await db.refresh(row)
     return _summary(row)
 
 
-def _summary(row: NovaConversationORM) -> dict:
-    return {"session_id": row.conversation_id, "title": redact(_decrypt(row.title_ciphertext)),
+def add_conversation(db: AsyncSession, user_id: str, session_id: str, title: str = "新对话") -> NovaConversationORM:
+    """Create a server-chosen conversation inside the caller's transaction."""
+    now = datetime.now(timezone.utc)
+    row = NovaConversationORM(conversation_id=session_id, user_id=user_id,
+                              title_ciphertext=_encrypt(redact(title[:40])), created_at=now, updated_at=now)
+    db.add(row)
+    return row
+
+
+def _summary(row: NovaConversationORM, *, allow_unreadable: bool = False) -> dict:
+    base = {"session_id": row.conversation_id,
             "created_at": row.created_at.isoformat(), "updated_at": row.updated_at.isoformat()}
+    try:
+        return {**base, "title": _read_text(row.title_ciphertext)}
+    except ConversationUnreadable:
+        if not allow_unreadable:
+            raise
+        return {**base, "title": "暂时无法读取的对话", "unavailable": True}
 
 
 async def list_conversations(db: AsyncSession, user_id: str) -> list[dict]:
     rows = (await db.scalars(select(NovaConversationORM).where(NovaConversationORM.user_id == user_id)
                              .order_by(NovaConversationORM.updated_at.desc(), NovaConversationORM.conversation_id.desc())
                              .limit(100))).all()
-    return [_summary(row) for row in rows]
+    return [_summary(row, allow_unreadable=True) for row in rows]
 
 
 async def get(db: AsyncSession, user_id: str, session_id: str) -> dict:
     row = await db.get(NovaConversationORM, session_id)
     if row is None or row.user_id != user_id:
         raise ConversationError()
+    summary = _summary(row)
     messages = (await db.scalars(select(NovaConversationMessageORM).where(
         NovaConversationMessageORM.conversation_id == session_id)
         .order_by(NovaConversationMessageORM.sequence, NovaConversationMessageORM.position))).all()
-    return {**_summary(row), "messages": [
-        {"role": item.role, "content": redact(_decrypt(item.content_ciphertext)),
+    return {**summary, "messages": [
+        {"role": item.role, "content": _read_text(item.content_ciphertext),
          "request_id": item.request_id} for item in messages]}
+
+
+async def saved_turn(db: AsyncSession, user_id: str, session_id: str, request_id: str, message: str) -> str | None:
+    row = await db.get(NovaConversationORM, session_id)
+    if row is None or row.user_id != user_id:
+        raise ConversationError()
+    messages = await db.scalars(select(NovaConversationMessageORM).where(
+        NovaConversationMessageORM.conversation_id == session_id,
+        NovaConversationMessageORM.request_id == request_id,
+    ))
+    by_role = {item.role: item for item in messages}
+    if not by_role:
+        return None
+    user_message = by_role.get('user')
+    try:
+        original = _decrypt(user_message.content_ciphertext) if user_message else None
+    except (binascii.Error, InvalidTag, UnicodeDecodeError):
+        raise ConversationUnreadable() from None
+    if original != message:
+        raise ConversationError("请求编号已用于其他消息", 409)
+    assistant = by_role.get('assistant')
+    return _read_text(assistant.content_ciphertext) if assistant else None
+
+
+def turn_audit_reference(session_id: str, request_id: str) -> str:
+    digest = hashlib.sha256(f"{session_id}:{request_id}".encode()).hexdigest()
+    return "nova-turn:" + digest
+
+
+def _record_turn_audit(db: AsyncSession, user_id: str, session_id: str, request_id: str) -> None:
+    from ..audit.context import current
+    from ..audit.writer import add_to_session, event_data
+    context = current.get()
+    if context is None:
+        return
+    add_to_session(db, event_data(
+        action="nova.turn_saved", phase="result", outcome="committed", domain="assistant",
+        source_module="bank.nova_conversations", subject_user_id=user_id,
+        source_ref=turn_audit_reference(session_id, request_id), facts={"session_id": session_id},
+        context=context,
+    ))
 
 
 async def append_turn(db: AsyncSession, user_id: str, session_id: str,
                       request_id: str, message: str, reply: str) -> dict:
-    row = await db.get(NovaConversationORM, session_id)
+    row = await db.get(NovaConversationORM, session_id, with_for_update=True, populate_existing=True)
     if row is None or row.user_id != user_id:
         raise ConversationError()
     existing = await db.scalar(select(NovaConversationMessageORM).where(
@@ -108,13 +180,14 @@ async def append_turn(db: AsyncSession, user_id: str, session_id: str,
                                           request_id=request_id, role=role, sequence=sequence, position=position,
                                           content_ciphertext=_encrypt(content)))
     row.updated_at = datetime.now(timezone.utc)
+    _record_turn_audit(db, user_id, session_id, request_id)
     await db.commit()
     return _summary(row)
 
 
 async def append_reply(db: AsyncSession, user_id: str, session_id: str, request_id: str, reply: str) -> dict:
     """Record a NOVA reply that no user message started, such as continuing a task graph."""
-    row = await db.get(NovaConversationORM, session_id)
+    row = await db.get(NovaConversationORM, session_id, with_for_update=True, populate_existing=True)
     if row is None or row.user_id != user_id:
         raise ConversationError()
     existing = await db.scalar(select(NovaConversationMessageORM.message_id).where(
@@ -128,6 +201,7 @@ async def append_reply(db: AsyncSession, user_id: str, session_id: str, request_
                                       role="assistant", sequence=sequence, position=0,
                                       content_ciphertext=_encrypt(reply)))
     row.updated_at = datetime.now(timezone.utc)
+    _record_turn_audit(db, user_id, session_id, request_id)
     await db.commit()
     return _summary(row)
 

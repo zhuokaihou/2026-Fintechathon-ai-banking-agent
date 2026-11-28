@@ -426,3 +426,43 @@ async def test_chat_task_links_to_bank_fact_across_requests(audit_store):
         timeline = await object_timeline(db, 'U1', 'task', task_id, 'transfer')
         assert {r['action'] for r in timeline['items']} == {'assistant.plan', 'bank_transfer'}
         assert len({r['trace_id'] for r in timeline['items']}) == 2
+
+
+@pytest.mark.asyncio
+async def test_chat_turn_audit_pages_keep_the_same_owner_and_trace(audit_store):
+    from backend.app.routers.nova import router as nova_router
+    from backend.app.services.bank import nova_conversations
+
+    async with audit_store[1]() as db:
+        session_id = (await nova_conversations.create(db, 'U1'))['session_id']
+        with execution(actor_type='user', actor_id='U1', subject_user_id='U1'):
+            for step in range(53):
+                writer.observe(db, action='assistant.plan', phase='decision', outcome='checked',
+                               domain='assistant', facts={'count': step})
+            await nova_conversations.append_turn(db, 'U1', session_id, 'audit-many-001', '只读核对', '已保存')
+        with execution(actor_type='user', actor_id='U1', subject_user_id='U1'):
+            await nova_conversations.append_turn(db, 'U1', session_id, 'other-turn-01', '另一轮核对', '已保存')
+
+    app = app_for_test()
+    app.include_router(nova_router)
+    endpoint = f'/api/v1/nova/conversations/{session_id}/replies'
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test', headers=headers()) as client:
+        first = await client.get(endpoint + '/audit-many-001/audit-trace')
+        assert first.status_code == 200 and len(first.json()['items']) == 50
+        params = {'cursor': first.json()['next_cursor']}
+        assert params['cursor']
+        second = await client.get(endpoint + '/audit-many-001/audit-trace', params=params)
+        assert second.status_code == 200 and second.json()['next_cursor'] is None
+        combined = [*second.json()['items'], *first.json()['items']]
+        assert len({event['event_id'] for event in combined}) == len(combined)
+        order = [(event['occurred_at'], event['event_id']) for event in combined]
+        assert order == sorted(order)
+        assert len({event['trace_id'] for event in combined}) == 1
+        actions = [event['action'] for event in combined]
+        assert actions.count('assistant.plan') == 53
+        assert actions.count('nova.turn_saved') == 1
+
+        wrong_turn = await client.get(endpoint + '/other-turn-01/audit-trace', params=params)
+        assert wrong_turn.status_code == 422
+        wrong_owner = await client.get(endpoint + '/audit-many-001/audit-trace', params=params, headers=headers('U2'))
+        assert wrong_owner.status_code == 404

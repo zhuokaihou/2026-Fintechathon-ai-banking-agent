@@ -23,6 +23,7 @@ const actions: Record<string, string> = {
   chat: '助手处理需求', route_request: '确定任务与依赖', execute_tool: '调用业务工具',
   'agent.tool_policy': '核验工具权限', 'agent.security': '请求安全校验', 'answer.evidence': '核对回答依据',
   'agent.scope_check': 'NOVA 范围检查', 'answer.number_check': '核对回答数字',
+  'nova.turn_saved': '保存对话回复',
   CONFIRMED: '本人确认', MFA_VERIFIED: '身份验证通过', CREATED: '创建任务',
   transfer: '转账', bank_transfer: '银行处理转账', investment_accept: '银行受理理财', investment_verification: '理财身份验证',
   investment_pricing: '理财计价', investment_cash: '理财资金入账', investment_quick_cash: '快速赎回到账',
@@ -50,7 +51,7 @@ export function permissionLabel(level: string): string {
 export function outcomeLabel(event: AuditEvent): string {
   if (event.action === 'agent.scope_check') {
     const dispositions: Record<string, string> = {
-      pass_original: '已放行', scope_guidance: '已做范围引导', check_failed: '检查未完成',
+      pass_original: '已放行', pass_with_note: '已放行并说明范围', scope_guidance: '已做范围引导', check_failed: '检查未完成',
     };
     const disposition = event.facts.decision;
     if (typeof disposition === 'string' && dispositions[disposition]) return dispositions[disposition];

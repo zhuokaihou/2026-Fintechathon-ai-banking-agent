@@ -1,6 +1,7 @@
 """Scheduled transfers and user-authored NOVA tasks; rules live in services.scheduled_tasks."""
 from datetime import datetime, timezone
 from decimal import Decimal
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -36,6 +37,7 @@ class UpdateCustomTask(BaseModel):
 
 
 class CreateCustomTask(UpdateCustomTask):
+    request_id: UUID | None = None
     # 可选：设定时即从该活期账户锁定这笔资金，任务结束前不能被其他付款花掉。
     lock_amount: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
     lock_account_id: str | None = Field(default=None, min_length=1, max_length=32)
@@ -60,10 +62,10 @@ def _http(error: ScheduledTaskError) -> HTTPException:
 async def create_custom_task(body: CreateCustomTask, current_user: dict = Depends(get_current_user),
                              db: AsyncSession = Depends(get_db)):
     try:
-        return await tasks.create_custom_task(
+        return await tasks.create_manual_task(
             db, user_id=current_user["user_id"], description=body.description, scheduled_at=body.scheduled_at,
             lock_amount_fen=int(body.lock_amount * 100) if body.lock_amount is not None else None,
-            lock_account_id=body.lock_account_id)
+            lock_account_id=body.lock_account_id, request_id=body.request_id)
     except ScheduledTaskError as error:
         raise _http(error) from error
 

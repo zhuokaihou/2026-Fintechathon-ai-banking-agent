@@ -1,7 +1,7 @@
 """Actual saved public dataset through bank mapping/ledger, in two isolated DBs.
 
-Bank authorization helper is an isolated bank-layer fixture; browser MFA is
-recorded separately. Public product facts/NAV are never substituted by fixtures.
+Bank authorization and supplemental publication dates are isolated fixtures.
+The bundled public dataset is imported unchanged, without network calls.
 """
 import json
 from pathlib import Path
@@ -20,6 +20,7 @@ from backend.app.services.bank.transfer_service import BankError
 
 ROOT=Path(__file__).resolve().parents[2]
 BASE=datetime(2026,10,13,6,tzinfo=timezone.utc)
+TEST_NAV_DATE = (BASE - timedelta(days=1)).date()
 
 async def initialized(db):
     # Historical 38-product ledger regression stays bound to its immutable
@@ -30,6 +31,19 @@ async def initialized(db):
     ctx=await initialize(db,'U1','normal',dataset_key=result['dataset_key'])
     await select_context(db,'U1',ctx['context_id'],1)
     return payload,ctx
+
+async def publish_test_quotes(db, dataset, codes):
+    """Supply a simulated fresh observation in this test database only."""
+    for product in dataset['products']:
+        code = product['product_id']
+        if code not in codes:
+            continue
+        saved = max(product['history'], key=lambda row: row['date'])
+        version_id = f"{code}:{product['product_version']}"
+        db.add(WealthNavORM(nav_id=f'{version_id}:{TEST_NAV_DATE}', version_id=version_id,
+            nav_date=TEST_NAV_DATE, price=saved['nav'], available_at=BASE - timedelta(minutes=1)))
+    await db.commit()
+
 
 def cmd(code,account,key,direction='purchase',units='0.0000'):
     return InvestmentCommand(operation_id=key,direction=direction,product_id=code,product_version=1,
@@ -97,49 +111,66 @@ async def test_returns_overview_fills_only_visible_gaps_from_local_market_histor
 
 
 @pytest.mark.asyncio
-async def test_seven_saved_real_products_settle_and_redeem_without_future_nav(store,monkeypatch):
-    current=[BASE]
-    async def clock(db,account_id=None):return current[0]
-    monkeypatch.setattr(bank,'business_now',clock)
+async def test_seven_saved_real_products_settle_and_redeem_without_future_nav(store, monkeypatch):
+    async def clock(db, account_id=None):
+        return BASE
+
+    monkeypatch.setattr(bank, 'business_now', clock)
     async with store() as db:
-        payload,ctx=await initialized(db);await assess(db)
-        codes=payload['joint_samples'];assert len(codes)==len(set(codes))==7
-        commands=[cmd(code,ctx['account_id'],'paper-'+code) for code in codes]
-        for command in commands:
-            preview=await bank.precheck(db,'U1',command)
-            assert preview['rules']['purchase_fee_rate']=='0'
-            assert preview['disclosure']['underlying_source_kind']=='real'
-            assert preview['estimated_nav_date']<preview['pricing_date']
-        auth=[await authorize(db,c) for c in commands]
-        accepted=await bank.accept_many(db,'U1',list(zip(commands,auth)))
-        assert all(o['status']=='ACCEPTED' for o in accepted)
-        account=await db.get(AccountORM,ctx['account_id']);assert account.balance_fen==2000000
-        assert await db.scalar(select(func.sum(WealthCashHoldORM.amount_fen)).where(WealthCashHoldORM.status=='HELD'))==700000
-        # Waiting for T+1 is not reported as a settled holding.
-        waiting=await bank.settle(db,commands[0].operation_id);assert waiting['status']=='PENDING_PRICING'
-        current[0]=BASE+timedelta(days=1)
-        for c in commands:
-            result=await bank.settle(db,c.operation_id);assert result['status']=='SETTLED',result
-            assert result['details']['source_nav_date']<result['details']['simulated_pricing_date']
-            assert result['details']['actual']['fee_fen']==0
-            assert (await bank.settle(db,c.operation_id))['status']=='SETTLED'
-        assert await db.scalar(select(func.count()).select_from(WealthLotORM).where(WealthLotORM.user_id=='U1'))==7
-        assert await db.scalar(select(func.count()).select_from(TransactionORM).where(TransactionORM.type=='investment_purchase'))==7
-        await db.refresh(account);assert account.balance_fen==1300000
-        expected=next(p for p in payload['products'] if p['product_id']=='000015')['history']
-        assert await db.scalar(select(func.count()).select_from(WealthNavORM).where(WealthNavORM.version_id=='000015:1'))==len(expected)
-        assert (await db.scalar(select(func.max(WealthNavORM.nav_date)).where(WealthNavORM.version_id=='000015:1')))<BASE.date()
-        # Ordinary redemption: shares consumed at T+1, cash only at T+2.
-        redemption=cmd('000015',ctx['account_id'],'paper-redeem','redeem','10.0000')
-        aid=await authorize(db,redemption);await bank.accept_many(db,'U1',[(redemption,aid)])
-        current[0]=BASE+timedelta(days=2)
-        pending=await bank.settle(db,redemption.operation_id);assert pending['status']=='PENDING_CASH'
-        await db.refresh(account);assert account.balance_fen==1300000
-        current[0]=BASE+timedelta(days=3)
-        done=await bank.settle(db,redemption.operation_id);assert done['status']=='SETTLED'
-        cash=done['details']['actual']['cash_fen'];await db.refresh(account);assert account.balance_fen==1300000+cash
-        await bank.settle(db,redemption.operation_id);await db.refresh(account);assert account.balance_fen==1300000+cash
-        assert await db.scalar(select(func.count()).select_from(TransactionORM).where(TransactionORM.type=='investment_redemption'))==1
+        payload, ctx = await initialized(db)
+        await assess(db)
+        codes = payload['joint_samples']
+        assert len(codes) == len(set(codes)) == 7
+        account = await db.get(AccountORM, ctx['account_id'])
+        draft = cmd(codes[0], ctx['account_id'], 'stale-paper-archive')
+        with pytest.raises(BankError) as stale:
+            await bank.precheck(db, 'U1', draft)
+        assert stale.value.code == 'NAV_UPDATE_REQUIRED'
+        assert account.balance_fen == 2_000_000
+        assert await db.scalar(select(func.count()).select_from(WealthOrderORM)) == 0
+        await publish_test_quotes(db, payload, codes)
+        authorized = []
+        prices = {}
+        for code in codes:
+            draft = cmd(code, ctx['account_id'], 'paper-' + code)
+            preview = await bank.precheck(db, 'U1', draft)
+            assert preview['rules']['purchase_fee_rate'] == '0'
+            assert preview['disclosure']['underlying_source_kind'] == 'real'
+            assert preview['estimated_nav_date'] < preview['pricing_date']
+            prices[draft.operation_id] = preview['estimated_nav_date']
+            bound = InvestmentCommand.model_validate(preview['command'])
+            authorized.append((bound, await authorize(db, bound)))
+
+        assert account.balance_fen == 2_000_000
+        assert await db.scalar(select(func.count()).select_from(WealthCashHoldORM)) == 0
+        accepted = await bank.accept_many(db, 'U1', authorized)
+        total = 0
+        for result in accepted:
+            assert result['status'] == 'SETTLED'
+            assert result['details']['source_nav_date'] == prices[result['operation_id']]
+            actual = result['details']['actual']
+            assert actual['fee_fen'] == 0
+            total += actual['gross_fen'] - actual['refund_fen']
+            assert (await bank.settle(db, result['operation_id'])) == result
+
+        assert await db.scalar(select(func.count()).select_from(WealthLotORM).where(WealthLotORM.user_id == 'U1')) == 7
+        assert await db.scalar(select(func.count()).select_from(TransactionORM).where(TransactionORM.type == 'investment_purchase')) == 7
+        assert account.balance_fen == 2_000_000 - total
+        expected = next(p['history'] for p in payload['products'] if p['product_id'] == '000015')
+        assert await db.scalar(select(func.count()).select_from(WealthNavORM).where(WealthNavORM.version_id == '000015:1')) == len(expected) + 1
+        assert (await db.scalar(select(func.max(WealthNavORM.nav_date)).where(WealthNavORM.version_id == '000015:1'))) == TEST_NAV_DATE
+        balance = account.balance_fen
+        draft = cmd('000015', ctx['account_id'], 'paper-redeem', 'redeem', '10.0000')
+        preview = await bank.precheck(db, 'U1', draft)
+        sell = InvestmentCommand.model_validate(preview['command'])
+        done = (await bank.accept_many(db, 'U1', [(sell, await authorize(db, sell))]))[0]
+        assert done['status'] == 'SETTLED'
+        cash = done['details']['actual']['cash_fen']
+        assert cash > 0 and account.balance_fen == balance + cash
+        assert await bank.settle(db, sell.operation_id) == done
+        assert account.balance_fen == balance + cash
+        assert await db.scalar(select(func.count()).select_from(TransactionORM).where(TransactionORM.type == 'investment_redemption')) == 1
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('amount',[0,1,100000])
@@ -147,7 +178,8 @@ async def test_final_r2_to_saved_real_r4_rejected_before_cash_hold_even_zero_tin
     async def clock(db,account_id=None):return BASE
     monkeypatch.setattr(bank,'business_now',clock)
     async with store() as db:
-        _,ctx=await initialized(db)
+        payload, ctx = await initialized(db)
+        await publish_test_quotes(db, payload, ['020458'])
         a=await submit_assessment(db,'U1',AssessmentSubmission(questionnaire_version=QUESTIONNAIRE_VERSION,
             profile_version=1,adult=True,full_capacity=True,answers={k:1 for k,_,_ in QUESTIONS}))
         await confirm_assessment(db,'U1',a['assessment_id']);assert a['capacity_level']==2
@@ -164,7 +196,9 @@ async def test_bank_public_higher_rating_or_class_conflict_not_downgraded(store,
     monkeypatch.setattr(bank,'business_now',clock)
     from backend.app.models.wealth import WealthProductVersionORM
     async with store() as db:
-        _,ctx=await initialized(db);await assess(db)
+        payload, ctx = await initialized(db)
+        await publish_test_quotes(db, payload, ['000015'])
+        await assess(db)
         row=await db.get(WealthProductVersionORM,'000015:1')
         policy={**row.rules['execution_policy'],'public_ratings':[{'risk_level':4,'reference_sha256':'d'*64}]}
         row.rules={**row.rules,'execution_policy':policy};await db.commit()

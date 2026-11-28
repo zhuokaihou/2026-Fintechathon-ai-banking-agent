@@ -4,16 +4,19 @@ import json
 import logging
 from datetime import datetime
 from uuid import uuid4
-from typing import Literal
+from typing import AsyncIterator, Callable, Coroutine, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from anyio import CancelScope
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..middleware.auth import get_current_user
 from ..database.connection import get_db
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from ..schemas.calendar import CalendarEventCreate
 from ..schemas.nova import PageContext
 from ..services.ai.nova_tools import ToolContext
 from ..services.ai import nova
@@ -25,10 +28,11 @@ from ..services.ai.transfer_manager import ManagerError
 from ..services.ai import task_cards
 from ..services.ai.nova_session_view import get_session
 from ..services.ai.collection_manager import CollectionError, refresh_collection, submit_collection
-from ..services.ai.calendar_tools import update_chat_calendar_task
+from ..services.ai.calendar_tools import create_legacy_calendar_event, update_chat_calendar_task
 from ..services.ai.calendar_mutation import confirm_calendar_task
 from ..services.ai.card_subscription_tools import CardTaskError
 from ..models.nova_task import NovaSessionORM
+from ..models.nova_conversation import NovaConversationORM
 from ..integrations.bank_api import BankApiError, get_bank_api
 from ..services.orchestration import TaskError
 from ..services.bank.transfer_service import BankError
@@ -37,6 +41,8 @@ from ..services.bank import nova_reference_context
 
 router = APIRouter(prefix="/api/v1/nova", tags=["nova"])
 logger = logging.getLogger(__name__)
+_running_turns: set[tuple[str, str, str]] = set()
+SSE_HEARTBEAT_SECONDS = 15
 
 
 class HistoryMessage(BaseModel):
@@ -64,6 +70,23 @@ class ChatRequest(BaseModel):
         if not value.strip():
             raise ValueError("消息不能为空")
         return value.strip()
+
+
+async def _admit_chat_turn(request: ChatRequest, current_user: dict = Depends(get_current_user)
+                           ) -> AsyncIterator[tuple[ChatRequest, str]]:
+    """Keep one active copy of each owner/session/request on this worker."""
+    user_id = current_user['user_id']
+    key = (user_id, request.session_id, request.request_id) if request.session_id and request.request_id else None
+    if key is not None:
+        if key in _running_turns:
+            raise HTTPException(409, detail={'code':'NOVA_TURN_IN_PROGRESS',
+                'message':'NOVA 正在处理这条请求，请稍后用原请求重试。'})
+        _running_turns.add(key)
+    try:
+        yield request, user_id
+    finally:
+        if key is not None:
+            _running_turns.discard(key)
 
 
 class TaskCardChangeRequest(BaseModel):
@@ -113,8 +136,16 @@ def _error_detail(error: LLMError) -> dict:
 
 async def _prepare(
     request: ChatRequest, user_id: str, db: AsyncSession,
-) -> tuple[ChatRequest, list[dict], list[dict]]:
+) -> tuple[ChatRequest, list[dict], list[dict], str | None]:
     request = request.model_copy(update={'message':bank_conversations.redact_proof(request.message)})
+    if request.session_id and request.request_id:
+        recorded = await bank_conversations.saved_turn(
+            db, user_id, request.session_id, request.request_id, request.message,
+        )
+        if recorded is not None:
+            return request, [], [], recorded
+    from ..services.ai.scheduled_funding import validate_dispatch_session
+    await validate_dispatch_session(db, user_id, request.request_id, request.session_id, request.message)
     if request.session_id:
         conversation = await bank_conversations.get(db, user_id, request.session_id)
     else:
@@ -126,11 +157,8 @@ async def _prepare(
         for item in conversation["messages"]
     ]
     history = [{"role": item["role"], "content": item["content"]} for item in full_history[-12:]]
-    # 已开始的自定义定时任务首条消息所在对话，可支用该任务锁定的资金。
-    from ..services.ai.scheduled_funding import bind_dispatch_session
-    await bind_dispatch_session(db, user_id, request.request_id, conversation["session_id"])
     return request.model_copy(update={"session_id": conversation["session_id"],
-                                      "request_id": request.request_id or uuid4().hex}), history, full_history
+                                      "request_id": request.request_id or uuid4().hex}), history, full_history, None
 
 
 async def _finish(request: ChatRequest, user_id: str, db: AsyncSession, reply: dict) -> dict:
@@ -142,24 +170,80 @@ async def _finish(request: ChatRequest, user_id: str, db: AsyncSession, reply: d
     return {**reply, "session_id": request.session_id}
 
 
+async def _live_turn_state(user_id: str, db: AsyncSession, session_id: str, page_context: PageContext) -> dict:
+    from ..services.ai import execution_queue
+    from ..services.ai.wealth_cards import cards
+    state = await get_session(db, user_id, session_id) if await db.get(NovaSessionORM, session_id) else {}
+    queue = await execution_queue.load(ToolContext(user_id, db, page_context, session_id=session_id))
+    if queue:
+        state['execution_queue'] = execution_queue.public(queue)
+    wealth_cards = await cards(db, user_id, session_id)
+    if wealth_cards:
+        state['wealth_cards'] = wealth_cards
+    return state
+
+
+async def _replay_turn(request: ChatRequest, user_id: str, db: AsyncSession, recorded: str) -> dict:
+    from ..services.ai import task_graph, task_graph_status
+    from ..services.bank import nova_bill_results, nova_task_graphs, nova_wealth_views
+    session_id, request_id = request.session_id, request.request_id
+    state = await _live_turn_state(user_id, db, session_id, request.page_context)
+    snapshot = await nova_task_graphs.for_request(db, user_id, session_id, request_id)
+    graphs = []
+    if snapshot is not None:
+        touched = task_graph.turn_graphs(snapshot)
+        if touched:
+            cards = await task_graph_status.card_states(ToolContext(user_id, db, request.page_context, session_id=session_id))
+            graphs = [task_graph_status.for_client(task_graph_status.derive(graph, cards)) for graph in touched]
+    return {**state, 'session_id': session_id, 'request_id': request_id, 'reply': recorded, 'mode': 'replay',
+            'tool_calls': [], 'task_graphs': graphs,
+            'bill_result_cards': await nova_bill_results.cards(db, user_id, session_id, request_id),
+            'wealth_product_views': await nova_wealth_views.views(db, user_id, session_id, request_id)}
+
+
 async def _attach_state(user_id: str, db: AsyncSession, session_id: str, request_id: str,
                         page_context: PageContext, reply: dict) -> dict:
     """Merge the conversation's live task state into a reply and persist its references and charts."""
-    if await db.get(NovaSessionORM,session_id):
-        reply={**reply,**await get_session(db,user_id,session_id)}
-    from ..services.ai import execution_queue
-    queue=await execution_queue.load(ToolContext(user_id,db,page_context,session_id=session_id))
-    if queue:reply={**reply,'execution_queue':execution_queue.public(queue)}
-    from ..services.bank import nova_reference_context
-    await nova_reference_context.save(db,user_id,session_id,reply.get('tool_calls',[]),request_id)
-    from ..services.ai.wealth_cards import cards
-    wealth_cards = await cards(db, user_id, session_id)
-    if wealth_cards:
-        reply = {**reply, "wealth_cards": wealth_cards}
+    reply = {**reply, **await _live_turn_state(user_id, db, session_id, page_context)}
+    tool_calls = reply.get('tool_calls', [])
+    await nova_reference_context.save(db, user_id, session_id, tool_calls, request_id)
     from ..services.bank import nova_bill_results, nova_wealth_views
-    return {**reply, "bill_result_cards": await nova_bill_results.save(
-        db, user_id, session_id, request_id, reply),
-        "wealth_product_views": await nova_wealth_views.save(db, user_id, session_id, request_id, reply)}
+    if 'task_graphs' in reply:
+        from ..services.ai import task_graph_status
+        reply = {**reply, 'task_graphs': [task_graph_status.for_client(graph) for graph in reply['task_graphs']]}
+    bill_results = await nova_bill_results.save(db, user_id, session_id, request_id, reply)
+    product_views = await nova_wealth_views.save(db, user_id, session_id, request_id, reply)
+    public_calls = [{key: call[key] for key in ('name', 'result', 'node_id') if key in call}
+                    for call in tool_calls if not call.get('internal')]
+    return {**reply, 'tool_calls': public_calls,
+            'bill_result_cards': bill_results, 'wealth_product_views': product_views}
+
+
+@router.get('/conversations/{session_id}/replies/{request_id}/audit-trace')
+async def conversation_reply_audit(session_id: str, request_id: str = Path(min_length=1, max_length=64),
+                                   cursor: str | None = Query(None, max_length=4096),
+                                   user: dict = Depends(get_current_user),
+                                   db: AsyncSession = Depends(get_db)):
+    """Resolve a saved turn's server-generated trace scoped to its authenticated owner."""
+    from ..models.audit_event import AuditEventORM
+    from ..services.audit.query import AuditQueryError, query_events
+    owner = user['user_id']
+    conversation = await db.get(NovaConversationORM, session_id)
+    if conversation is None or conversation.user_id != owner:
+        raise HTTPException(404, detail={'code': 'CONVERSATION_NOT_FOUND', 'message': '会话不存在'})
+    trace_id = await db.scalar(select(AuditEventORM.trace_id).where(
+        AuditEventORM.subject_user_id == owner,
+        AuditEventORM.action == 'nova.turn_saved',
+        AuditEventORM.source_ref == bank_conversations.turn_audit_reference(session_id, request_id),
+    ))
+    if trace_id is None:
+        raise HTTPException(404, detail={'code': 'TURN_TRACE_NOT_FOUND', 'message': '这条回复没有可查看的处理记录。'})
+    try:
+        page = await query_events(db, owner, trace_id=trace_id, view='business', cursor=cursor, limit=50)
+    except AuditQueryError as error:
+        raise HTTPException(422, detail={'code': 'AUDIT_QUERY_INVALID', 'message': str(error)}) from None
+    page['items'].reverse()
+    return JSONResponse(jsonable_encoder(page), headers={'Cache-Control': 'no-store'})
 
 
 @router.post('/conversations/{session_id}/replies/{request_id}/voice')
@@ -239,6 +323,21 @@ async def link_calendar_task(session_id: str, entry_id: str, request: CalendarTa
         return {"calendar_tasks": await update_chat_calendar_task(
             db, user_id=current_user["user_id"], session_id=session_id, entry_id=entry_id,
             event_id=request.event_id)}
+    except (CardTaskError, bank_conversations.ConversationError) as error:
+        await db.rollback()
+        raise _transfer_error(error) from error
+
+
+@router.post('/task-sessions/{session_id}/calendar-tasks/{entry_id}/create-event')
+async def create_calendar_task_event(session_id: str, entry_id: str, request: CalendarEventCreate,
+                                     current_user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict:
+    user_id = current_user['user_id']
+    try:
+        await bank_conversations.get(db, user_id, session_id)
+        tasks = await create_legacy_calendar_event(
+            db, user_id=user_id, session_id=session_id, entry_id=entry_id, request=request,
+        )
+        return {'calendar_tasks': tasks}
     except (CardTaskError, bank_conversations.ConversationError) as error:
         await db.rollback()
         raise _transfer_error(error) from error
@@ -367,26 +466,29 @@ async def cancel_task_card(session_id: str, card_type: str, card_id: str, reques
 
 
 @router.post("/chat")
-async def chat(request: ChatRequest, current_user: dict = Depends(get_current_user),
+async def chat(turn: tuple[ChatRequest, str] = Depends(_admit_chat_turn),
                db: AsyncSession = Depends(get_db)) -> dict:
+    request, user_id = turn
     try:
-        request, history, full_history = await _prepare(request, current_user["user_id"], db)
-        with debug_trace.capture(current_user['user_id'], request.request_id, request.debug, request.session_id):
+        request, history, full_history, recorded = await _prepare(request, user_id, db)
+        if recorded is not None:
+            return await _replay_turn(request, user_id, db, recorded)
+        with debug_trace.capture(user_id, request.request_id, request.debug, request.session_id):
             debug_trace.record('user_request', {'message': request.message, 'page_context': request.page_context.model_dump(), 'history': history})
             context = ToolContext(
-                current_user["user_id"], db, request.page_context,
+                user_id, db, request.page_context,
                 original_message=request.message,
                 input_mode=request.input_mode,
                 request_id=request.request_id,
                 session_id=request.session_id,
                 session_version=request.session_version,
-                reference_results=await nova_reference_context.load(db,current_user['user_id'],request.session_id),
+                reference_results=await nova_reference_context.load(db,user_id,request.session_id),
                 bank_api=get_bank_api(),
             )
             history, context = await history_scope.apply(context, full_history)
             debug_trace.record('history_scope', {'history': history, 'closed_task_index': context.history_index})
             reply = await nova.chat(bank_conversations.redact(request.message), history, context=context)
-            reply = await _finish(request, current_user["user_id"], db, reply)
+            reply = await _finish(request, user_id, db, reply)
             debug_trace.record('final_response', reply)
             return reply
     except LLMError as error:
@@ -401,8 +503,35 @@ def _sse(event: dict) -> str:
     return f"event: {event['type']}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
 
 
+async def _stream_events(queue: asyncio.Queue[dict | None], run: Callable[[], Coroutine[object, object, None]],
+                         *, opening: dict | None = None) -> AsyncIterator[str]:
+    if opening is not None:
+        yield _sse(opening)
+    task = asyncio.create_task(run())
+    try:
+        while True:
+            try:
+                async with asyncio.timeout(SSE_HEARTBEAT_SECONDS):
+                    event = await queue.get()
+            except TimeoutError:
+                # Keep the proxy connection open without emitting reply text or restarting the turn.
+                yield ": keep-alive\n\n"
+                continue
+            if event is None:
+                return
+            yield _sse(event)
+    finally:
+        # A disconnected client should not leave model calls or tool work running.
+        if not task.done():
+            task.cancel()
+        # The ASGI disconnect scope is already cancelled. Let the worker finish
+        # its audit and database cleanup before the request releases its session.
+        with CancelScope(shield=True):
+            await asyncio.gather(task, return_exceptions=True)
+
+
 @router.post("/chat/stream")
-async def chat_stream(request: ChatRequest, current_user: dict = Depends(get_current_user),
+async def chat_stream(turn: tuple[ChatRequest, str] = Depends(_admit_chat_turn),
                       db: AsyncSession = Depends(get_db)) -> StreamingResponse:
     """与 /chat 同一套工具与事实规则；先tool进度，模型生成正文时实时推送delta，最后done/error。
 
@@ -410,24 +539,34 @@ async def chat_stream(request: ChatRequest, current_user: dict = Depends(get_cur
 
     认证与参数错误仍在开始推送前以 HTTP 状态码返回；done 的内容与 /chat 的响应体相同。
     """
+    request, user_id = turn
     timing = perf_timing.new(request.request_id)
     timing_tokens = perf_timing.activate(timing)
     try:
         #取出历史对话，request验证码信息脱敏
         with perf_timing.span("准备会话与历史 _prepare"):
-            request, history, full_history = await _prepare(request, current_user["user_id"], db)
+            request, history, full_history, recorded = await _prepare(request, user_id, db)
     except (ManagerError, TaskError, BankApiError, BankError,
             bank_conversations.ConversationError) as error:
         perf_timing.deactivate(timing_tokens)
         await db.rollback()
         raise _transfer_error(error) from error
+    if recorded is not None:
+        perf_timing.deactivate(timing_tokens)
+        reply = await _replay_turn(request, user_id, db, recorded)
+
+        async def saved_events():
+            yield _sse({'type': 'done', **jsonable_encoder(reply)})
+
+        return StreamingResponse(saved_events(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
     timing["request_id"] = request.request_id
     queue: asyncio.Queue[dict | None] = asyncio.Queue()
     with perf_timing.span("读取引用上下文 reference_context"):
-        reference_results = await nova_reference_context.load(db,current_user['user_id'],request.session_id)
+        reference_results = await nova_reference_context.load(db,user_id,request.session_id)
     perf_timing.deactivate(timing_tokens)
     context = ToolContext(
-        current_user["user_id"], db, request.page_context,
+        user_id, db, request.page_context,
         original_message=request.message,
         input_mode=request.input_mode,
         request_id=request.request_id,
@@ -447,7 +586,7 @@ async def chat_stream(request: ChatRequest, current_user: dict = Depends(get_cur
     async def run() -> None:
         tokens = perf_timing.activate(timing)
         try:
-            with debug_trace.capture(current_user['user_id'], request.request_id, request.debug, request.session_id):
+            with debug_trace.capture(user_id, request.request_id, request.debug, request.session_id):
                 debug_trace.record('user_request', {'message': request.message, 'page_context': request.page_context.model_dump(), 'history': history})
                 # 默认上下文只含未结束任务图的对话；已结束的任务留索引，由 read_task_history 按需读取
                 with perf_timing.span("历史范围裁剪 history_scope"):
@@ -458,9 +597,14 @@ async def chat_stream(request: ChatRequest, current_user: dict = Depends(get_cur
                 with perf_timing.span("nova.chat"):
                     result = await nova.chat(bank_conversations.redact(request.message), scoped_history, context=scoped, on_event=emit)
                 with perf_timing.span("附加任务状态并保存对话 _finish"):
-                    result = await _finish(request, current_user["user_id"], db, result)
+                    result = await _finish(request, user_id, db, result)
                 debug_trace.record('final_response', result)
             await queue.put({"type": "done", **jsonable_encoder(result)})
+        except asyncio.CancelledError:
+            # Release the turn's transaction before HTTP audit finalization.
+            with CancelScope(shield=True):
+                await db.rollback()
+            raise
         except LLMError as error:
             await queue.put({"type": "error", **_error_detail(error)})
         except Exception:
@@ -472,18 +616,7 @@ async def chat_stream(request: ChatRequest, current_user: dict = Depends(get_cur
             perf_timing.deactivate(tokens)
             await queue.put(None)
 
-    async def events():
-        task = asyncio.create_task(run())
-        try:
-            while (event := await queue.get()) is not None:
-                yield _sse(event)
-        finally:
-            # 客户端断开时停止后续模型调用和工具执行。
-            if not task.done():
-                task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-
-    return StreamingResponse(events(), media_type="text/event-stream",
+    return StreamingResponse(_stream_events(queue, run), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
@@ -494,9 +627,23 @@ class TaskSpaceContinue(BaseModel):
     voice_output: bool = False
 
 
+async def _admit_space_continuation(session_id: str, current_user: dict = Depends(get_current_user)
+                                    ) -> AsyncIterator[str | None]:
+    user_id = current_user['user_id']
+    key = (user_id, session_id, ':continuation')
+    if key in _running_turns:
+        yield None
+        return
+    _running_turns.add(key)
+    try:
+        yield user_id
+    finally:
+        _running_turns.discard(key)
+
+
 @router.post('/conversations/{session_id}/task-space/continue')
 async def continue_task_space(session_id: str, request: TaskSpaceContinue,
-                              current_user: dict = Depends(get_current_user),
+                              user_id: str | None = Depends(_admit_space_continuation),
                               db: AsyncSession = Depends(get_db)):
     """Continue task graphs after the user finished a card that a prepare node waited on.
 
@@ -505,7 +652,8 @@ async def continue_task_space(session_id: str, request: TaskSpaceContinue,
     with the same events as /chat/stream, led by a `resume` event naming the new request.
     """
     from ..services.ai import task_graph_resume
-    user_id = current_user['user_id']
+    if user_id is None:
+        return JSONResponse({'resumed': False})
     try:
         conversation = await bank_conversations.get(db, user_id, session_id)
         context = ToolContext(user_id, db, request.page_context, session_id=session_id,
@@ -533,6 +681,10 @@ async def continue_task_space(session_id: str, request: TaskSpaceContinue,
                 result = {**result, 'session_id': session_id, 'request_id': request_id}
                 debug_trace.record('final_response', result)
             await queue.put({"type": "done", **jsonable_encoder(result)})
+        except asyncio.CancelledError:
+            with CancelScope(shield=True):
+                await db.rollback()
+            raise
         except LLMError as error:
             await queue.put({"type": "error", **_error_detail(error)})
         except Exception:
@@ -542,18 +694,8 @@ async def continue_task_space(session_id: str, request: TaskSpaceContinue,
         finally:
             await queue.put(None)
 
-    async def events():
-        yield _sse({'type': 'resume', 'request_id': request_id})
-        task = asyncio.create_task(run())
-        try:
-            while (event := await queue.get()) is not None:
-                yield _sse(event)
-        finally:
-            if not task.done():
-                task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-
-    return StreamingResponse(events(), media_type="text/event-stream",
+    opening = {'type': 'resume', 'request_id': request_id}
+    return StreamingResponse(_stream_events(queue, run, opening=opening), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
@@ -561,7 +703,7 @@ async def continue_task_space(session_id: str, request: TaskSpaceContinue,
 async def task_graphs(session_id: str, current_user: dict = Depends(get_current_user),
                       db: AsyncSession = Depends(get_db)) -> list[dict]:
     from ..services.bank import nova_task_graphs
-    from ..services.ai import task_graph, task_graph_status
+    from ..services.ai import task_graph_status
     try:
         graphs = await nova_task_graphs.graphs(db, current_user['user_id'], session_id)
         if not graphs:
@@ -569,7 +711,7 @@ async def task_graphs(session_id: str, current_user: dict = Depends(get_current_
         # Status follows the cards' live state, including cancellations made on the cards.
         states = await task_graph_status.card_states(ToolContext(current_user['user_id'], db, PageContext(),
                                                                  session_id=session_id))
-        return [task_graph_status.derive(task_graph.public(graph), states) for graph in graphs]
+        return [task_graph_status.for_client(task_graph_status.derive(graph, states)) for graph in graphs]
     except bank_conversations.ConversationError as error:
         raise HTTPException(error.status_code, detail={'code': 'CONVERSATION_NOT_FOUND', 'message': error.message}) from error
 

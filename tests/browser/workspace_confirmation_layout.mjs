@@ -55,7 +55,6 @@ const fundCharts=Object.fromEntries([['1m','1.00','2026-10-19'],['3m','3.00','20
   window_start:start,window_end:'2026-11-18',points:[{date:start,nav:'1.00'},{date:'2026-11-18',nav:'1.08'}],
   metrics:{nav_change:{value_percent:change},max_drawdown:{value_percent:'0.00'},volatility:{value_percent:'1.50'}},quality_flags:[],
 }]));
-const finishedTask={task_id:'schedule-finished',task_type:'custom',description:'已完成任务样例',scheduled_at:'2026-11-15T00:00:00Z',status:'FINISHED',completed:true};
 const billTotals={
   inflow_fen:0,outflow_fen:0,net_inflow_fen:0,consumption_fen:0,refund_fen:0,
   linked_refund_fen:0,unlinked_refund_fen:0,net_consumption_fen:0,transfer_in_fen:0,transfer_out_fen:0,count:0,
@@ -81,6 +80,17 @@ const questionnaire={
   version:'q1',profile_version:1,daily_limit:null,rolling_year_limit:null,
   questions:Array.from({length:9},(_,index)=>({id:'q'+index,title:'风险问题 '+(index+1),options:['答案一','答案二']})),
 };
+function productDetail(productId,version){
+     const tiered=productId===tieredFund.product_id;
+     return {
+       ...(tiered?tieredFund:fund),product_version:version,
+       underlying_source_kind:'real',category:'bond',risk_level:2,one_year_sharpe:{value:-0.25},
+       latest_nav:{nav:'1.08',date:'2026-11-18'},rules:{min_amount_fen:10000,holding_days:0,cash_business_days:2,
+         purchase_fee_rate:'0',sales_service_fee_rate:'0',redeem_fee_bands:tiered?[{days_lt:7,rate:'0.015'},{days_lt:1000000,rate:'0'}]:[{days_lt:1000000,rate:'0'}]},
+       ...(tiered?{source:{title:'原始说明书',url:'https://example.invalid/fund.pdf'}}:{}),
+       charts:fundCharts,chart:fundCharts['1y'],
+     };
+}
 const rect=async locator=>{const r=await locator.boundingBox();assert.ok(r);return r;};
 const hoverTab=async tab=>{
   await tab.hover();
@@ -107,17 +117,33 @@ try{
   let voiceReady=true;
   let wealthVerificationColor;
   let riskAssessment=null;
+  let payerTask=paymentTask;
+  let paymentSends=0;
+  const cashflowRequests=[];
+  let cashflowFailure=false;
+  let forecastSaves=0, forecastReads=0, forecastReadFailure=true;
   let billGate,assetGate,auditGate,returnsGate,calendarGate,cancellationPreviewGate,billFailure=false,spend=0,assets=assetSummary;
   const calendarItems=[{
     event_id:'calendar-before',title:'已加载日程',description:'布局验证',location:'',
     starts_at:new Date().toISOString(),ends_at:null,all_day:false,recurring:false,source:'manual',
   }];
+  const finishedTask={
+    item_id:'schedule-finished',task_id:'schedule-finished',kind:'custom_task',type:'custom',
+    at:calendarItems[0].starts_at,title:'已完成任务样例',detail:null,status:'FINISHED',
+    amount_fen:null,money:null,actions:[],lock:null,
+  };
   page.on('pageerror',e=>errors.push(String(e)));
   await page.addInitScript(()=>{localStorage.setItem('token','layout-only');localStorage.setItem('bank-user',JSON.stringify({user_id:'LAYOUT',name:'演示',phone:'00000000000'}));if(!localStorage.getItem('active-task-LAYOUT')&&!localStorage.getItem('transfer-session-LAYOUT'))localStorage.setItem('active-task-LAYOUT','layout-task');});
   await page.addInitScript(()=>{
     const open=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
     window.microphoneOpens=0;
-    navigator.mediaDevices.getUserMedia=constraints=>{window.microphoneOpens++;return open(constraints);};
+    window.microphoneTracks=[];
+    navigator.mediaDevices.getUserMedia=async constraints=>{
+      window.microphoneOpens++;
+      const stream=await open(constraints);
+      window.microphoneTracks.push(...stream.getAudioTracks());
+      return stream;
+    };
   });
   await page.route('**/api/**',async route=>{
    const r=route.request(),p=new URL(r.url()).pathname;
@@ -136,6 +162,11 @@ try{
    if(p.endsWith('/asset-summary')){await assetGate;return json(assets);}
    if(p.endsWith('/bills/cashflow')){
      const scenario=r.postDataJSON();
+     cashflowRequests.push(scenario);
+     if(cashflowFailure){
+       cashflowFailure=false;
+       return route.fulfill({status:503,json:{detail:{message:'模拟预测失败'}}});
+     }
      const timeline=Array.from({length:8},(_,i)=>({date:`2026-11-${19+i}`,baseline_balance_fen:500000-i*58200,
        scenario_balance_fen:500000-i*44100,planned_balance_fen:500000-i*12000,
        historical_low_balance_fen:500000-i*79000,historical_high_balance_fen:500000-i*32800}));
@@ -145,6 +176,15 @@ try{
        baseline_end_fen:92600,scenario_end_fen:191300,scenario_saving_fen:98700,
        calibration:{factor:1,reason:'隔离预测样例'},first_negative_date:null,events:[],spending_baselines:[],notices:[],timeline});
    }
+   if(p.endsWith('/bills/forecasts')){
+     if(r.method()==='POST'){
+       if(++forecastSaves===1)return route.fulfill({status:503,json:{detail:{message:'模拟保存中断'}}});
+       return json({snapshot_id:'forecast-saved'});
+     }
+     forecastReads+=1;
+     if(forecastReadFailure)return route.fulfill({status:503,json:{detail:{message:'模拟复盘中断'}}});
+     return json({items:[],notices:[]});
+   }
    if(p.includes('/bills/'))return route.fulfill({status:503,contentType:'application/json',body:'{}'});
    if(p.endsWith('/payment-requests'))return json([payment]);
    if(p.endsWith('/cake-shop/orders'))return json([pendingCakeOrder]);
@@ -153,8 +193,18 @@ try{
      assert.equal(r.postDataJSON().decision,'confirm');
      return json({...billAction,status:'completed'});
    }
-   if(p.endsWith('/tasks/payment-task'))return json(paymentTask);
-   if(p.endsWith('/tasks/payment-task/confirm'))return json({...paymentTask,phase:'FINISHED',allowed_actions:[],message:'模拟付款已确认'});
+   if(p.endsWith('/tasks/payment-task'))return json(payerTask);
+   if(p.endsWith('/tasks/payment-task/confirm')){
+     payerTask={...paymentTask,phase:'READY',state_version:paymentTask.state_version+1,allowed_actions:['accept','cancel'],message:'付款授权已保留'};
+     return json(payerTask);
+   }
+   if(p.endsWith('/tasks/payment-task/accept')){
+     assert.equal(r.postDataJSON().state_version,payerTask.state_version);
+     if(++paymentSends===1)return route.abort('failed');
+     payerTask={...payerTask,phase:'FINISHED',state_version:payerTask.state_version+1,
+       outcome:'SUCCEEDED',allowed_actions:[],message:'模拟付款已确认'};
+     return json(payerTask);
+   }
    if(p.includes('/audit/')){await auditGate;return json(auditPage);}
    if(p.endsWith('/calendar/events')){
      if(r.method()==='POST'){
@@ -164,9 +214,17 @@ try{
      }
      await calendarGate;return json(calendarItems);
    }
-   if(p.endsWith('/scheduled-tasks'))return json({items:[finishedTask]});
+   if(p.endsWith('/calendar/activity'))return json([finishedTask]);
    if(p.endsWith('/wealth/contexts'))return json(context);
    if(p.endsWith('/wealth/products'))return json([fund,tieredFund]);
+   if(p.includes('/wealth/products/')&&p.endsWith('/detail')){
+     assert.equal(r.method(),'GET');
+     const productId=p.split('/').at(-2);
+     const version=Number(new URL(r.url()).searchParams.get('product_version'));
+     assert.ok([fund.product_id,tieredFund.product_id].includes(productId));
+     assert.equal(version,1);
+     return json(productDetail(productId,version));
+   }
    if(p.endsWith('/wealth/actions')){
      const action=r.postDataJSON();
      const reply={action:action.action,status:'ok',context_id:'ctx',session_id:'layout-wealth',session_version:1,
@@ -184,14 +242,7 @@ try{
      }))});
      assert.equal(action.action,'show_product_detail');
      assert.ok([fund.product_id,tieredFund.product_id].includes(action.params.product_id));
-     const tiered=action.params.product_id===tieredFund.product_id;
-     return json({...reply,data:{
-       ...(tiered?tieredFund:fund),underlying_source_kind:'real',category:'bond',risk_level:2,one_year_sharpe:{value:-0.25},
-       latest_nav:{nav:'1.08',date:'2026-11-18'},rules:{min_amount_fen:10000,holding_days:0,cash_business_days:2,
-         purchase_fee_rate:'0',sales_service_fee_rate:'0',redeem_fee_bands:tiered?[{days_lt:7,rate:'0.015'},{days_lt:1000000,rate:'0'}]:[{days_lt:1000000,rate:'0'}]},
-       ...(tiered?{source:{title:'原始说明书',url:'https://example.invalid/fund.pdf'}}:{}),
-       charts:fundCharts,chart:fundCharts['1y'],
-     }});
+     return json({...reply,data:productDetail(action.params.product_id,action.params.product_version)});
    }
    if(p.endsWith('/wealth/redemptions/prepare')){
      const {items,request_id}=r.postDataJSON();
@@ -241,7 +292,10 @@ try{
      }});
    }
    if(p.endsWith('/wealth/tasks'))return json({items:[]});
-   if(p.endsWith('/wealth/plans/fixture-original/progress'))return json({plan_id:'fixture-original',version:1,stage:'BUY',status:'COMPLETED',items:[],next_action:'原方案已完成'});
+   if(p.endsWith('/wealth/plans/fixture-original/progress'))return json({
+     plan_id:'fixture-original',version:1,stage:'BUY',status:'COMPLETED',
+     items:[{status:'SETTLED',command:{operation_id:'fixture-original-order',direction:'purchase',amount_fen:10000}}],
+   });
    if(p.endsWith('/accounts/LAYOUT/accounts'))return json([account]);
    if(p.endsWith('/tasks/layout-task'))return json(task);
    if(p.endsWith('/tasks/conversations/legacy-fixture'))return json({task:{...task,task_id:'legacy-transfer',message:'旧会话中的原转账任务',allowed_actions:['confirm','cancel','modify']}});
@@ -641,10 +695,17 @@ try{
     await page.reload();
     await nav('transfer').click();
     await requestRow.getByRole('button',{name:'确认付款',exact:true}).waitFor();
-    await requestRow.getByRole('button',{name:'确认付款',exact:true}).dblclick();
+    await requestRow.getByRole('button',{name:'确认付款',exact:true}).click();
+    const resumePayment=requestRow.getByRole('button',{name:'继续提交付款',exact:true});
+    await resumePayment.waitFor();
+    assert.equal(paymentSends,1);
+    await page.reload();
+    await nav('transfer').click();
+    await resumePayment.click();
     await requestRow.getByText('模拟付款已确认',{exact:true}).waitFor();
     assert.equal(writes.filter(p=>p.endsWith('/payment-requests/R1/accept')).length,1);
     assert.equal(writes.filter(p=>p.endsWith('/tasks/payment-task/confirm')).length,1);
+    assert.equal(paymentSends,2);
     await nav('insights').click();
     const billTabs = page.getByRole('tablist').filter({has:page.getByRole('tab',{name:'账单总览'})});
     const billOverview=billTabs.getByRole('tab',{name:'账单总览'});
@@ -690,11 +751,12 @@ try{
     assert.equal(await billTabs.getByRole('tab',{name:'交易明细'}).getAttribute('aria-selected'),'true');
     assert.equal(await page.getByRole('button',{name:'让 NOVA 分析当前内容'}).count(),0);
     await billTabs.getByRole('tab',{name:'异常与订阅核对'}).click();
-    await page.getByText('待核对样例',{exact:true}).waitFor();
-    const reviewed=page.getByRole('button',{name:'已核对（1）'});
+    const anomalies=page.getByRole('region',{name:'异常记录',exact:true});
+    await anomalies.getByText('待核对样例',{exact:true}).waitFor();
+    const reviewed=anomalies.getByRole('button',{name:'已核对（1）'});
     await reviewed.click();
-    await page.getByText('已核对样例',{exact:true}).waitFor();
-    assert.equal(await page.getByText('待核对样例',{exact:true}).isVisible(),false);
+    await anomalies.getByText('已核对样例',{exact:true}).waitFor();
+    assert.equal(await anomalies.getByText('待核对样例',{exact:true}).isVisible(),false);
     assert.equal(await reviewed.getAttribute('aria-pressed'),'true');
     await page.mouse.move(5,5);
     await reviewed.evaluate(async element=>{
@@ -702,8 +764,8 @@ try{
       await Promise.allSettled(element.getAnimations().map(animation=>animation.finished));
     });
     assert.equal(await reviewed.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(173, 73, 13)');
-    await page.getByRole('button',{name:'待核对（1）'}).click();
-    await page.getByText('待核对样例',{exact:true}).waitFor();
+    await anomalies.getByRole('button',{name:'待核对（1）'}).click();
+    await anomalies.getByText('待核对样例',{exact:true}).waitFor();
     await page.locator('#bill-feature-anomalies').screenshot({path:'.deps/workspace-redesign/bill-review.png'});
     await page.evaluate(action=>{
       window.dispatchEvent(new CustomEvent('nova-manual-navigate',{detail:{destination:'insights',
@@ -721,6 +783,49 @@ try{
     const forecast=page.locator('.cashflow-chart');
     await forecast.locator('canvas').waitFor();
     await forecast.screenshot({path:'.deps/workspace-redesign/bill-forecast.png'});
+    const cashflow=page.getByRole('region',{name:'未来现金流与情景模拟',exact:true});
+    await cashflow.getByLabel('预测天数').selectOption('7');
+    await cashflow.getByRole('slider',{name:'购物减少比例'}).press('ArrowRight');
+    cashflowFailure=true;
+    await cashflow.getByRole('button',{name:'计算情景',exact:true}).click();
+    await cashflow.getByRole('alert').getByText('模拟预测失败').waitFor();
+    const recoveredForecast=page.waitForResponse(response=>response.url().endsWith('/bills/cashflow')&&response.ok());
+    await cashflow.getByRole('button',{name:'重试',exact:true}).click();
+    await recoveredForecast;
+    assert.deepEqual(cashflowRequests.at(-1),cashflowRequests.at(-2));
+    assert.equal(cashflowRequests.at(-1).days,7);
+    assert.deepEqual(cashflowRequests.at(-1).reductions,[{category:'shopping',percent:5}]);
+    await cashflow.getByLabel('预测天数').selectOption('62');
+    cashflowFailure=true;
+    await cashflow.getByRole('button',{name:'计算情景',exact:true}).click();
+    await cashflow.getByRole('alert').getByText('模拟预测失败').waitFor();
+    const refreshedForecast=page.waitForResponse(response=>response.url().endsWith('/bills/cashflow')&&response.ok());
+    await page.evaluate(()=>window.dispatchEvent(new Event('nova-contacts-changed')));
+    await refreshedForecast;
+    assert.deepEqual(cashflowRequests.at(-1),cashflowRequests.at(-2));
+    assert.equal(cashflowRequests.at(-1).days,62);
+    const saveForecast=page.getByRole('region',{name:'保存基准预测'});
+    const saveButton=saveForecast.getByRole('button',{name:'保存当前基准预测'});
+    assert.equal(await saveButton.isEnabled(),false);
+    await cashflow.getByRole('button',{name:'恢复基准'}).click();
+    await saveButton.click();
+    await saveForecast.getByRole('alert').getByText('模拟保存中断').waitFor();
+    assert.equal(await saveForecast.getByRole('status').count(),0);
+    assert.equal(await saveForecast.getByRole('button',{name:'重新加载'}).count(),0);
+    await saveButton.click();
+    await saveForecast.getByRole('status').getByText('基准已保存，可展开预测复盘查看。').waitFor();
+    assert.equal(forecastSaves,2);
+    await page.locator('#bill-feature-history > summary').click();
+    const history=page.getByRole('region',{name:'预测复盘记录'});
+    await history.getByRole('alert').getByText('模拟复盘中断').waitFor();
+    const emptyHistory=history.getByText('暂无保存的基准预测。',{exact:true});
+    assert.equal(await emptyHistory.count(),0);
+    const failedForecastReads=forecastReads;
+    assert.ok(failedForecastReads>=1);
+    forecastReadFailure=false;
+    await history.getByRole('button',{name:'重新加载'}).click();
+    await emptyHistory.waitFor();
+    assert.equal(forecastReads,failedForecastReads+1);
     await nav('services').click();
     const calendarTab=page.getByRole('tab',{name:'日历',exact:true});
     assert.equal(await calendarTab.getAttribute('aria-selected'),'true');
@@ -745,23 +850,25 @@ try{
     await agenda.getByRole('heading',{name:'新增日程样例'}).waitFor();
     await page.getByRole('tab',{name:'蛋糕店',exact:true}).click();
     await page.getByRole('heading',{name:'我的蛋糕订单'}).waitFor();
-    assert.equal(await page.getByRole('region',{name:'定时任务',exact:true}).count(),0);
+    assert.equal(await agenda.count(),0);
     assert.deepEqual(await workspaceGeometry(),dockedGeometry);
     assert.equal(await page.getByRole('button',{name:'返回银行',exact:true}).count(),0);
     await page.getByRole('button',{name:'前往付款',exact:true}).click();
     await page.waitForFunction(()=>document.activeElement?.id==='payment-request-R1');
     assert.equal(await tabs.getByRole('tab',{name:'收款申请'}).getAttribute('aria-selected'),'true');
     await nav('services').click();
-    const scheduledPanel=page.getByRole('region',{name:'定时任务',exact:true});
-    await scheduledPanel.getByText('已完成（1）',{exact:true}).click();
-    await scheduledPanel.getByText('已完成任务样例',{exact:true}).waitFor();
-    const [monthBounds, taskBounds] = await Promise.all([rect(page.getByRole('region',{name:'月历'})),rect(scheduledPanel)]);
-    assert.ok(taskBounds.x>=monthBounds.x+monthBounds.width);
+    await agenda.getByLabel('选择日历日期').fill(fixtureDay);
+    const finishedRow=agenda.getByRole('listitem').filter({has:page.getByRole('heading',{name:'已完成任务样例'})});
+    await finishedRow.getByText('定时任务 · 已完成',{exact:true}).waitFor();
+    assert.equal(await finishedRow.getByRole('button').count(),0);
+    const [monthBounds,agendaBounds]=await Promise.all([rect(page.getByRole('region',{name:'月历'})),rect(agenda)]);
+    assert.ok(agendaBounds.x>=monthBounds.x+monthBounds.width);
     assert.deepEqual(await workspaceGeometry(),dockedGeometry);
     await capture(page,`${width}-calendar-scheduled-tasks`);
-    await scheduledPanel.getByText('新增自定义任务',{exact:true}).click();
-    await scheduledPanel.getByLabel('任务描述').waitFor();
-    await scheduledPanel.getByRole('button',{name:'定时转账',exact:true}).click();
+    await page.getByRole('button',{name:/添加定时任务/}).click();
+    const taskDialog=page.getByRole('dialog',{name:'添加定时任务',exact:true});
+    await taskDialog.getByLabel('任务描述').waitFor();
+    await taskDialog.getByRole('button',{name:'前往转账页设置定时转账',exact:true}).click();
     await page.getByLabel('执行时间（北京时间）').waitFor();
     await page.waitForFunction(()=>document.activeElement?.id==='transfer-focus-scheduled');
     const workbenchHandoff=(destination,prefill,service)=>page.evaluate(detail=>{
@@ -770,12 +877,12 @@ try{
     const writesBeforeNativeForms=writes.length;
     await workbenchHandoff('calendar',{key:'scheduled:fixture',draft:{description:'接管定时草稿',
       day:'2030-01-02',start:'11:05',lockAmount:'18.50',lockAccount:'A1'},task:{}});
-    await scheduledPanel.getByLabel('任务描述').waitFor();
-    assert.equal(await scheduledPanel.getByLabel('任务描述').inputValue(),'接管定时草稿');
-    assert.equal(await scheduledPanel.getByLabel('锁定金额（元）').inputValue(),'18.50');
-    assert.equal(await scheduledPanel.getByLabel('从账户').inputValue(),'A1');
-    assert.equal(await scheduledPanel.locator('input[type=datetime-local]').evaluate(input=>new Date(input.value).toISOString()),
-      '2030-01-02T03:05:00.000Z');
+    await taskDialog.getByLabel('任务描述').waitFor();
+    assert.equal(await taskDialog.getByLabel('任务描述').inputValue(),'接管定时草稿');
+    assert.equal(await taskDialog.getByLabel('锁定金额（元）').inputValue(),'18.50');
+    assert.equal(await taskDialog.getByLabel('从账户').inputValue(),'A1');
+    assert.equal(await taskDialog.getByLabel('执行时间').inputValue(),'2030-01-02T11:05');
+    await taskDialog.getByRole('button',{name:'取消',exact:true}).click();
     await workbenchHandoff('calendar',{key:'calendar:fixture',sessionId:'fixture-calendar',
       draft:{calendarFields:{title:'接管修改后的安排',location:'线下办公室'}},task:{entry_id:'fixture',kind:'mutation',action:'modify',timezone:'Asia/Shanghai',
         targets:[{event_id:'fixture-event',title:'原有日程',starts_at_local:'2030-01-02T11:05:00'}],
@@ -1032,7 +1139,9 @@ try{
         window.dispatchEvent(new CustomEvent('nova-manual-navigate',{detail:{destination:'wealth',prefill:{
           key:'wealth:fixture',draft:{},task:{context_id:'ctx',execution_plan_id:'fixture-original',command:{kind:'purchase'}}}}}));
       });
-      await page.getByText('原方案已完成',{exact:true}).waitFor();
+      const recovered=page.locator('#wealth-original-plan');
+      await recovered.getByText('全部交易已成交。',{exact:true}).waitFor();
+      assert.equal(writes.filter(p=>p.includes('/wealth/plans/fixture-original/')).length,0);
     }
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await page.getByRole('button',{name:'更多示例'}).click();
@@ -1540,9 +1649,11 @@ try{
       await purchaseReview.getByText(/已填写申购金额合计.*150/).waitFor();
       assert.equal(await purchaseReview.getByRole('button',{name:/统一申购全部已选/}).isEnabled(),true);
     }
+    const savedRiskAssessment=riskAssessment;
     for(const [kind,products] of [
       ['assets',[]],['detail',[fund]],['compare',[fund,tieredFund]],['assessment',[]],['positions',[]],
     ]){
+      riskAssessment=kind==='assessment'?savedRiskAssessment:null;
       activeWealthCard={...novaRedemption,version:1,command:{...novaRedemption.command,kind,
         products:products.map(product=>({product_id:product.product_id,product_version:product.version}))},
         view_context:{completed_stages:[],selected_products:[]}};
@@ -1551,9 +1662,9 @@ try{
       if(['assets','detail','compare'].includes(kind))await card.getByRole('button',{name:'展开',exact:true}).click();
       if(kind==='assets')await card.getByRole('region',{name:'本人理财资产'}).getByText(/持仓市值/).waitFor();
       if(kind==='detail'){
-        const modal=page.getByRole('dialog',{name:'产品详情',exact:true});
-        await modal.getByRole('heading',{name:fund.name,exact:true}).waitFor();
-        await modal.getByRole('button',{name:'关闭',exact:true}).click();
+        const detail=card.getByRole('region',{name:'产品详情',exact:true});
+        await detail.getByRole('heading',{name:fund.name,exact:true}).waitFor();
+        assert.equal(await page.getByRole('dialog',{name:'产品详情',exact:true}).count(),0);
       }
       if(kind==='compare'){
         const modal=page.getByRole('dialog',{name:'产品比较',exact:true});
@@ -1562,7 +1673,9 @@ try{
       }
       if(kind==='assessment')await card.getByRole('button',{name:'重新评估风险'}).waitFor();
       if(kind==='positions')await card.getByRole('region',{name:'勾选要赎回的持仓'}).getByText(fund.name,{exact:true}).waitFor();
+      if(kind!=='assessment')assert.equal(await card.getByRole('region',{name:'本人风险评估',exact:true}).count(),0);
     }
+    riskAssessment=savedRiskAssessment;
 
     // Exercise the actual header handoff with a live draft and then with an already prepared task.
     autosavedTransfer=undefined;
@@ -1629,7 +1742,78 @@ try{
     assert.equal(await page.evaluate(()=>localStorage.getItem('active-task-LAYOUT')),originalTask.task_id);
     assert.equal(preparedTransfers.length,1);
     assert.equal(writes.filter(path=>path.endsWith(`/tasks/${originalTask.task_id}/confirm`)).length,0);
+
+    const readyTask={...originalTask,phase:'READY',state_version:2,allowed_actions:['accept','cancel']};
+    let bankReady={...readyTask,state_version:3,message:'授权有效，可以继续提交'};
+    transferForHandoff={...novaTransfer,task:readyTask};
+    await page.route('**/tasks/manual-transfer-original',route=>route.fulfill({json:bankReady}));
+    let continuedTransfers=0;
+    await page.route('**/tasks/manual-transfer-original/accept',route=>{
+      continuedTransfers++;
+      assert.equal(route.request().postDataJSON().state_version,3);
+      bankReady={...bankReady,state_version:4,phase:'FINISHED',outcome:'SUCCEEDED',allowed_actions:[],message:'原转账已提交'};
+      transferForHandoff={...novaTransfer,task:bankReady};
+      return route.fulfill({json:bankReady});
+    });
+    await loadTransfer();
+    const resumeTransfer=chatTransfer.getByRole('button',{name:'继续提交转账',exact:true});
+    await resumeTransfer.click();
+    await chatTransfer.getByRole('status').getByText('转账计划已更新，请重新核对后继续提交。',{exact:true}).waitFor();
+    assert.equal(continuedTransfers,0);
+    transferForHandoff={...novaTransfer,task:bankReady};
+    await resumeTransfer.click();
+    await resumeTransfer.waitFor({state:'hidden'});
+    assert.equal(continuedTransfers,1);
+    assert.equal(bankReady.operation.operation_id,originalTask.operation.operation_id);
     await page.unroute('**/nova/task-sessions/redemption-chat',transfersOnly);
+
+    const collectionRecovery={entry_id:'recovery-collection',origin_request_id:novaTransfer.origin_request_id,action:'respond',
+      requests:[payment],card:{version:1,cancellable:false,fields:{payer_account_id:'A1'},options:{requests:[],
+        payer_accounts:[{option_id:'A1',label:'演示账户'}]}}};
+    const shopRecovery={entry_id:'recovery-shop',origin_request_id:novaTransfer.origin_request_id,shop:'cake',
+      order:{...pendingCakeOrder,total_fen:1500,unit_price_fen:1500},
+      card:{version:1,fields:{payment_account_id:'A1'},options:{products:[],payment_accounts:[{option_id:'A1',label:'演示账户',available_fen:500000}]}}};
+    let variant='collection', cardPayment, attempts=0;
+    const paymentCardRoutes=[
+      ['**/nova/task-sessions/redemption-chat',route=>route.fulfill({json:{...wealthOnlySession,
+        payment_request_tasks:variant==='collection'?[collectionRecovery]:[],shop_tasks:variant==='shop'?[shopRecovery]:[]}})],
+      ['**/nova/presentation/redemption-chat',route=>route.fulfill({json:[variant==='collection'
+        ? {key:'payment_request:recovery-collection',label:'收款申请',request_id:novaTransfer.origin_request_id}
+        : {key:'shop:recovery-shop',label:'店铺订单',request_id:novaTransfer.origin_request_id}]})],
+      ['**/payment-requests/R1/accept',route=>route.fulfill({json:cardPayment})],
+      ['**/tasks/nova-recovery-payment',route=>route.fulfill({json:cardPayment})],
+      ['**/tasks/nova-recovery-payment/confirm',route=>{
+        assert.equal(route.request().postDataJSON().state_version,1);
+        cardPayment={...cardPayment,phase:'READY',state_version:2,allowed_actions:['accept','cancel'],message:'原付款已授权'};
+        return route.fulfill({json:cardPayment});
+      }],
+      ['**/tasks/nova-recovery-payment/accept',route=>{
+        assert.equal(route.request().postDataJSON().state_version,2);
+        if(++attempts===1)return route.abort('failed');
+        cardPayment={...cardPayment,phase:'FINISHED',state_version:3,outcome:'SUCCEEDED',allowed_actions:[],message:'原付款已完成'};
+        return route.fulfill({json:cardPayment});
+      }],
+      ['**/cake-shop/orders/ORDER-R1',route=>route.fulfill({json:{...pendingCakeOrder,status:'COMPLETED'}})],
+    ];
+    for(const [pattern,handler] of paymentCardRoutes)await page.route(pattern,handler);
+    for(const surface of ['collection','shop']){
+      variant=surface; attempts=0;
+      cardPayment={...paymentTask,task_id:'nova-recovery-payment',phase:'WAITING_CONFIRMATION',state_version:1,plan_version:1,
+        operation:{...paymentTask.operation,operation_id:'original-card-payment'}};
+      await page.reload();
+      const card=page.locator(surface==='collection'?'[data-nova-task="payment_request:recovery-collection"]':'[data-nova-task="shop:recovery-shop"]');
+      await card.getByRole('button',{name:surface==='collection'?'继续付款':'去付款',exact:true}).click();
+      await card.getByRole('button',{name:'确认付款',exact:true}).click();
+      const resume=card.getByRole('button',{name:'继续提交付款',exact:true});
+      await resume.waitFor();
+      assert.equal(attempts,1);
+      await resume.click();
+      await resume.waitFor({state:'hidden'});
+      assert.equal(attempts,2);
+      assert.equal(cardPayment.operation.operation_id,'original-card-payment');
+      assert.equal(cardPayment.phase,'FINISHED');
+    }
+    for(const [pattern,handler] of paymentCardRoutes)await page.unroute(pattern,handler);
 
     await page.route('**/nova/execution-queues/empty-chat',route=>route.fulfill({json:null}));
     await page.getByRole('button',{name:/新建\/历史对话/}).click();
@@ -1679,13 +1863,16 @@ try{
     const rimAngle=await voiceComposer.evaluate(form=>getComputedStyle(form,'::after').getPropertyValue('--nova-voice-rim-angle'));
     await page.waitForFunction(angle=>getComputedStyle(document.querySelector('.nova-push-to-talk'),'::after')
       .getPropertyValue('--nova-voice-rim-angle')!==angle,rimAngle);
-    assert.equal(await page.evaluate(()=>window.microphoneOpens),microphoneOpens);
+    await page.waitForFunction(count=>window.microphoneOpens===count+1&&
+      window.microphoneTracks.some(track=>track.readyState==='live'&&!track.enabled),microphoneOpens);
+    assert.equal(voiceMessages.length,0);
     const holdMic=novaPanel.getByRole('button',{name:'按住说话',exact:true});
     const micBefore=await rect(holdMic);
     const automaticSpeech=page.waitForResponse('**/nova/voice/speech/stream');
     await page.keyboard.down('Space');
     const meter=novaPanel.locator('.nova-voice-level');
     await meter.waitFor();
+    assert.ok(await page.evaluate(()=>window.microphoneTracks.some(track=>track.readyState==='live'&&track.enabled)));
     const micWhileRecording=await rect(holdMic);
     assert.ok(Math.abs(micBefore.x-micWhileRecording.x)<1 && Math.abs(micBefore.y-micWhileRecording.y)<1);
     assert.equal(voiceMessages.length,0);
@@ -1714,7 +1901,9 @@ try{
     await readReply.last().waitFor();
     assert.deepEqual(voiceMessages,['看看我的账户余额','看看我的账户余额']);
     assert.deepEqual(spokenTexts,[voiceScript,voiceScript]);
+    assert.equal(await page.evaluate(()=>window.microphoneTracks.some(track=>track.readyState==='live'&&track.enabled)),false);
     await novaPanel.getByRole('button',{name:'退出语音模式',exact:true}).click();
+    await page.waitForFunction(()=>window.microphoneTracks.every(track=>track.readyState==='ended'));
     const replay=page.waitForRequest('**/nova/voice/speech/stream');
     await readReply.last().click();
     assert.equal((await replay).postDataJSON().text,voiceScript);
@@ -1744,7 +1933,7 @@ try{
     assert.ok(await sendButton.isEnabled());
   }
   assert.deepEqual(errors,[]);
-  assert.ok(writes.every(p=>p.endsWith('/cancel-preview')||p.endsWith('/cards/operations')||p.endsWith('/wealth/workspace/reset')||p.endsWith('/wealth/actions')||p.endsWith('/wealth/redemptions/prepare')||p.endsWith('/payment-requests/R1/accept')||p.endsWith('/tasks/payment-task/confirm')||p.endsWith('/wealth/assessments')||p.endsWith('/wealth/assessments/assessment-fixture/confirm')||p.endsWith('/calendar/events')||p.endsWith('/bill-actions/BILL-HANDOFF/decision')||p.endsWith('/bills/cashflow')||p.endsWith('/voice/transcriptions')),JSON.stringify(writes));
+  assert.ok(writes.every(p=>p.endsWith('/cancel-preview')||p.endsWith('/cards/operations')||p.endsWith('/wealth/workspace/reset')||p.endsWith('/wealth/actions')||p.endsWith('/wealth/redemptions/prepare')||p.endsWith('/payment-requests/R1/accept')||p.endsWith('/tasks/payment-task/confirm')||p.endsWith('/tasks/payment-task/accept')||p.endsWith('/wealth/assessments')||p.endsWith('/wealth/assessments/assessment-fixture/confirm')||p.endsWith('/calendar/events')||p.endsWith('/bill-actions/BILL-HANDOFF/decision')||p.endsWith('/bills/cashflow')||p.endsWith('/bills/forecasts')||p.endsWith('/voice/transcriptions')||p.endsWith('/conversations/empty-chat/task-space/continue')),JSON.stringify(writes));
   console.log(JSON.stringify({width,transferGap:confirmation.y-form.y-form.height,ledgerPagination:true,cardPreviewInline:true,subscriptionPanelsInline:true,unexpectedExecutionRequests:0}));
   if (width === 1280) {
     await page.setViewportSize({width:1280,height:570});
