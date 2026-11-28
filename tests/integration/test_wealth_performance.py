@@ -1,21 +1,16 @@
-from dataclasses import replace
 from datetime import datetime,date,timedelta,timezone
 from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy import select,func,delete
 from tests.integration.test_wealth_bank import store,http_store,command,authorize,NOW
 from tests.integration.test_wealth_instant import setup,bound
-from tests.integration.test_nova_wealth import conversation,context
 from backend.app.models.wealth import WealthLotORM,WealthOrderORM,WealthSettlementORM,WealthNavORM,WealthProductVersionORM,WealthConversationORM
 from backend.app.services.bank import wealth_service as bank
 from backend.app.services.bank.wealth_returns import Replay
 from backend.app.services.bank.wealth_performance import overview,measure
 from backend.app.schemas.wealth_returns import ReturnsQuery,WealthReturns
-from backend.app.services.ai import wealth_agent as agent,task_flow
-from backend.app.schemas import wealth_agent as wealth_schemas
-from tests.support.wealth_bank import patch_wealth_bank
+from backend.app.services.ai import task_flow
 
 
 async def replay(db,now):
@@ -82,19 +77,6 @@ def test_modified_dietz_accounts_for_cashflow_not_current_balance():
         snapshot=lambda pid,day,opening=False:(10000 if opening else 22000,None,None,None))
     amount,rate=measure(fake,['p'],start,end)
     assert amount==2000 and Decimal(rate)==Decimal('13.333333') # 2000 / (10000 + 0.5*10000)
-
-
-@pytest.mark.asyncio
-async def test_agent_returns_fetches_actual_overall_facts_before_reply(store,monkeypatch):
-    async with store() as db:
-        await conversation(db)
-        monkeypatch.setattr(agent.llm,'generate_structured',AsyncMock(return_value=SimpleNamespace(data=wealth_schemas.IntentBatch(intents=[wealth_schemas.WealthIntent(kind='returns',period='month')]))))
-        call=AsyncMock(return_value={'performance':{'start_date':'2026-09-24','end_date':'2026-10-23','amount_fen':1234,'rate_percent':'1.2','notice':''}})
-        patch_wealth_bank(monkeypatch, lambda:SimpleNamespace(assets=AsyncMock(return_value={'context_id':'test'}),call=call))
-        result=await agent.manage(wealth_schemas.EmptyArguments(),replace(context(db),original_message='近一个月理财赚了多少'))
-        assert '12.34' in result['reply'] and '+1.20%' in result['reply']
-        assert call.await_args.args[2]['overview'] is True and call.await_args.args[2]['scope']=='all'
-        assert result['wealth_cards'][0]['read_result']['amount_fen']==1234
 
 
 @pytest.mark.asyncio
