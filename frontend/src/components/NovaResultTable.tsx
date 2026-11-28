@@ -86,7 +86,8 @@ export function NovaMarkdownTable({ children }: { children?: ReactNode }) {
   const visibleColumns = columns.map((_, i) => i).filter(i => !metas.includes(i));
   const alignment = (cell: TableElement, i: number) => roles[i] === 'amount' || roles[i] === 'number' ? undefined : cell.props.style;
 
-  const table = <NovaResultTable>
+  const dense = visibleColumns.length >= 4;
+  const table = <NovaResultTable className={dense ? 'nova-table-adaptive' : ''}>
     <thead><tr>{visibleColumns.map(i => <th key={i} scope="col" data-column={roles[i]} style={alignment(columns[i], i)}>
       {columns[i].props.children}
     </th>)}</tr></thead>
@@ -101,7 +102,8 @@ export function NovaMarkdownTable({ children }: { children?: ReactNode }) {
         </div>}
       </th>;
       return <td key={i} data-column={roles[i]} style={alignment(cell, i)}>
-        {roles[i] === 'status' && cell.props.children ? <span className="nova-result-status">{cell.props.children}</span> : cell.props.children}
+        {dense && <span className="nova-compact-label" aria-hidden="true">{cellText(columns[i].props.children)}</span>}
+        <span className={roles[i] === 'status' && cell.props.children ? 'nova-result-status' : undefined}>{cell.props.children}</span>
       </td>;
     })}</tr>)}</tbody>
   </NovaResultTable>;

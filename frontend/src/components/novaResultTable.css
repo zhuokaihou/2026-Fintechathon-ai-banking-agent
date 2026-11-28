@@ -60,6 +60,47 @@
   border-radius: var(--action-radius);
   font-size: 12px;
 }
+.nova-table-adaptive { container: nova-answer-table / inline-size; }
+.nova-compact-label { display: none; }
+@container nova-answer-table (max-width: 38rem) {
+  .nova-table-adaptive thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .nova-table-adaptive :is(table, tbody) { display: block; }
+  .nova-table-adaptive tbody tr {
+    display: grid;
+    gap: 4px;
+    padding: 10px 12px;
+    border-bottom: 1px solid #e9e6ef;
+  }
+  .nova-table-adaptive tbody tr:last-child { border-bottom: 0; }
+  .nova-table-adaptive tbody :is(th, td) { min-inline-size: 0; padding: 0; border: 0; }
+  .nova-table-adaptive .nova-result-subject { grid-row: 1; }
+  .nova-table-adaptive tbody td {
+    display: grid;
+    grid-template-columns: minmax(0, calc((100% - 8px) / 3 + 40px)) minmax(0, 1fr);
+    gap: 8px;
+    align-items: baseline;
+  }
+  .nova-table-adaptive td > span:last-child {
+    text-align: center;
+    white-space: normal;
+    justify-self: center;
+    max-width: 100%;
+    font-variant-numeric: tabular-nums;
+  }
+  .nova-table-adaptive .nova-compact-label {
+    display: block;
+    color: #615870;
+    text-align: start;
+    white-space: normal;
+    font-weight: 400;
+  }
+}
 @media (forced-colors: active) {
   .nova-table-scroll thead th, .nova-result-status { background: Canvas; color: CanvasText; }
   .nova-result-status { border: 1px solid ButtonText; }
