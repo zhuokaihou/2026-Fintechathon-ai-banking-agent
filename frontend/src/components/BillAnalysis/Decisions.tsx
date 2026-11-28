@@ -85,7 +85,7 @@ export function SaveForecast({scenario, dirty, refreshing, onSaved}: {
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [error, setError] = useState('');
   const hypothetical = dirty || scenario.reductions.some(r => r.percent > 0)
-    || scenario.excluded_subscription_ids.length > 0 || !!scenario.one_off_events?.length;
+    || !!scenario.extra_daily_spending_fen || scenario.excluded_subscription_ids.length > 0 || !!scenario.one_off_events?.length;
 
   const save = async () => {
     setStatus('saving');

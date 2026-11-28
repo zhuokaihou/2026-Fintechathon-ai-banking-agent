@@ -192,8 +192,10 @@ async def test_salary_duplicate_or_variable_dates_not_inferred(db):
 async def test_intraday_fraction_and_reduction_rounding(db):
     await history(db)
     result = await project_cashflow(db,'U1',CashflowScenario(days=1, reductions=[{'category':'dining','percent':100}]),now=NOW)
-    assert result['estimated_variable_spending_fen'] == 293  # 27000/92: a FULL day spanning two partial dates, exact cumulative cents rounding
-    assert result['scenario_saving_fen'] == 293
+    # July 1 through October 14 inclusive: two partial forecast dates add to one day.
+    assert result['spending_model']['history_days'] == 106
+    assert result['estimated_variable_spending_fen'] == 255  # round(27000 / 106)
+    assert result['scenario_saving_fen'] == 255
     assert result['spending_baselines'][0]['scenario_total_fen'] == 0
 
 
@@ -293,3 +295,27 @@ async def test_non_cny_subscription_unsupported_scope_not_silently_projected(db)
     result = await project_cashflow(db, 'U1', CashflowScenario(), now=NOW)
     assert result['planned_outflow_fen'] == 0
     assert any('不是有效人民币月度计划' in n for n in result['notices'])
+
+
+@pytest.mark.asyncio
+async def test_daily_expense_assumption_and_current_month_history(db):
+    from backend.app.services.bank.bill_forecasts import save
+    now = datetime(2026, 10, 19, 12, tzinfo=TZ)
+    extra = CashflowScenario(days=7, extra_daily_spending_fen=8001)
+    empty = await project_cashflow(db, 'U1', extra, now=now)
+    assert empty['spending_model']['method'] == 'insufficient'
+    assert empty['scenario_saving_fen'] == -56007
+    assert empty['estimated_variable_spending_fen'] == 0
+    with pytest.raises(BankError) as error:
+        await save(db, 'U1', extra, now=now)
+    assert error.value.code == 'BASELINE_REQUIRED'
+    for day in range(1, 19):
+        db.add(tx(f'current{day}', 1000, when=f'2026-10-{day:02}T04:00:00'))
+    db.add(tx('unfinished-day', 900000, when='2026-10-19T01:00:00'))
+    db.add(tx('foreign', 900000, account='A3', when='2026-10-18T04:00:00'))
+    await db.commit()
+    result = await project_cashflow(db, 'U1', extra, now=now)
+    assert result['estimated_variable_spending_fen'] == 7000
+    assert result['spending_model']['purchase_count'] == 18
+    assert result['scenario_saving_fen'] == -56007
+    assert result['timeline'][0]['scenario_balance_fen'] == result['baseline_end_fen'] + 7000 - 500 - 4001

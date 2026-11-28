@@ -7,6 +7,7 @@ from ...models.bill_features import BillForecastSnapshotORM as Snapshot
 from ...models.transaction import TransactionORM as Tx
 from ...models.bill_foundation import BillTransactionMetaORM as Meta
 from .bill_foundation import utc,account_ids
+from .bill_spending_model import MODEL_VERSION
 from .transfer_service import BankError
 
 
@@ -31,7 +32,7 @@ async def actual(db,user_id,snapshot,now):
 
 async def save(db,user_id,request,*,now=None):
     from .bill_cashflow import project_cashflow
-    if request.reductions or request.excluded_subscription_ids or request.one_off_events:
+    if request.extra_daily_spending_fen or request.reductions or request.excluded_subscription_ids or request.one_off_events:
         raise BankError('请恢复基准后保存，假设情景不能作为实际校准依据','BASELINE_REQUIRED',422)
     result=await project_cashflow(db,user_id,request,now=now)
     from ...models.account import AccountORM
@@ -43,7 +44,7 @@ async def save(db,user_id,request,*,now=None):
     events=[e for e in result['events'] if e['source']!='scenario']
     inflow=sum(e['amount_fen'] for e in events if e['amount_fen']>0)
     outflow=sum(-e['amount_fen'] for e in events if e['amount_fen']<0)+result['estimated_variable_spending_fen']
-    payload={'account_ids':ids,'fixed_merchants':fixed,'fixed_entries':entries,'variable_fen':result['estimated_variable_spending_fen'],'calibration':result.get('calibration',{}),'events':[{**e,'at':e['at'].isoformat()} for e in events]}
+    payload={'model_version':MODEL_VERSION,'spending_model':result['spending_model'],'account_ids':ids,'fixed_merchants':fixed,'fixed_entries':entries,'variable_fen':result['estimated_variable_spending_fen'],'calibration':result.get('calibration',{}),'events':[{**e,'at':e['at'].isoformat()} for e in events]}
     row=Snapshot(snapshot_id='F-'+uuid4().hex,user_id=user_id,account_id=request.account_id,start_at=utc(result['as_of']),end_at=utc(result['end_exclusive']),opening_fen=result['opening_available_fen'],predicted_inflow_fen=inflow,predicted_outflow_fen=outflow,payload=payload)
     db.add(row);await db.flush();return {'snapshot_id':row.snapshot_id,'start_at':row.start_at,'end_at':row.end_at}
 
@@ -67,6 +68,7 @@ async def calibration(db,user_id,account_id,now):
     rows=(await db.scalars(select(Snapshot).where(Snapshot.user_id==user_id,Snapshot.account_id==account_id,Snapshot.end_at<=utc(now)).order_by(Snapshot.end_at.desc()).limit(30))).all()
     chosen=[];latest_start=None;expected=observed=0
     for row in rows:
+        if row.payload.get('model_version') != MODEL_VERSION:continue
         if row.payload.get('variable_fen',0)<=0 or (latest_start and utc(row.end_at)>latest_start):continue
         try:actuals=await actual(db,user_id,row,now)
         except BankError:continue
@@ -78,4 +80,4 @@ async def calibration(db,user_id,account_id,now):
         if len(chosen)==5:break
     factor=max(Decimal('.5'),min(Decimal('1.5'),Decimal(observed)/expected)) if len(chosen)>=3 and expected else Decimal(1)
     return {'factor':float(factor),'sample_periods':len(chosen),'snapshot_ids':chosen,'applied':len(chosen)>=3,
-            'reason':'已结束且互不重叠的预测期支出校准' if len(chosen)>=3 else '不足3个独立已结束预测期，沿用历史消费基线'}
+            'reason':'已结束且互不重叠的预测期支出校准' if len(chosen)>=3 else '本版模型不足3个独立已结束预测期，采用原始消费估计'}

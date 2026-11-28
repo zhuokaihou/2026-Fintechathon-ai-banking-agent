@@ -125,14 +125,34 @@ def build(item, evidence, request_id):
         card['scope']=['模拟银行数据 · CNY',f"从查询时起预测 {d['days']} 天",'指定储蓄账户' if d['account_id'] else '全部有效储蓄账户']
         card['metrics']=metrics(d,[('opening_available_fen','期初可用现金'),('baseline_end_fen','基准期末估计'),('scenario_end_fen','情景期末估计'),('scenario_saving_fen','情景差额')])
         scenario=d['scenario']
+        if scenario.get('extra_daily_spending_fen'):
+            card['scope'].append('每日额外开销假设 '+yuan(scenario['extra_daily_spending_fen']))
         for r in scenario['reductions']:
             card['scope'].append(CATEGORIES.get(r['category'],'其他')+f"减少 {r['percent']}%（假设）")
         if scenario['excluded_subscription_ids']:card['scope'].append(f"假设排除 {len(scenario['excluded_subscription_ids'])} 项订阅，尚未取消")
         for r in scenario.get('one_off_events',[]):card['scope'].append(f"临时假设：{text(r['label'])} · {r['at']} · {yuan(r['amount_fen'])}")
-        card['charts']=[chart('未来可用现金 · 估计','line',[{'name':label,'points':[{'label':p['date'],'value_fen':p[key]} for p in d['timeline']]} for key,label in [('planned_balance_fen','仅已知计划'),('baseline_balance_fen','基准估计'),('scenario_balance_fen','假设情景')]])]
+        fields = [('planned_balance_fen', '仅已知计划'), ('baseline_balance_fen', '基准估计'),
+                  ('scenario_balance_fen', '假设情景')]
+        if (d.get('spending_model') or {}).get('has_spending_range'):
+            fields.extend([('historical_low_balance_fen', '历史高支出'), ('historical_high_balance_fen', '历史低支出')])
+        card['charts'] = [chart('未来可用现金 · 估计', 'line', [
+            {'name': label, 'points': [{'label': p['date'], 'value_fen': p[key]} for p in d['timeline']]}
+            for key, label in fields])]
         card['rows']=[row(r['label'],when(r['at']),{'subscription_plan':'订阅计划','scheduled_transfer':'已安排转账','salary_estimate':'工资估计','recurring_estimate':'历史模式估计','recurring_plan':'本人周期计划','scenario':'临时假设'}[r['source']]+(' · 情景中排除' if r['excluded_in_scenario'] else ''),[metric('收支金额',r['amount_fen'])]) for r in d['events']]
         card['total']=d.get('events_total',len(d['events']));card['has_more']=bool(d.get('events_has_more'))
-        card['summary']='按已知计划与历史估计分别展示未来现金流。'
+        summary = ['从当前可用现金起算。']
+        if d.get('spending_baselines') == []:
+            summary.append('近期消费样本不足，基准未计入日常消费。')
+        model = d.get('spending_model')
+        if model and model['method'] != 'insufficient':
+            summary.append(f"日常消费采用{model['label']}，依据{model['purchase_count']}笔消费。")
+            if model['test_periods']:
+                summary.append(f"按当前分类和周期设置回测{model['test_periods']}个{model['horizon_days']}天窗口，校准前累计消费平均绝对误差为{yuan(model['model_mae_fen'])}，历史日均法为{yuan(model['mean_mae_fen'])}。")
+            else:
+                summary.append('当前预测天数的历史回测样本不足。')
+        if not (scenario.get('extra_daily_spending_fen') or any(r['percent'] > 0 for r in scenario['reductions']) or scenario['excluded_subscription_ids'] or scenario.get('one_off_events')):
+            summary.append('本次没有设置情景调整，假设情景沿用基准。')
+        card['summary']=''.join(summary)
         card['notices'].append('预测不代表实际到账或扣款；情景差额不表示已节省。缺失项目不表示未来为零。')
     if not card['summary']:
         count=card['total'] if card['total'] is not None else len(card['rows'])

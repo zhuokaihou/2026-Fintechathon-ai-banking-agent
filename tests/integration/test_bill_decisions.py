@@ -181,10 +181,14 @@ async def test_forecast_comparison_uses_saved_scope_and_bounded_actual_intervals
 async def test_consumption_calibration_requires_three_nonoverlapping_observation_periods(db):
     for index,month in enumerate((1,2,3)):
         start=datetime(2026,month,1,tzinfo=timezone.utc)
-        db.add(Snapshot(snapshot_id=f'F-{index}',user_id='U1',account_id='A1',start_at=start,end_at=start+timedelta(days=7),opening_fen=100000,predicted_inflow_fen=0,predicted_outflow_fen=1000,payload={'account_ids':['A1'],'variable_fen':1000,'events':[],'fixed_merchants':[]}))
+        db.add(Snapshot(snapshot_id=f'F-{index}',user_id='U1',account_id='A1',start_at=start,end_at=start+timedelta(days=7),opening_fen=100000,predicted_inflow_fen=0,predicted_outflow_fen=1000,payload={'model_version':forecasts.MODEL_VERSION,'account_ids':['A1'],'variable_fen':1000,'events':[],'fixed_merchants':[]}))
         for day in (1,2,3,4,5):db.add(tx(f'{month}-{day}',1000,when=f'2026-{month:02}-{day:02}T04:00:00'))
     await db.commit();result=await forecasts.calibration(db,'U1','A1',NOW)
     assert result['applied'] and result['sample_periods']==3 and result['factor']==1.5
+    legacy = await db.get(Snapshot, 'F-1')
+    legacy.payload = {k:v for k,v in legacy.payload.items() if k != 'model_version'}
+    await db.flush()
+    assert not (await forecasts.calibration(db, 'U1', 'A1', NOW))['applied']
     none=await forecasts.calibration(db,'U1',None,NOW)
     assert not none['applied'] and none['factor']==1
 

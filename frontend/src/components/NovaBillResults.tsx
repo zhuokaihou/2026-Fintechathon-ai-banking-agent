@@ -4,6 +4,7 @@ import ExplanationPopover from './ExplanationPopover';
 import ContentBoundary from './ContentBoundary';
 import './novaBillResults.css';
 const ResultChart=lazy(()=>import('./NovaBillResultChart'));
+const CashflowTrendChart=lazy(()=>import('./BillAnalysis/CashflowTrendChart'));
 const SpendingChart=lazy(()=>import('./NovaSpendingChart'));
 export const billResultMoney=(value:number|null|undefined)=>value===null||value===undefined?'尚未核实':(value/100).toLocaleString('zh-CN',{style:'currency',currency:'CNY'});
 const time=(value:string)=>new Date(value).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
@@ -23,7 +24,9 @@ export default function NovaBillResults({card,onNavigate}:{card:NovaBillResult;o
   {card.charts.map((chart,index)=><ContentBoundary key={index} fallback={<p role="alert">图表暂时无法显示。</p>}>
     <Suspense fallback={<p role="status">正在加载图表…</p>}>{card.kind==='analysis' && chart.type==='bar' && chart.series.length===1
       ? <SpendingChart points={chart.series[0].points} onNavigate={onNavigate}/>
-      : <ResultChart chart={chart} onNavigate={onNavigate}/>}</Suspense>
+      : card.kind==='cashflow' && chart.type==='line'
+        ? <CashflowTrendChart series={chart.series} asOf={card.as_of} opening={card.metrics.find(m=>m.label==='期初可用现金')?.amount_fen ?? null}/>
+        : <ResultChart chart={chart} onNavigate={onNavigate}/>}</Suspense>
   </ContentBoundary>)}
   {!!rows.length&&<div className="bill-result-rows">{rows.map((row,index)=><section key={index} className="bill-result-row">
     <div className="bill-result-row-head"><strong>{row.title}</strong>{row.badge&&<span className="bill-result-badge">{row.badge}</span>}</div>
