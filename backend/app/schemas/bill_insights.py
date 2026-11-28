@@ -107,6 +107,7 @@ class CashflowScenario(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     days: int = Field(default=30, ge=1, le=62)
     account_id: str | None = Field(default=None, min_length=1, max_length=32)
+    extra_daily_spending_fen: int = Field(default=0, ge=0, le=100_000_000, description='用户明确假设的每日额外开销，单位分，在已预测支出之外计入情景')
     reductions: list[CategoryReduction] = Field(default_factory=list, max_length=6)
     one_off_events: list[OneOffEvent] = Field(default_factory=list,max_length=20)
     excluded_subscription_ids: list[Annotated[str, StringConstraints(min_length=1, max_length=40)]] = Field(default_factory=list, max_length=30)
@@ -140,7 +141,21 @@ class CashflowPoint(BaseModel):
     historical_high_balance_fen: int
 
 
+class SpendingModel(BaseModel):
+    method: Literal['insufficient', 'mean', 'recent', 'weekday']
+    label: str
+    history_days: int
+    active_days: int
+    purchase_count: int
+    horizon_days: int
+    test_periods: int
+    model_mae_fen: int | None
+    mean_mae_fen: int | None
+    has_spending_range: bool
+
+
 class CashflowProjection(BaseModel):
+    spending_model: SpendingModel
     as_of: datetime
     end_exclusive: datetime
     account_id: str | None

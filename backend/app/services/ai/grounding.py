@@ -126,6 +126,8 @@ def scope_text(value: dict) -> str:
             parts.append(label)
     if value.get('status'):
         parts.append('状态筛选 ' + literal(value['status']))
+    if value.get('extra_daily_spending_fen'):
+        parts.append('每日额外开销假设 ' + money(value['extra_daily_spending_fen']))
     for reduction in value.get('reductions', []):
         parts.append('假设减少分类 ' + literal(reduction['category']) + f' {reduction["percent"]}%')
     if value.get('excluded_subscription_ids'):
@@ -433,12 +435,21 @@ def body(name: str, result: dict) -> list[str]:
         rows = d.get('items', []) if name == 'list_shop_orders' else [d]
         return ([page_notice(d, min(len(rows), MAX_ROWS))] if name == 'list_shop_orders' else []) + [order_text(row) for row in rows[:MAX_ROWS]]
     if name == 'project_cashflow':
-        return [amounts(d, {
+        model = d.get('spending_model') or {}
+        report = dict(d)
+        if model.get('method') == 'insufficient':
+            report.pop('estimated_variable_spending_fen', None)
+        lines = [amounts(report, {
             'opening_available_fen': '期初可用现金', 'planned_outflow_fen': '计划流出',
             'estimated_income_fen': '估计收入', 'estimated_variable_spending_fen': '估计可变消费',
             'baseline_end_fen': '基准期末估计', 'scenario_end_fen': '假设情景期末估计',
             'scenario_saving_fen': '假设情景差额'}) + '。',
             '这是只读估计，历史高低线不是置信区间；缺失项目不表示未来为零，情景差额不表示已节省或到账。']
+        if model.get('method') == 'insufficient':
+            lines.append('可用消费样本不足，日常消费暂无估计。')
+        elif model.get('test_periods'):
+            lines.append(f"按当前分类和周期设置，过去{model['test_periods']}个{model['horizon_days']}天窗口的校准前累计消费平均绝对误差为{money(model['model_mae_fen'])}，历史日均法为{money(model['mean_mae_fen'])}。")
+        return lines
     if name in {'get_budget_status', 'list_forecast_reviews', 'list_recurring_records', 'get_subscription_insights'}:
         return report_rows(d) + ['计划、历史估计和实际扣款分别核对；此查询不执行取消、扣费或资金操作。']
     if name == 'get_bill_catalog':

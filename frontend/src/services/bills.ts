@@ -49,11 +49,15 @@ export interface SubscriptionInsight {
 }
 export interface SubscriptionInsights { as_of: string; items: SubscriptionInsight[]; notices: string[]; }
 export interface CashflowScenario {
+  extra_daily_spending_fen?: number;
   days: number; account_id: string | null;
   one_off_events?: {at:string;label:string;amount_fen:number}[];
   reductions: { category: string; percent: number }[]; excluded_subscription_ids: string[];
 }
 export interface CashflowProjection {
+  spending_model?: { method: 'insufficient'|'mean'|'recent'|'weekday'; label: string; history_days: number;
+    active_days: number; purchase_count: number; horizon_days: number; test_periods: number;
+    model_mae_fen: number|null; mean_mae_fen: number|null; has_spending_range: boolean };
   as_of: string; end_exclusive: string; days: number; account_id: string | null;
   opening_balance_fen: number; held_fen: number; opening_available_fen: number;
   planned_outflow_fen: number; estimated_income_fen: number; estimated_recurring_spending_fen: number; estimated_variable_spending_fen: number;

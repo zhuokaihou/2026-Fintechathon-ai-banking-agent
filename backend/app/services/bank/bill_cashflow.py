@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from statistics import median
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from ...models.account import AccountORM
 from ...models.subscription import SubscriptionORM
 from ...models.wealth_research import WealthContextORM
@@ -16,6 +16,7 @@ from ...schemas.bill_insights import CashflowScenario
 from .available_funds import held_cash
 from .bill_service import Tx, TZ, aware, shifted, LABELS
 from .bill_explanation import rounded
+from .bill_spending_model import fit_spending
 from .transfer_service import BankError
 
 
@@ -47,8 +48,9 @@ async def project_cashflow(db, user_id, request: CashflowScenario, *, now=None):
     available = opening - held
     notices = ['预测从当前可用储蓄现金开始，已扣除理财占款。信用额度不计入预测。',
                '预测结合已记录计划和历史收支；情景调整只用于本次预测。',
-               '高低余额线按近期完整月份的支出水平估算。',
-               '消费基线使用最近3个完整日历月的已记录流水，无流水日期按0折算；未接入的外部账单不包含。',
+               '日常消费最多使用过去365个完整日的已完成消费。从窗口内首笔可变消费起，无记录日期按0计，外部账单可能缺失。',
+               '消费估计至少需14天历史、5笔消费、3个消费日，最近56天有消费。候选模型按本次天数做滚动回测，至少3个窗口且综合误差较日均法下降超过10%才切换。回测沿用当前分类和周期设置，仅评估可变消费。',
+               '高低支出参考线采用完整7天支出的历史最高和最低日均，至少需要4周。这是支出压力情景。',
                '不预测投资收益、未知付款、退款或未来新增业务；预测覆盖从当前时刻起的完整天数，首尾日期按实际时长折算消费。']
     if not ids:
         notices.append('当前没有可纳入预测的储蓄账户。')
@@ -103,11 +105,13 @@ async def project_cashflow(db, user_id, request: CashflowScenario, *, now=None):
             events.append(dict(at=when.astimezone(TZ), label='已确认定时转账计划', amount_fen=delta,
                                source='scheduled_transfer', reference_id=task.task_id, evidence_tx_ids=[], excluded_in_scenario=False))
     month_start = start_day.replace(day=1)
-    history_start = shifted(month_start, months=-3)
+    history_start = start_day - timedelta(days=365)
+    salary_start = shifted(month_start, months=-3).astimezone(timezone.utc)
     history = (await db.scalars(select(Tx).where(Tx.account_id.in_(ids), Tx.status == 'completed',
                                                 Tx.timestamp >= history_start.astimezone(timezone.utc),
                                                 Tx.timestamp < now.astimezone(timezone.utc),
-                                                Tx.type.in_(('purchase', 'salary'))).order_by(Tx.timestamp))).all()
+                                                Tx.type.in_(('purchase', 'salary')),
+                                                or_(Tx.type == 'purchase', Tx.timestamp >= salary_start)).order_by(Tx.timestamp))).all()
     from ...models.bill_foundation import BillRecurringStreamORM as Stream, BillRecurringOccurrenceORM as Occurrence, BillMerchantORM as Merchant, BillTransactionMetaORM as Meta
     streams = (await db.execute(select(Stream, Merchant.display_name).join(Merchant, Merchant.merchant_id == Stream.merchant_id).where(
         Stream.user_id == user_id, Stream.account_id.in_(ids), Stream.source == 'detected', Stream.status == 'ACTIVE'))).all()
@@ -189,48 +193,38 @@ async def project_cashflow(db, user_id, request: CashflowScenario, *, now=None):
                 salary_count += 1
     if not salary_count:
         notices.append('本次预测没有预计工资收入。')
-    months = [shifted(month_start, months=-k) for k in (3, 2, 1)]
-    monthly = defaultdict(lambda: defaultdict(int))
-    samples = defaultdict(list)
     from .bill_classification import classification_views
-    effective_categories=await classification_views(db,user_id,[tx.tx_id for tx in history])
-    for tx in history:
-        when = aware(tx.timestamp).astimezone(TZ)
-        if tx.type != 'purchase' or when >= month_start or tx.tx_id in fixed_expense_ids:
-            continue
-        cat = effective_categories.get(tx.tx_id,{}).get('effective_category',tx.category)
-        cat = cat if cat in LABELS else 'other'
-        monthly[cat][when.strftime('%Y-%m')] += tx.amount_fen
-        samples[cat].append(tx)
-    rates, low_rates, high_rates = {}, {}, {}
-    baselines = []
-    observation_days = (month_start - history_start).days
-    for cat, rows in samples.items():
-        observed = len({aware(t.timestamp).astimezone(TZ).strftime('%Y-%m') for t in rows})
-        if len(rows) < 5 or observed < 2:
-            notices.append(f'{LABELS[cat]}历史不足5笔或2个完整月份，未估计该类未来消费。')
-            continue
-        rate = Decimal(sum(t.amount_fen for t in rows)) / observation_days
-        month_rates = [Decimal(monthly[cat][m.strftime('%Y-%m')]) / calendar.monthrange(m.year, m.month)[1] for m in months]
-        rates[cat], low_rates[cat], high_rates[cat] = rate, min(month_rates), max(month_rates)
-        baselines.append(dict(category=cat, daily_fen=rounded(rate), sample_count=len(rows), observed_months=observed,
-                              estimated_total_fen=0, scenario_total_fen=0))
+    purchases = [tx for tx in history if tx.type == 'purchase' and tx.tx_id not in fixed_expense_ids
+                 and aware(tx.timestamp).astimezone(TZ) < start_day and tx.amount_fen > 0]
+    effective_categories = await classification_views(db, user_id, [tx.tx_id for tx in purchases])
+    samples = []
+    category_days = defaultdict(list)
+    for tx in purchases:
+        category = effective_categories.get(tx.tx_id, {}).get('effective_category', tx.category)
+        category = category if category in LABELS else 'other'
+        day = aware(tx.timestamp).astimezone(TZ).date()
+        samples.append((day, category, tx.amount_fen))
+        category_days[category].append(day)
+    profiles, bounds, model = fit_spending(samples, start_day.date(), request.days)
+    model['has_spending_range'] = bounds is not None
     from .bill_forecasts import calibration
-    calibration_info=await calibration(db,user_id,request.account_id,now)
-    factor=Decimal(str(calibration_info['factor']))
-    rates={cat:rate*factor for cat,rate in rates.items()}
-    low_rates={cat:rate*factor for cat,rate in low_rates.items()}
-    high_rates={cat:rate*factor for cat,rate in high_rates.items()}
-    for baseline in baselines:baseline['daily_fen']=rounded(rates[baseline['category']])
-    if not rates:
-        notices.append('消费历史不足，基准预测仅计入已识别计划与收入估计。')
+    calibration_info = await calibration(db, user_id, request.account_id, now)
+    factor = Decimal(str(calibration_info['factor']))
+    profiles = {cat: [v * factor for v in values] for cat, values in profiles.items()}
+    baselines = [dict(category=cat, daily_fen=rounded(sum(values) / 7),
+                      sample_count=len(category_days[cat]),
+                      observed_months=len({(d.year, d.month) for d in category_days[cat]}),
+                      estimated_total_fen=0, scenario_total_fen=0) for cat, values in profiles.items()]
+    if not profiles:
+        notices.append('消费样本不足，仅列已知计划和可识别的周期收支。可填写每日额外开销估算缺少流水的部分。')
     events.sort(key=lambda e: (e['at'], e['source'], e['reference_id'] or ''))
     timeline = []
-    planned_balance = baseline_balance = scenario_balance = low_balance = high_balance = available
+    planned_balance = baseline_balance = scenario_balance = available
     planned_out = estimated_income = estimated_recurring = variable_total = 0
     first_negative = start_day.date().isoformat() if available < 0 else None
-    previous_expected = {cat: 0 for cat in rates}
-    previous_scenario = {cat: 0 for cat in rates}
+    previous_expected = {cat: 0 for cat in profiles}
+    previous_scenario = {cat: 0 for cat in profiles}
+    expected = {cat: Decimal(0) for cat in profiles}
     elapsed = Decimal(0)
     for index in range((end.date() - start_day.date()).days + 1):
         day = start_day + timedelta(days=index)
@@ -239,24 +233,23 @@ async def project_cashflow(db, user_id, request: CashflowScenario, *, now=None):
         if seconds <= 0:
             continue
         weight = Decimal(str(seconds)) / 86400
+        extra_spending = request.extra_daily_spending_fen
+        extra_today = rounded(extra_spending * (elapsed + weight)) - rounded(extra_spending * elapsed)
         elapsed += weight
-        daily_variable = daily_scenario = low_spend = high_spend = 0
-        for cat, rate in rates.items():
-            cumulative = rounded(rate * elapsed)
-            adjusted = rounded(rate * elapsed * (100 - reductions.get(cat, 0)) / 100)
+        daily_variable = daily_scenario = 0
+        for cat, values in profiles.items():
+            expected[cat] += values[index % 7] * weight
+            cumulative = rounded(expected[cat])
+            adjusted = rounded(expected[cat] * (100 - reductions.get(cat, 0)) / 100)
             daily_variable += cumulative - previous_expected[cat]
             daily_scenario += adjusted - previous_scenario[cat]
             previous_expected[cat], previous_scenario[cat] = cumulative, adjusted
-            low_spend += rounded(low_rates[cat] * elapsed) - rounded(low_rates[cat] * (elapsed - weight))
-            high_spend += rounded(high_rates[cat] * elapsed) - rounded(high_rates[cat] * (elapsed - weight))
         for event in (e for e in events if day <= e['at'] < next_day):
             amount = event['amount_fen']
             if event['source']=='scenario':
                 scenario_balance += amount
                 continue
             baseline_balance += amount
-            low_balance += amount
-            high_balance += amount
             if not event['excluded_in_scenario']:
                 scenario_balance += amount
             if event['source'] == 'salary_estimate':
@@ -268,10 +261,13 @@ async def project_cashflow(db, user_id, request: CashflowScenario, *, now=None):
                 if amount < 0:
                     planned_out -= amount
         baseline_balance -= daily_variable
-        scenario_balance -= daily_scenario
-        low_balance -= high_spend
-        high_balance -= low_spend
+        scenario_balance -= daily_scenario + extra_today
         variable_total += daily_variable
+        low_balance = high_balance = baseline_balance
+        if bounds:
+            before_variable = baseline_balance + variable_total
+            low_balance = min(baseline_balance, before_variable - rounded(bounds[1] * factor * elapsed))
+            high_balance = max(baseline_balance, before_variable - rounded(bounds[0] * factor * elapsed))
         key = day.date().isoformat()
         if baseline_balance < 0 and first_negative is None:
             first_negative = key
@@ -282,7 +278,7 @@ async def project_cashflow(db, user_id, request: CashflowScenario, *, now=None):
         cat = baseline['category']
         baseline['estimated_total_fen'] = previous_expected[cat]
         baseline['scenario_total_fen'] = previous_scenario[cat]
-    return dict(calibration=calibration_info, as_of=now, end_exclusive=end, account_id=request.account_id, days=request.days,
+    return dict(spending_model=model, calibration=calibration_info, as_of=now, end_exclusive=end, account_id=request.account_id, days=request.days,
                 opening_balance_fen=opening, held_fen=held, opening_available_fen=available,
                 planned_outflow_fen=planned_out, estimated_income_fen=estimated_income, estimated_recurring_spending_fen=estimated_recurring,
                 estimated_variable_spending_fen=variable_total, baseline_end_fen=baseline_balance,

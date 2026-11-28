@@ -5,7 +5,6 @@ import {GridComponent,TooltipComponent,LegendComponent,AriaComponent} from 'echa
 import {CanvasRenderer} from 'echarts/renderers';
 import Chart from './BillAnalysis/Chart';
 import {NovaResultTable} from './NovaResultTable';
-import {cashflowLineStyles} from './BillAnalysis/cashflowChartStyle';
 import {categoryColor} from './BillAnalysis/presentation';
 import type {BillResultChart,BillResultTarget} from '../services/nova';
 echarts.use([BarChart,LineChart,GridComponent,TooltipComponent,LegendComponent,AriaComponent,CanvasRenderer]);
@@ -22,12 +21,11 @@ export default function NovaBillResultChart({chart,onNavigate}:{chart:BillResult
   xAxis:chart.type==='bar'?{type:'value',axisLabel:{formatter:(value:number)=>`${value/100}元`}}:{type:'category',data:first.map(point=>point.label),axisLabel:{hideOverlap:true,formatter:(value:string)=>value.slice(5)}},
   yAxis:chart.type==='bar'?{type:'category',inverse:true,data:first.map(point=>point.label),axisLabel:{width:90,overflow:'truncate'}}:{type:'value',axisLabel:{formatter:(value:number)=>`${value/100}元`}},
   series:chart.series.map(series=>{
-   const cashflowStyle=chart.type==='line'?cashflowLineStyles[series.name]:undefined;
    return {name:series.name,type:chart.type,data:series.points.map(point=>chart.type==='bar'
       ? {value:point.value_fen,itemStyle:{color:categoryColor(point.target?.query?.category,point.label)}}
       : point.value_fen),barMaxWidth:22,
-    symbol:'circle',symbolSize:4,showSymbol:cashflowStyle?false:undefined,
-    itemStyle:cashflowStyle?{color:cashflowStyle.color}:undefined,lineStyle:cashflowStyle??{width:2},
+    symbol:'circle',symbolSize:4,
+    lineStyle:{width:2},
     areaStyle:chart.type==='line'&&chart.series.length===1?{opacity:.07}:undefined};
   }),
  }),[chart,first]);
