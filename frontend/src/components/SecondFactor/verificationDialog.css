@@ -9,6 +9,8 @@
 }
 
 .identity-verification-dialog h2 { margin: 0; }
+.identity-verification-dialog > p { margin: 0; }
+.identity-verification-dialog h2 + form { margin-top: -6px; }
 .identity-verification-dialog form { display: grid; gap: 12px; }
 .identity-verification-dialog form label { margin: 0; }
 .identity-verification-dialog .error { margin: 0; }

@@ -21,10 +21,10 @@ export default function VerificationDialog({
   return <Modal className="identity-verification-modal" scope={`verification-${purpose}`} onDismiss={onDismiss} dismissDisabled={disabled}
     dismissLabel="关闭身份验证">
     <section className="card identity-verification-dialog" role="dialog" aria-modal="true" aria-label="身份验证">
-      <h2>身份验证</h2>
       {summary}
+      <h2>身份验证</h2>
       <form onSubmit={event => { event.preventDefault(); if (canSubmit) void onSubmit(); }}>
-        <SecondFactor purpose={purpose} referenceId={referenceId} factor={factor} onChange={onFactor} disabled={disabled} />
+        <SecondFactor purpose={purpose} referenceId={referenceId} factor={factor} onChange={onFactor} onCode={onCode} disabled={disabled} />
         <label>6 位验证码<input inputMode="numeric" autoComplete="one-time-code" maxLength={6}
           value={code} disabled={disabled} onChange={event => onCode(event.target.value.replace(/\D/g, '').slice(0, 6))} /></label>
         {error && <p className="error" role="alert">{error}</p>}

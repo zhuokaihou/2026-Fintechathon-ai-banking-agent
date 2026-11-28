@@ -46,12 +46,13 @@ class SmsMessage:
     phone: str
     content: str
     sent_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    challenge_id: str | None = None
 
 
 class SmsProvider(Protocol):
     name: str
 
-    async def send(self, phone: str, content: str) -> None: ...
+    async def send(self, phone: str, content: str, *, challenge_id: str | None = None) -> None: ...
 
 
 class MockSmsProvider:
@@ -62,12 +63,13 @@ class MockSmsProvider:
     def __init__(self, capacity: int = 200) -> None:
         self.outbox: deque[SmsMessage] = deque(maxlen=capacity)
 
-    async def send(self, phone: str, content: str) -> None:
-        self.outbox.append(SmsMessage(phone=phone, content=content))
+    async def send(self, phone: str, content: str, *, challenge_id: str | None = None) -> None:
+        self.outbox.append(SmsMessage(phone=phone, content=content, challenge_id=challenge_id))
         logger.info("模拟短信已发送至 %s", mask_phone(phone))
 
-    def messages_for(self, phone: str, limit: int = 5) -> list[SmsMessage]:
-        return [m for m in reversed(self.outbox) if m.phone == phone][:limit]
+    def messages_for(self, phone: str, limit: int = 5, *, challenge_id: str | None = None) -> list[SmsMessage]:
+        return [m for m in reversed(self.outbox) if m.phone == phone
+                and (challenge_id is None or m.challenge_id == challenge_id)][:limit]
 
 
 _provider: SmsProvider | None = None

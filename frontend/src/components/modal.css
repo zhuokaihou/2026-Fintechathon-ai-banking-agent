@@ -44,6 +44,12 @@
 .app-dialog-close + :is(h2, h3, h4, header, .calendar-toolbar, .consumer-card-head, .wealth-detail-heading,
   .wealth-risk-dialog-heading, .login-market-head) { padding-inline-end:40px; }
 .modal-root .wealth-modal > .redemption-input-dialog { padding-top:42px; }
+.authenticator-enrollment .enrollment-key {
+  margin: 8px 0 20px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.authenticator-enrollment .confirm { justify-content: flex-end; }
 @media(max-width:540px) {
   .modal-root .app-modal-backdrop.app-modal-backdrop { padding:12px; }
   .modal-root .app-modal-backdrop.app-modal-backdrop > :first-child { max-height:calc(100dvh - 24px); }

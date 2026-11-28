@@ -1013,7 +1013,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
               return <button type="button" key={id} className="nova-pinned-task" onClick={() =>
                 taskAnchors.current[id]?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>
                 <strong>{task.recipient || '待填写收款人'} · {task.form.amount_yuan ? formatYuanText(task.form.amount_yuan) : '待填写金额'}</strong>
-                <small>还需：{task.missing_fields.join('、')} · 点击查看任务卡</small>
+                <small>点击查看任务卡</small>
               </button>;
             })}
           </div>

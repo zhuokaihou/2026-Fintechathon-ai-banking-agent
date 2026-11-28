@@ -1,0 +1,79 @@
+.nova-task-surface[data-nova-task^="transfer:"] {
+  border-radius:22px;
+  box-shadow:0 5px 20px color-mix(in srgb,var(--nova-control-ink) 6%,transparent);
+}
+.nova-wire-brand {display:inline-flex;align-items:center;gap:8px;font-size:14px;letter-spacing:.06em}
+.nova-wire-brand i {display:grid;place-items:center;width:27px;height:27px;border-radius:9px;background:var(--nova-accent);color:white;font-style:normal}
+.nova-wire-brand b {border-left:1px solid var(--nova-control-border);padding-left:9px;letter-spacing:normal;font-weight:600}
+.nova-task-header:has(.nova-wire-brand) small {display:none}
+.nova-wire-status {justify-self:start;border-radius:16px;padding:3px 10px;font-size:12px;font-weight:600;color:#805315;background:#faf2e3}
+.nova-wire-status.is-editing {color:var(--nova-control-ink);background:var(--nova-control-soft)}
+.nova-transfer-draft .nova-transfer-form {grid-template-columns:minmax(0,1fr);gap:13px}
+.nova-transfer-draft .nova-wire-amount {display:grid;justify-items:center;gap:5px;padding:10px 0 15px;text-align:center;color:#655d74;font-size:13px}
+.nova-wire-amount-input {display:flex;align-items:baseline;gap:4px;max-width:100%;border-bottom:1px solid var(--nova-control-border);color:var(--nova-control-ink);font-weight:700;font-size:23px}
+.nova-transfer-form .nova-wire-amount-input input {width:8ch;max-width:100%;height:auto;text-align:center;background:transparent;box-shadow:none;border:0;border-radius:0;padding:2px;color:inherit;font-weight:700;font-size:clamp(30px,8cqi,42px);letter-spacing:-.04em}
+.nova-wire-recipient,.nova-wire-route {background:var(--floating-surface);border:1px solid var(--nova-control-border);border-radius:16px;padding:15px}
+.nova-wire-recipient {display:grid;gap:10px}
+.nova-wire-recipient h4 {margin:0;font-size:14px}
+.nova-wire-columns {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}
+.nova-transfer-form .nova-wire-columns input,.nova-wire-recipient input,.nova-wire-select select {border:1px solid var(--nova-control-border);border-radius:9px;background-color:#fff;min-height:40px;padding:8px 11px}
+.nova-wire-select,.nova-wire-number {display:block;position:relative}
+.nova-transfer-contact {display:grid;gap:4px}
+.nova-wire-select select {appearance:none;padding-right:34px}
+.nova-wire-select::after {content:"";position:absolute;top:50%;right:14px;width:7px;height:7px;border:solid var(--nova-control-ink);border-width:0 1.5px 1.5px 0;transform:translateY(-70%) rotate(45deg);pointer-events:none}
+.nova-transfer-form .nova-wire-number input {padding-right:38px}
+.nova-transfer-draft .nova-wire-number button {position:absolute;right:3px;top:50%;transform:translateY(-50%);width:32px;height:32px;min-height:0;display:grid;place-items:center;padding:0;border:0;background:transparent;color:var(--nova-control-ink);box-shadow:none}
+.nova-wire-number button span {display:grid;place-items:center;width:16px;height:16px;border-radius:50%;background:var(--nova-control-soft);font:600 13px/1 Arial,sans-serif}
+.home-workspace .nova-transfer-draft .transfer-field-head {justify-content:flex-end}
+.nova-transfer-draft .transfer-field-head > span {display:none}
+.transfer-schedule-field {position:relative}
+.nova-transfer-form .transfer-schedule-field input {
+  display:block; min-height:40px; padding:8px 44px 8px 11px;
+  background:var(--reading-surface); border:1px solid var(--nova-control-border); border-radius:9px;
+}
+.transfer-schedule-field input::-webkit-calendar-picker-indicator {display:none}
+.transfer-schedule-placeholder {
+  position:absolute; inset:1px 43px 1px 1px; display:flex; align-items:center; padding-left:10px;
+  border-radius:8px 0 0 8px; background:var(--reading-surface); color:#777080; font-size:14px; pointer-events:none;
+}
+.transfer-schedule-field input:focus + .transfer-schedule-placeholder {visibility:hidden}
+.nova-transfer-draft .transfer-schedule-field button.transfer-schedule-calendar {
+  position:absolute; right:2px; inset-block:0; margin-block:auto; display:grid; place-items:center;
+  transform:none; transition:none;
+  width:38px; height:36px; min-height:0; padding:0; background:transparent; border:0; color:var(--nova-control-ink);
+}
+.nova-transfer-draft .nova-transfer-form > button[type="submit"] {justify-self:stretch;min-height:42px}
+.nova-wire-review .nova-wire-amount strong {color:var(--nova-control-ink);font-size:clamp(32px,9cqi,48px);line-height:1.25;letter-spacing:-.045em;font-variant-numeric:tabular-nums}
+.nova-wire-route {display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;padding:16px 8px;gap:6px}
+.nova-wire-party {display:grid;justify-items:center;gap:3px;text-align:center;min-width:0}
+.nova-wire-party strong {font-size:16px;overflow-wrap:anywhere}
+.nova-wire-party small,.nova-wire-direction {color:#655d74;font-size:12px}
+.nova-wire-bank-icon {position:relative;display:block;width:40px;height:27px;border-radius:6px;margin:4px 0 8px;background:linear-gradient(140deg,color-mix(in srgb,var(--nova-accent) 62%,white),var(--nova-control-ink));overflow:hidden}
+.nova-wire-bank-icon::before {content:"";position:absolute;top:8px;left:7px;width:9px;height:7px;background:#ead8ae;border-radius:2px}
+.nova-wire-bank-icon::after {content:"";position:absolute;bottom:-9px;right:-4px;width:29px;height:29px;border:1px solid rgb(255 255 255 / 50%);border-radius:50%;box-shadow:0 0 0 4px rgb(255 255 255 / 13%)}
+.nova-wire-avatar {display:grid;place-items:center;width:35px;height:35px;margin-bottom:4px;border-radius:50%;background:var(--nova-control-soft);color:var(--nova-control-ink);font-size:16px;font-weight:600;line-height:1;font-style:normal}
+.nova-wire-direction {text-align:center}
+.nova-wire-direction i {display:block;position:relative;background:color-mix(in srgb,var(--nova-accent) 65%,white);width:44px;height:2px;margin:0 auto 8px}
+.nova-wire-direction i::after {content:"";position:absolute;right:0;bottom:0;width:8px;height:2px;background:inherit;transform-origin:right bottom;transform:rotate(33deg)}
+.nova-wire-facts {margin:3px 0 0}
+.nova-wire-facts div {display:flex;justify-content:space-between;gap:12px;border-bottom:1px solid var(--nova-control-soft);padding:10px 0;font-size:13px}
+.nova-wire-facts dt {color:#655d74}
+.nova-wire-facts dd {text-align:end;margin:0}
+.nova-transfer-draft .nova-transfer-actions button {flex:1.5;min-height:42px}
+.nova-transfer-draft .nova-transfer-actions button.secondary {flex:1}
+.nova-transfer-form .nova-missing-mark {color:#b42318;font-weight:700;margin-right:.25em}
+.nova-transfer-draft .nova-transfer-form :is(input,select)[aria-invalid="true"] {
+  border:1px solid #b42318;
+}
+.nova-wire-amount-input:has(input[aria-invalid="true"]) {
+  align-items:center; padding:0 10px; border:1px solid #b42318; border-radius:9px;
+}
+.nova-transfer-draft .nova-wire-amount-input input[aria-invalid="true"] {
+  width:9em; min-height:40px; font-size:16px; letter-spacing:normal; border:0;
+}
+.transfer-schedule-field > .nova-missing-mark {
+  position:absolute; left:11px; top:50%; transform:translateY(-50%); pointer-events:none;
+}
+.nova-transfer-form .transfer-schedule-field input[aria-invalid="true"],
+.transfer-schedule-field input[aria-invalid="true"] + .transfer-schedule-placeholder {padding-left:25px}
+@container nova-transfer (max-width:400px) {.nova-wire-columns{grid-template-columns:minmax(0,1fr)}}

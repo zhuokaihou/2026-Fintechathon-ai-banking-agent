@@ -650,6 +650,7 @@ try{
     const code=verification.getByLabel('6 位验证码');
     await code.waitFor();
     assert.equal(await row.locator('input[autocomplete="one-time-code"]').count(),0);
+    await verification.getByRole('button',{name:'验证器',exact:true}).click();
     await code.fill('123456');
     await page.keyboard.press('Escape');
     await verification.waitFor({state:'hidden'});
@@ -1026,7 +1027,6 @@ try{
         assert.equal(await redemptionDialog.locator('input[autocomplete="one-time-code"]').count(),0);
         assert.ok(await verifyDialog.getByRole('button',{name:'验证并提交整份方案'}).isDisabled());
         const method=verifyDialog.getByRole('button',{name:'验证器',exact:true});
-        assert.equal(await method.getAttribute('aria-pressed'),'true');
         wealthVerificationColor=await method.evaluate(button=>getComputedStyle(button).backgroundColor);
         await capture(page,`workbench-redemption-verification-${width}`);
         await verifyDialog.getByRole('button',{name:'返回',exact:true}).click();
@@ -1304,12 +1304,14 @@ try{
     assert.equal(await page.getByRole('dialog',{name:'身份验证',exact:true}).count(),0);
     const authenticator=inlineRedemption.getByRole('button',{name:'验证器',exact:true});
     const sms=inlineRedemption.getByRole('button',{name:'短信验证码',exact:true});
-    assert.equal(await authenticator.getAttribute('aria-pressed'),'true');
-    assert.equal(await authenticator.evaluate(button=>getComputedStyle(button).backgroundColor),wealthVerificationColor);
+    assert.notEqual(await authenticator.evaluate(button=>getComputedStyle(button).backgroundColor),wealthVerificationColor);
     await sms.press('Enter');
-    assert.equal(await sms.getAttribute('aria-pressed'),'true');
+    assert.equal(await authenticator.count(),0);
+    await inlineRedemption.getByRole('button',{name:'获取验证码',exact:true}).waitFor();
+    await inlineRedemption.getByRole('button',{name:'更换验证方式',exact:true}).click();
     await authenticator.press('Enter');
-    assert.equal(await authenticator.getAttribute('aria-pressed'),'true');
+    assert.equal(await sms.count(),0);
+    await inlineRedemption.getByText('请打开 Google Authenticator（或其他OTP验证器），输入当前显示的 6 位验证码。',{exact:true}).waitFor();
     await inlineCode.focus();
     await capture(page,`nova-redemption-verification-${width}`);
 
@@ -1324,18 +1326,29 @@ try{
       const clear=contacts[0].querySelector('button');
       const timing=form.querySelector('.transfer-timing');
       const submit=form.querySelector('button[type="submit"]');
-      return {contactAlignment:Math.abs(bounds(phone).top-bounds(cardInput).top),
-        clearBelow:bounds(clear).top>=bounds(phone).bottom,
+      return {contactLayout:Math.abs(bounds(phone).top-bounds(cardInput).top)<=1 || bounds(cardInput).top>=bounds(phone).bottom,
+        clearInside:bounds(clear).top>=bounds(phone).top && bounds(clear).bottom<=bounds(phone).bottom && bounds(clear).right<=bounds(phone).right,
         timingMatchesForm:Math.abs(bounds(timing).width-bounds(form).width)<=1,
         submitRight:Math.abs(bounds(submit).right-bounds(form).right)<=1,
         submitColor:getComputedStyle(submit).backgroundColor};
     });
-    assert.ok(draftControlLayout.contactAlignment<=1 && draftControlLayout.clearBelow &&
+    assert.ok(draftControlLayout.contactLayout && draftControlLayout.clearInside &&
       draftControlLayout.timingMatchesForm && draftControlLayout.submitRight,JSON.stringify(draftControlLayout));
-    assert.equal(draftControlLayout.submitColor,'rgb(109, 58, 166)');
-    assert.equal((await segmentAppearance(timing)).buttons[0].background,'rgb(241, 234, 248)');
+    const novaAccent = await transferDraft.evaluate(form => {
+      const probe = document.createElement('span');
+      probe.style.color = 'var(--nova-accent)';
+      form.closest('.agent-panel').append(probe);
+      const color = getComputedStyle(probe).color;
+      probe.remove();
+      return color;
+    });
+    assert.equal(draftControlLayout.submitColor, novaAccent);
+    assert.ok((await segmentAppearance(timing)).rightAligned);
     await capture(page,'1600-nova-transfer-controls');
     await timing.getByRole('button',{name:'定时',exact:true}).click();
+    assert.equal(await date.inputValue(),'');
+    assert.ok(await transferDraft.getByText('请填写转账时间',{exact:true}).isVisible());
+    assert.ok(await transferDraft.getByRole('button',{name:'选择转账日期和时间'}).isVisible());
     await date.fill('2099-12-30T09:15');
     await timing.getByRole('button',{name:'立即',exact:true}).click();
     await date.waitFor({state:'hidden'});
@@ -1709,7 +1722,7 @@ try{
     const payer=chatTransfer.getByRole('combobox',{name:'付款账户'});
     if(evidence)await payer.scrollIntoViewIfNeeded();
     await capture(page,'handoff-nova');
-    assert.equal(await payer.evaluate(select=>getComputedStyle(select).appearance),'auto');
+    assert.equal(await payer.evaluate(select=>getComputedStyle(select).appearance),'none');
     await payer.selectOption('A1');
     assert.equal(preparedTransfers.length,0);
 

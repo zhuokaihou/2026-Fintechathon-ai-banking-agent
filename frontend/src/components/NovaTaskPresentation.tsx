@@ -72,7 +72,9 @@ function LiveTask({item,onToggle,onComplete,onCancel,onFocus,onRecover,onResume,
    void onDraftSpace().then(()=>{if(sequence===draftSyncSequence.current)setDraftSync('saved');})
     .catch(()=>{if(sequence===draftSyncSequence.current)setDraftSync('failed');});
   }}>
-  <header className="nova-task-header"><div><h3>{item.meta.label}</h3><small>{item.completed?'已完成':item.meta.summary??(finished?'已完成':'待本人办理')}</small></div><div className="nova-task-controls"><button type="button" className="secondary" aria-expanded={!collapsed} onClick={onToggle}>{collapsed?'展开':'折叠'}</button>{!finished&&<button type="button" disabled={item.uncertain||item.meta.ready===false} aria-label={`结束${item.meta.label}`} onClick={onCancel}>×</button>}</div></header>
+  <header className="nova-task-header"><div><h3>{item.meta.key.startsWith('transfer:') && !collapsed
+    ? <span className="nova-wire-brand" aria-label={item.meta.label}><i aria-hidden="true">✦</i> NOVA <b>转账</b></span>
+    : item.meta.label}</h3><small>{item.completed?'已完成':item.meta.summary??(finished?'已完成':'待本人办理')}</small></div><div className="nova-task-controls"><button type="button" className="secondary" aria-expanded={!collapsed} onClick={onToggle}>{collapsed?'展开':'折叠'}</button>{!finished&&<button type="button" disabled={item.uncertain||item.meta.ready===false} aria-label={`结束${item.meta.label}`} onClick={onCancel}>×</button>}</div></header>
   {item.uncertain&&<p role="alert">接管状态尚未核实，请先核对，暂不重复办理。<button onClick={onRecover}>核对接管状态</button></p>}
   <div className="nova-task-body" hidden={collapsed}><TaskCompletionContext.Provider value={onComplete}><DraftContext.Provider value={item.draft}><TaskErrorBoundary key={item.meta.key}><Suspense fallback={<p>正在恢复任务表单…</p>}>{node}</Suspense></TaskErrorBoundary></DraftContext.Provider></TaskCompletionContext.Provider></div>
   {draftSync&&<small role="status">{draftSync==='saving'?'正在同步填写内容…':draftSync==='saved'?'填写内容已同步':'填写内容同步失败，请重试'}</small>}

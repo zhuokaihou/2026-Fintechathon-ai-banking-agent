@@ -25,7 +25,7 @@ export default function NovaPaymentRequestCard({ task, sessionId, disabled, onUp
   const [notice, setNotice] = useState('');
   const [paymentTask, setPaymentTask] = useState<bank.TaskSnapshot | null>(null);
   const [paymentRequestId, setPaymentRequestId] = useState<string | null>(null);
-  const [factor, setFactor] = useState<bank.SecondFactor | null>({ method: 'totp' });
+  const [factor, setFactor] = useState<bank.SecondFactor | null>(null);
   const [code, setCode] = useState('');
   const card = task.card;
   const payerAccount = card.fields.payer_account_id || '';
@@ -198,7 +198,7 @@ export default function NovaPaymentRequestCard({ task, sessionId, disabled, onUp
         onClick={() => void advancePayment('accept')}>继续提交付款</button>}
       </div>
       {paymentTask.allowed_actions.includes('verify') && <div className="nova-transfer-verify">
-        <SecondFactor purpose="transfer" referenceId={paymentTask.task_id} factor={factor} onChange={setFactor} disabled={disabled || busy} />
+        <SecondFactor purpose="transfer" referenceId={paymentTask.task_id} factor={factor} onChange={setFactor} onCode={setCode} disabled={disabled || busy} />
         <input aria-label="付款验证码" inputMode="numeric" maxLength={6} value={code} disabled={disabled || busy}
           onChange={event => setCode(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="6 位验证码" />
         <button type="button" disabled={disabled || busy || code.length !== 6 || !factor} onClick={() => void advancePayment('verify')}>验证并付款</button>

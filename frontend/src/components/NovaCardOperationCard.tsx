@@ -56,7 +56,7 @@ function OperationPanel({ task, sessionId, off, setBusy, setError, error, verifi
 }) {
   const [operation, setOperation] = useState<bank.CardOperation | null>(task.operation ?? null);
   const [code, setCode] = useState('');
-  const [factor, setFactor] = useState<bank.SecondFactor | null>({ method: 'totp' });
+  const [factor, setFactor] = useState<bank.SecondFactor | null>(null);
   useEffect(() => { setOperation(task.operation ?? null); }, [task.operation?.operation_id, task.operation?.status]);
   useEffect(() => { const clear = () => setCode(''); window.addEventListener('nova-clear-verification', clear); return () => window.removeEventListener('nova-clear-verification', clear); }, []);
   if (!operation) return null;
@@ -86,7 +86,7 @@ function OperationPanel({ task, sessionId, off, setBusy, setError, error, verifi
     {open && actions.map(action => ACTION_HINTS[action] && <p key={action} className="hint">{ACTION_HINTS[action]}</p>)}
     {operation.status === 'COMPLETED' && operation.result && <p>当前状态：{STATUS_LABELS[operation.result.status]} · 单笔 {yuan(operation.result.single_txn_limit_fen)} · 单日 {yuan(operation.result.daily_txn_limit_fen)}</p>}
     {allowed.includes('verify') && !verificationInDialog && <div className="nova-transfer-verify">
-      <SecondFactor purpose="card" referenceId={operation.operation_id} factor={factor} onChange={setFactor} disabled={off} />
+      <SecondFactor purpose="card" referenceId={operation.operation_id} factor={factor} onChange={setFactor} onCode={setCode} disabled={off} />
       <input inputMode="numeric" maxLength={6} value={code} placeholder="6 位验证码" disabled={off}
         onChange={e => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
         onKeyDown={e => e.key === 'Enter' && code.length === 6 && factor && run(() => bank.verifyCardOperation(operation, code, factor))} />

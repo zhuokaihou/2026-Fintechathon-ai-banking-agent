@@ -39,7 +39,7 @@ export default function CardManagement({ accounts, revision, onActivity, selecte
   const [channels, setChannels] = useState<Channels>({ online_enabled: true, atm_enabled: true, overseas_enabled: false, contactless_enabled: true });
   const [operation, setOperation] = useState<bank.CardOperation | null>(null);
   const [code, setCode] = useState('');
-  const [factor, setFactor] = useState<bank.SecondFactor | null>({ method: 'totp' });
+  const [factor, setFactor] = useState<bank.SecondFactor | null>(null);
   const [purchaseCard, setPurchaseCard] = useState<bank.BankCard | null>(null);
   const [purchase, setPurchase] = useState({ amount: '', merchant: '', channel: 'pos' as bank.CardTransactionChannel });
   const [historyCard, setHistoryCard] = useState<bank.BankCard | null>(null);
@@ -85,7 +85,7 @@ export default function CardManagement({ accounts, revision, onActivity, selecte
           onSelectCard(card.card_id);
         }
         setDraft({ action: latest.action, card });
-        setPurchaseCard(null); setCode(''); setFactor({ method: 'totp' }); setError('');
+        setPurchaseCard(null); setCode(''); setFactor(null); setError('');
         if (latest.allowed_actions.length === 0) { setOperation(null); setDraft(null); setStatus(latest.message); }
         else { setOperation(latest); setStatus(''); }
         setHandoffTarget(target => target + 1);
@@ -97,7 +97,7 @@ export default function CardManagement({ accounts, revision, onActivity, selecte
 
   const open = (action: bank.CardAction, card?: bank.BankCard) => {
     setChooseCard(undefined);
-    setDraft({ action, card }); setOperation(null); setPurchaseCard(null); setCode(''); setFactor({ method: 'totp' }); setStatus(''); setError('');
+    setDraft({ action, card }); setOperation(null); setPurchaseCard(null); setCode(''); setFactor(null); setStatus(''); setError('');
     setAccountId(eligibleAccounts[0]?.account_id ?? '');
     setSingleLimit(card ? (card.single_txn_limit_fen / 100).toFixed(2) : '');
     setDailyLimit(card ? (card.daily_txn_limit_fen / 100).toFixed(2) : '');
@@ -138,7 +138,7 @@ export default function CardManagement({ accounts, revision, onActivity, selecte
     }
     if (pendingOperation?.allowed_actions.length) {
       setDraft({ action: pendingOperation.action, card }); setOperation(pendingOperation); setPurchaseCard(null);
-      setCode(''); setFactor({ method: 'totp' }); setError(''); setStatus('');
+      setCode(''); setFactor(null); setError(''); setStatus('');
     } else if (view?.card_type==='card_select') {
       close();setPurchaseCard(null);setChooseCard(view);
     } else {

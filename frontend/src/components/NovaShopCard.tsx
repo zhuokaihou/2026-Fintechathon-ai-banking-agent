@@ -40,7 +40,7 @@ export default function NovaShopCard({ task, sessionId, disabled, onUpdated, onA
   const accountId = fields?.payment_account_id ?? '';
   const [request, setRequest] = useState<bank.PaymentRequest | null>(null);
   const [payment, setPayment] = useState<bank.TaskSnapshot | null>(null);
-  const [factor, setFactor] = useState<bank.SecondFactor | null>({ method: 'totp' });
+  const [factor, setFactor] = useState<bank.SecondFactor | null>(null);
   const [code, setCode] = useState('');
   useEffect(()=>{const clear=()=>setCode('');window.addEventListener('nova-clear-verification',clear);return()=>window.removeEventListener('nova-clear-verification',clear);},[]);
   const [busy, setBusy] = useState(false);
@@ -233,7 +233,7 @@ export default function NovaShopCard({ task, sessionId, disabled, onUpdated, onA
         {payment.confirmation_card ? <TransferConfirmation task={payment} payment /> :
           <ConfirmationHeading title={request?.requester_name || '订单付款'} amount={yuan(payment.operation.amount_fen)} amountLabel="付款金额" />}
         {allowed.includes('verify') && <div className="nova-transfer-verify">
-          <SecondFactor purpose="transfer" referenceId={payment.task_id} factor={factor} onChange={setFactor} disabled={off} />
+          <SecondFactor purpose="transfer" referenceId={payment.task_id} factor={factor} onChange={setFactor} onCode={setCode} disabled={off} />
           <input inputMode="numeric" maxLength={6} value={code} placeholder="6 位验证码" disabled={off}
             onChange={e => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} />
         </div>}

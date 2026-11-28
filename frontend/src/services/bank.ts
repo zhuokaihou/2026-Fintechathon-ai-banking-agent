@@ -80,7 +80,7 @@ export interface SmsChallenge { challenge_id: string; phone_masked: string; expi
 export interface SmsInboxMessage { content: string; sent_at: string; }
 export const sendSms = (purpose: SmsPurpose, referenceId: string) =>
   apiClient.post<SmsChallenge>('/auth/sms/send', { purpose, reference_id: referenceId }).then(r => r.data);
-export const smsDevInbox = () => apiClient.get<SmsInboxMessage[]>('/auth/sms/dev-inbox').then(r => r.data);
+export const smsDevInbox = (challengeId: string) => apiClient.get<SmsInboxMessage[]>('/auth/sms/dev-inbox', { params: { challenge_id: challengeId } }).then(r => r.data);
 export const accounts = (userId: string) => apiClient.get<Account[]>(`/accounts/${userId}/accounts`).then(r => r.data);
 export const recipients = () => apiClient.get<Recipient[]>('/users/recipients').then(r => r.data);
 export interface PhoneRecipientCandidate { account_id: string; label: string; name?: string; card_number?: string | null; phone_number?: string | null; preferred_mode?: 'card' | 'phone' | null; card_account_id?: string | null; phone_account_id?: string | null; }
