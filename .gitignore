@@ -241,3 +241,6 @@ frontend/tsconfig.tsbuildinfo
 .env.native
 .venv-native/
 .venv-voice/
+
+# 本地安全评测原始证据（含真实模型回复，不入库）
+/决赛安全测试/
