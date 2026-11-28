@@ -1,3 +1,4 @@
+import { ToolbarIcon, useToolbarPopup } from './ToolbarControls';
 import {showNovaMessage} from './novaMessageVisibility';
 import {requestFeedback} from '../utils/requestFeedback';
 import {NovaTaskSlot,useNovaPresentation,type TaskMeta} from './NovaTaskPresentation';
@@ -283,23 +284,18 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [showHelp, setShowHelp] = useState(false);
-  const [showHistory, setShowHistory] = useState(false);
-  const historyTrigger = useRef<HTMLButtonElement>(null);
+  const { view: conversationView, setView: setConversationView, trigger: historyTrigger,
+    anchor: conversationAnchor, closeAndFocus: closeConversationPopup } = useToolbarPopup<'actions' | 'history'>();
+  const historyClose = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (!showHistory) return;
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented ||
-          document.querySelector('.app-modal-backdrop, .explanation-popover')) return;
-      event.preventDefault();
-      setShowHistory(false);
-      historyTrigger.current?.focus({ preventScroll: true });
-    };
-    window.addEventListener('keydown', closeOnEscape);
-    return () => window.removeEventListener('keydown', closeOnEscape);
-  }, [showHistory]);
-  useEffect(()=>{const close=()=>{setShowHistory(false);setShowHelp(false);};window.addEventListener('nova-dismiss-menus',close);return()=>window.removeEventListener('nova-dismiss-menus',close);},[]);
-  useEffect(() => { if (!open) setShowHistory(false); }, [open]);
-  useEffect(() => { setShowHistory(false); }, [userId]);
+    if (conversationView === 'history') historyClose.current?.focus({ preventScroll: true });
+  }, [conversationView]);
+  useEffect(() => {
+    const close = () => { setConversationView(null); setShowHelp(false); };
+    window.addEventListener('nova-dismiss-menus', close);
+    return () => window.removeEventListener('nova-dismiss-menus', close);
+  }, [setConversationView]);
+  useEffect(() => { setConversationView(null); }, [open, userId, setConversationView]);
   const prompts = [...promptsFor(pageContext), ...COMMON_PROMPTS];
   const contextKey = JSON.stringify({ ...pageContext, observed_as_of: undefined });
   useEffect(() => { setShowHelp(false); }, [contextKey]);
@@ -515,7 +511,9 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
     try {
       const [conversation, session] = await Promise.all([getNovaConversation(sessionId), getNovaTaskSession(sessionId)]);
       setActiveConversationId(sessionId); setMessages(conversation.messages); setTaskSession(session);
-      setInput(''); uncertainRetry.current = null; setShowHistory(false);
+      setInput(''); uncertainRetry.current = null;
+      if (conversationAnchor.current?.contains(document.activeElement)) closeConversationPopup();
+      else setConversationView(null);
     } catch { setError('读取历史对话失败，请稍后重试。'); }
     finally { setLoadingConversation(false); }
   }
@@ -532,7 +530,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
     try {
       const created = await createNovaConversation();
       setConversations(previous => [created, ...previous]); setActiveConversationId(created.session_id);
-      setMessages([]); setTaskSession(null); setInput(''); uncertainRetry.current = null; setShowHistory(false);
+      setMessages([]); setTaskSession(null); setInput(''); uncertainRetry.current = null; setConversationView(null);
     } catch { setError('新建对话失败，请稍后重试。'); }
     finally { setLoadingConversation(false); }
   }
@@ -681,7 +679,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
         if (activeConversationId) await presentation.flush(activeConversationId);
         if (controller.signal.aborted) return;
         setActiveConversationId(target); setTaskSession(session);
-        setMessages([...conversation.messages, ...pending]); setShowHistory(false);
+        setMessages([...conversation.messages, ...pending]); setConversationView(null);
         inserted = true;
       }
       //如果没有session这里新建一个
@@ -835,7 +833,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
       setInput('');
       if (!target) {
         localStorage.removeItem(nextConversationKey);
-        setShowHistory(false);
+        setConversationView(null);
         return;
       }
 
@@ -931,8 +929,11 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
     onPromptHandled?.(promptRequest.id);
   }, [promptRequest, userId, open, busy, loadingConversation, queueBusy]);
   if (!open) return null;
-  const handoffButton=<button type="button" className="nova-handoff-button" disabled={busy||loadingConversation||queueBusy||!activeConversationId||!presentation.canHandoff(activeConversationId)} title="转到工作台继续，取消尚未开始的后续任务" onClick={()=>{if(activeConversationId)void presentation.handoff(activeConversationId);}}>人工接管</button>;
-  const historyButton=<button ref={historyTrigger} type="button" className="nova-history-toggle" aria-expanded={showHistory} aria-controls="nova-history" onClick={() => { setShowHistory(value => !value); setShowHelp(false); }}>＋ 新建/历史对话 <svg className="nova-history-chevron" aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="m4 6 4 4 4-4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg></button>;
+  const handoffButton = <button type="button" className="nova-handoff-button toolbar-round" aria-label="人工接管"
+    title="人工接管 · 转到工作台继续，取消尚未开始的后续任务" disabled={busy || loadingConversation || queueBusy || !activeConversationId || !presentation.canHandoff(activeConversationId)}
+    onClick={() => { if (activeConversationId) void presentation.handoff(activeConversationId); }}>
+    <ToolbarIcon name="hand" />
+  </button>;
   const historyRemovalDisabled = busy || loadingConversation || voiceBusy || queueBusy;
   async function confirmConversationRemoval(target?: NovaConversation) {
     const title = target ? '永久移除这段对话？' : '关闭所有对话？';
@@ -943,20 +944,33 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
     if (confirmed) await removeConversation(target);
     requestAnimationFrame(() => historyTrigger.current?.focus({ preventScroll: true }));
   }
-  const historyMenu=showHistory && <nav id="nova-history" className="nova-conversation-nav" aria-label="NOVA 对话历史">
+  const conversationControl = <div className="toolbar-popup-anchor" ref={conversationAnchor}>
+    <button ref={historyTrigger} type="button" className="nova-history-toggle" aria-expanded={!!conversationView}
+      aria-controls={conversationView === 'history' ? 'nova-history' : conversationView ? 'conversation-menu' : undefined}
+      onClick={() => { setConversationView(conversationView ? null : 'actions'); setShowHelp(false); }}>
+      对话 <span className="nova-history-chevron"><ToolbarIcon name="chevron" /></span>
+    </button>
+    {conversationView === 'actions' && <div id="conversation-menu" className="toolbar-dropdown" role="group" aria-label="对话操作">
+      <button type="button" disabled={busy || loadingConversation}
+        onClick={() => { closeConversationPopup(); void newConversation(); }}><ToolbarIcon name="plus" />新建对话</button>
+      <button type="button" onClick={() => setConversationView('history')}><ToolbarIcon name="history" />查看历史对话</button>
+    </div>}
+    {conversationView === 'history' && <nav id="nova-history" className="nova-conversation-nav" aria-label="NOVA 对话历史">
         <div className="nova-history-actions">
-          <button type="button" className="secondary" disabled={busy || loadingConversation} onClick={() => void newConversation()}>＋ 新建对话</button>
+          <button type="button" ref={historyClose} className="history-dismiss" aria-label="关闭历史对话窗口"
+            onClick={closeConversationPopup}><ToolbarIcon name="close" /></button>
+          <strong>历史对话</strong>
           <button type="button" className="nova-history-close-all" disabled={historyRemovalDisabled || !conversations.length}
             onClick={() => void confirmConversationRemoval()}>关闭所有对话</button>
         </div>
         <div className="nova-conversation-list">
+          {!conversations.length && <p className="history-empty">暂无历史对话</p>}
           {conversations.map(conversation => <div className="nova-history-item" key={conversation.session_id}><button type="button"
             className={conversation.session_id === activeConversationId ? 'active' : ''}
             aria-current={conversation.session_id === activeConversationId ? true : undefined}
             disabled={busy || loadingConversation || conversation.unavailable} onClick={() => {
               if (conversation.session_id === activeConversationId) {
-                setShowHistory(false);
-                historyTrigger.current?.focus({ preventScroll: true });
+                closeConversationPopup();
               } else void selectConversation(conversation.session_id);
             }}
             onPointerEnter={event => {
@@ -966,13 +980,13 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
             >{conversation.title}</button><button className="nova-history-remove" type="button" aria-label={`删除对话：${conversation.title}`}
               disabled={historyRemovalDisabled} onClick={() => void confirmConversationRemoval(conversation)}>×</button></div>)}
         </div>
-      </nav>;
+      </nav>}
+  </div>;
   return <aside id="nova-panel" className={hasConversationContent ? 'agent-panel has-conversation' : 'agent-panel'} aria-label="NOVA 对话"
     data-orb-pending={loadingConversation || undefined}>
       {!showExamples && <NovaMascot state={mascotState} started={!isNewConversation} />}
-      <div className="agent-head"><div><div className="nova-title-row"><strong>NOVA</strong>{!headerControls&&handoffButton}{!headerControls&&historyButton}</div><small>你的银行智能体</small></div><button className="icon-button" aria-label="收起 NOVA" onClick={()=>{speech.stop();onClose();}}>×</button></div>
-      {!headerControls&&historyMenu}
-      {headerControls&&createPortal(<>{handoffButton}{historyButton}{historyMenu}</>,headerControls)}
+      <div className="agent-head"><div><div className="nova-title-row"><strong>NOVA</strong>{!headerControls&&conversationControl}{!headerControls&&handoffButton}</div><small>你的银行智能体</small></div><button className="icon-button" aria-label="收起 NOVA" onClick={()=>{speech.stop();onClose();}}>×</button></div>
+      {headerControls&&createPortal(<>{conversationControl}{handoffButton}</>,headerControls)}
       <div className="nova-conversation-layout">
       <div className="nova-task-workbench" ref={presentation.setWorkbench} aria-label="展开的任务卡片" />
       <div className="agent-body" ref={body} onScroll={updatePinnedTasks}>
@@ -1200,7 +1214,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
         </form>}
         </NovaVoiceInput>
       </div>
-      {showExamples && <button type="button" className="nova-help-toggle nova-composer-side-help" aria-expanded={showHelp} aria-controls={showHelp ? 'nova-help' : undefined} onClick={()=>{setShowHelp(value=>!value);setShowHistory(false);}}>{showHelp?'收起示例':'更多示例'} <span aria-hidden="true">{showHelp?'−':'+'}</span></button>}
+      {showExamples && <button type="button" className="nova-help-toggle nova-composer-side-help" aria-expanded={showHelp} aria-controls={showHelp ? 'nova-help' : undefined} onClick={()=>{setShowHelp(value=>!value);setConversationView(null);}}>{showHelp?'收起示例':'更多示例'} <span aria-hidden="true">{showHelp?'−':'+'}</span></button>}
       </div>
       </div>
   </aside>;

@@ -90,6 +90,27 @@ async function checkEmptyMotion(page, expanded, trigger = '#nova-toggle') {
   assert.ok(frames.every(frame => frame.orb.opacity > 0.8), 'The orb never disappears during the panel movement');
 }
 
+async function checkFixedToggle(page) {
+  const toggle = page.locator('#nova-toggle');
+  const initial = await toggle.boundingBox();
+  // Use the original coordinates throughout, including while the panel is moving.
+  const click = () => page.mouse.click(initial.x + initial.width / 2, initial.y + initial.height / 2);
+  for (const expanded of [false, true]) {
+    await click();
+    await waitMode(page, expanded);
+    assert.deepEqual(await toggle.boundingBox(), initial, 'The NOVA toggle must stay under the pointer');
+  }
+  await click();
+  await page.waitForSelector('.nova-docked.nova-mode-changing');
+  await click();
+  await page.waitForSelector('.nova-expanded.nova-mode-changing');
+  await click();
+  await waitMode(page, false);
+  assert.deepEqual(await toggle.boundingBox(), initial);
+  await click();
+  await waitMode(page, true);
+}
+
 async function checkReverse(page, expanded) {
   const panel = page.locator('#nova-panel');
   const toggle = page.locator('#nova-toggle');
@@ -157,9 +178,36 @@ try {
     const toggle = page.locator('#nova-toggle');
     const trigger = page.locator('.nova-history-toggle:visible');
     const menu = page.getByRole('navigation', { name: 'NOVA 对话历史' });
+    const viewHistory = page.getByRole('button', { name: '查看历史对话', exact: true });
+    async function openHistory() {
+      await trigger.press('Enter');
+      if (!baseline) await viewHistory.press('Enter');
+    }
     const composer = page.locator('.agent-compose');
     const input = composer.getByRole('textbox');
     await waitMode(page, true);
+    if (!baseline) {
+      await checkFixedToggle(page);
+      const account = page.getByRole('button', { name: '账户菜单' });
+      const support = page.getByRole('button', { name: '人工客服' });
+      assert.equal(await support.getAttribute('title'), '人工客服');
+      assert.equal(await support.isDisabled(), true);
+      await account.click();
+      await page.getByRole('button', { name: '绑定验证器', exact: true }).waitFor();
+      await page.getByRole('button', { name: '退出登录', exact: true }).waitFor();
+      if (width === 1600) await save(page, '1600-account-menu');
+      await trigger.click();
+      assert.equal(await account.getAttribute('aria-expanded'), 'false');
+      await page.getByRole('button', { name: '新建对话', exact: true }).waitFor();
+      await viewHistory.waitFor();
+      if (width === 1600) await save(page, '1600-conversation-menu');
+      await page.keyboard.press('Escape');
+      assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
+      await account.click();
+      await page.getByRole('button', { name: '绑定验证器', exact: true }).click();
+      await page.getByRole('dialog', { name: '绑定验证器' }).waitFor();
+      await page.keyboard.press('Escape');
+    }
     if ((width === 1600 && evidence) || !baseline) {
       await page.evaluate(id => localStorage.setItem('nova-next-conversation:' + id, ''), user.user_id);
       await page.reload();
@@ -192,7 +240,7 @@ try {
         }
         await page.locator('.nova-global-orb[data-ready="true"]').waitFor();
         await page.waitForFunction(() => Number(getComputedStyle(document.querySelector('.nova-global-orb')).opacity) > .9);
-        assert.equal(await toggle.getAttribute('title'), null);
+        assert.equal(await toggle.getAttribute('title'), '收起NOVA');
         await checkEmptyMotion(page, false);
       }
       await waitMode(page, false);
@@ -253,20 +301,20 @@ try {
       if (!baseline) {
         const offset = await toggle.evaluate(button => {
           const border = button.getBoundingClientRect();
-          const text = button.querySelector('.nova-toggle-label').getBoundingClientRect();
+          const text = button.querySelector('svg').getBoundingClientRect();
           return {
             x: text.x + text.width / 2 - border.x - border.width / 2,
             y: text.y + text.height / 2 - border.y - border.height / 2,
           };
         });
-        assert.ok(Math.abs(offset.x) <= .5 && Math.abs(offset.y) <= .5, `NOVA toggle label offset: ${JSON.stringify(offset)}`);
+        assert.ok(Math.abs(offset.x) <= .5 && Math.abs(offset.y) <= .5, `NOVA toggle icon offset: ${JSON.stringify(offset)}`);
       }
       await save(page, label);
       const draft = '还没有发送的话';
       await input.fill(draft);
       const before = writes.slice();
       await trigger.focus();
-      await trigger.press('Enter');
+      await openHistory();
       await menu.waitFor();
       const long = menu.getByRole('button', { name: longTitle, exact: true });
       const remove = menu.getByRole('button', { name: '删除对话：' + longTitle, exact: true });
@@ -297,7 +345,7 @@ try {
       await page.keyboard.press('Escape');
       assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
       assert.equal(await trigger.evaluate(element => document.activeElement === element), true);
-      await trigger.press('Enter');
+      await openHistory();
       await remove.focus();
       await page.keyboard.press('Enter');
       const confirm = page.getByRole('dialog', { name: '永久移除这段对话？' });
@@ -310,7 +358,7 @@ try {
       assert.match(await composer.evaluate(element => getComputedStyle(element).backdropFilter), /blur/);
       await page.emulateMedia({ forcedColors: 'active' });
       assert.equal(await composer.evaluate(element => getComputedStyle(element).backdropFilter), 'none');
-      await trigger.press('Enter');
+      await openHistory();
       assert.equal(await menu.evaluate(element => getComputedStyle(element).backdropFilter), 'none');
       await save(page, label + '-forced-colors');
       await page.keyboard.press('Escape');
@@ -326,11 +374,14 @@ try {
     }
     if (!baseline && width === 1600) {
       const beforeCloseAll = writes.length;
-      await trigger.click();
       const closeAll = menu.getByRole('button', { name: '关闭所有对话', exact: true });
-      const newChat = menu.getByRole('button', { name: '＋ 新建对话', exact: true });
-      const [createBox, closeBox] = await Promise.all([newChat.boundingBox(), closeAll.boundingBox()]);
-      assert.ok(createBox.x + createBox.width <= closeBox.x && Math.abs(createBox.y - closeBox.y) < 2);
+      await openHistory();
+      const dismiss = menu.getByRole('button', { name: '关闭历史对话窗口' });
+      const [dismissBox, closeBox] = await Promise.all([dismiss.boundingBox(), closeAll.boundingBox()]);
+      assert.ok(dismissBox.x < closeBox.x && Math.abs(dismissBox.y - closeBox.y) < 4);
+      await dismiss.click();
+      assert.equal(await trigger.evaluate(element => document.activeElement === element), true);
+      await openHistory();
       await closeAll.press('Enter');
       const confirmAll = page.getByRole('dialog', { name: '关闭所有对话？' });
       await confirmAll.waitFor();
@@ -340,12 +391,12 @@ try {
       assert.deepEqual(writes.slice(beforeCloseAll), []);
       assert.equal(await input.inputValue(), '还没有发送的话');
 
-      await trigger.click();
+      await openHistory();
       await closeAll.click();
       await confirmAll.getByRole('button', { name: '确认关闭所有对话' }).click();
       await page.getByText('关闭所有对话失败，请稍后重试。', { exact: true }).waitFor();
       assert.equal(await input.inputValue(), '还没有发送的话');
-      await trigger.click();
+      await openHistory();
       assert.ok(await menu.getByRole('button', { name: longTitle, exact: true }).isVisible());
 
       failCloseAll = false;
@@ -355,9 +406,9 @@ try {
       assert.equal(await input.inputValue(), '');
       assert.equal(await page.getByText(tail, { exact: true }).count(), 0);
       assert.deepEqual(writes.slice(beforeCloseAll), Array(2).fill(['DELETE', '/api/v1/bank/nova/conversations']));
-      await trigger.click();
+      await openHistory();
       assert.equal(await closeAll.isDisabled(), true);
-      assert.equal(await newChat.isEnabled(), true);
+      assert.ok(await menu.getByText('暂无历史对话').isVisible());
       assert.equal(await menu.locator('.nova-history-item').count(), 0);
     }
     await page.close();

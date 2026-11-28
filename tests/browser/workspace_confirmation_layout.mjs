@@ -1816,8 +1816,8 @@ try{
     for(const [pattern,handler] of paymentCardRoutes)await page.unroute(pattern,handler);
 
     await page.route('**/nova/execution-queues/empty-chat',route=>route.fulfill({json:null}));
-    await page.getByRole('button',{name:/新建\/历史对话/}).click();
-    await page.getByRole('button',{name:'＋ 新建对话',exact:true}).click();
+    await page.getByRole('button',{name:'对话',exact:true}).click();
+    await page.getByRole('button',{name:'新建对话',exact:true}).click();
     const moreExamples=novaPanel.getByRole('button',{name:'更多示例',exact:true});
     await moreExamples.waitFor();
     await moreExamples.click();

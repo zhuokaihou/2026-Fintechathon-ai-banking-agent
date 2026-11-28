@@ -39,8 +39,8 @@ try{
   ['日程与扣费一起看','查看明天的日程和即将扣款的订阅，分别列出结果。'],
  ]){
   if(requests.length){
-   await page.getByRole('button',{name:/新建\/历史对话/}).click();
-   await page.getByRole('button',{name:'＋ 新建对话',exact:true}).click();
+   await page.getByRole('button',{name:'对话',exact:true}).click();
+   await page.getByRole('button',{name:'新建对话',exact:true}).click();
   }
   const more=page.getByRole('button',{name:/更多示例/});
   await more.waitFor();

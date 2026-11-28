@@ -59,7 +59,7 @@
   border-inline-end-color: #dce0eb;
 }
 .home-workspace .bank-sidebar :is(nav button, .sidebar-audit-button),
-.home-workspace .top-actions :is(#nova-toggle, .nova-history-toggle, .nova-handoff-button, .auth-enroll-button, .profile-button),
+.home-workspace .top-actions :is(#nova-toggle, .nova-history-toggle, .nova-handoff-button, .toolbar-support, .profile-button),
 .home-workspace #nova-history button {
   transform: none;
 }
@@ -103,29 +103,28 @@
 .home-workspace #nova-toggle,
 .home-workspace .nova-history-toggle,
 .home-workspace .nova-handoff-button,
-.home-workspace .top-actions > .auth-enroll-button {
+.home-workspace .toolbar-support {
   border-color: #ccc9df;
   color: #332953;
   background: rgb(253 252 255 / 82%);
   box-shadow: var(--surface-highlight);
 }
-.home-workspace .top-actions :is(#nova-toggle, .nova-history-toggle, .nova-handoff-button, .auth-enroll-button, .profile-button) {
+.home-workspace .top-actions :is(#nova-toggle, .nova-history-toggle, .nova-handoff-button, .toolbar-support, .profile-button) {
   min-height: 38px;
   height: 38px;
 }
-.home-workspace .top-actions :is(.auth-enroll-button, .profile-button) {
+.home-workspace .top-actions :is(.toolbar-support, .profile-button) {
   width: 38px;
   margin-inline-start: 0;
 }
-.home-workspace .top-actions > .auth-enroll-button { border: 1px solid #ccc9df; }
-.home-workspace #nova-toggle > span { color: inherit; margin-inline-end: 0; }
-.home-workspace :is(#nova-toggle, .nova-history-toggle, .top-actions > .auth-enroll-button):hover:not(:disabled),
+.home-workspace .toolbar-support { border: 1px solid #ccc9df; }
+.home-workspace :is(#nova-toggle, .nova-history-toggle, .toolbar-support):hover:not(:disabled),
 .home-workspace .nova-history-toggle[aria-expanded="true"] {
   border-color: #b9abd7;
   background: #ece6f8;
   color: #32204f;
 }
-.home-workspace .top-actions :is(#nova-toggle, .nova-history-toggle, .auth-enroll-button):not(:disabled):active {
+.home-workspace .top-actions :is(#nova-toggle, .nova-history-toggle, .toolbar-support):not(:disabled):active {
   background: #e1d7f1;
   box-shadow: inset 0 1px rgb(76 49 124 / 12%);
 }
@@ -168,12 +167,12 @@
 
 @supports (backdrop-filter: blur(1px)) {
   @media (prefers-reduced-transparency: no-preference) and (forced-colors: none) {
-    .home-workspace .top-actions :is(#nova-toggle, .nova-history-toggle:not([aria-expanded="true"]), .auth-enroll-button):not(:hover):not(:active) {
+    .home-workspace .top-actions :is(#nova-toggle, .nova-history-toggle:not([aria-expanded="true"]), .toolbar-support):not(:hover):not(:active) {
       background: linear-gradient(155deg, rgb(255 255 255 / 70%), rgb(247 243 255 / 38%));
       border-color: rgb(255 255 255 / 76%) rgb(129 106 172 / 32%) rgb(129 106 172 / 32%) rgb(255 255 255 / 65%);
       box-shadow: inset 0 1px rgb(255 255 255 / 83%), 0 1px 2px rgb(57 40 92 / 10%);
     }
-    .home-workspace .top-actions :is(#nova-toggle, .nova-history-toggle, .auth-enroll-button):not(:disabled):hover:not(:active) {
+    .home-workspace .top-actions :is(#nova-toggle, .nova-history-toggle, .toolbar-support):not(:disabled):hover:not(:active) {
       box-shadow: var(--control-highlight);
     }
     .home-workspace .top-actions .nova-handoff-button:not(:disabled):not(:hover) {
@@ -315,3 +314,83 @@
   }
   .home-workspace .nova-composer-area .agent-compose input:focus-visible { outline-color: Highlight; }
 }
+
+/* Shared shapes and popup surfaces for the NOVA toolbar. */
+.home-workspace .toolbar-popup-anchor { position:relative; display:inline-flex; align-items:center; }
+.home-workspace .toolbar-round,
+.home-workspace #nova-toggle {
+  display:inline-grid;
+  place-items:center;
+  flex:none;
+  width:38px;
+  height:38px;
+  min-height:38px;
+  padding:0;
+  border:1px solid #ccc9df;
+  border-radius:50%;
+}
+.home-workspace .toolbar-support[aria-disabled="true"] { cursor:default; }
+.home-workspace .nova-history-chevron svg { display:block; width:14px; height:14px; }
+.home-workspace .toolbar-dropdown {
+  position:absolute;
+  z-index:70;
+  inset-block-start:calc(100% + 8px);
+  inset-inline-end:0;
+  display:grid;
+  gap:2px;
+  min-width:166px;
+  padding:6px;
+  border:1px solid #e0d9eb;
+  border-radius:14px;
+  background:#fcfaff;
+  box-shadow:inset 0 1px #fff, 0 8px 24px #30225022;
+}
+.home-workspace .toolbar-dropdown button {
+  display:flex;
+  align-items:center;
+  gap:10px;
+  min-height:38px;
+  padding:8px 12px;
+  border:0;
+  border-radius:9px;
+  background:transparent;
+  color:#382e50;
+  font-size:13px;
+  font-weight:500;
+  text-align:start;
+  white-space:nowrap;
+}
+.home-workspace .toolbar-dropdown button svg { width:17px; height:17px; }
+.home-workspace .toolbar-dropdown button:hover:not(:disabled),
+.home-workspace .toolbar-dropdown button:focus-visible { background:#efe9f7; }
+.home-workspace .toolbar-dropdown .toolbar-logout { color:#ab3547; }
+.home-workspace .toolbar-dropdown .toolbar-logout:is(:hover,:focus-visible) { background:#f9eaed; }
+.home-workspace .toolbar-popup-anchor #nova-history {
+  position:absolute;
+  inset:auto 0 auto auto;
+  inset-block-start:calc(100% + 8px);
+  display:flex;
+  flex-direction:column;
+  align-items:stretch;
+  overflow:hidden;
+  width:min(294px, calc(100vw - 32px));
+  max-width:none;
+}
+.home-workspace #nova-history .nova-history-actions { flex:none; justify-content:flex-start; }
+.home-workspace #nova-history .history-dismiss {
+  display:grid;
+  place-items:center;
+  width:30px;
+  min-height:30px;
+  padding:0;
+  border:0;
+  border-radius:50%;
+  background:transparent;
+  color:#574969;
+}
+.home-workspace #nova-history .history-dismiss:hover { background:#ede6f8; }
+.home-workspace #nova-history .history-dismiss svg { width:16px; height:16px; }
+.home-workspace #nova-history .nova-history-actions strong { color:#382e50; font-size:14px; }
+.home-workspace #nova-history .nova-history-close-all { margin-inline-start:auto; font-size:12px; }
+.home-workspace #nova-history .nova-conversation-list { overflow-y:auto; min-height:0; }
+.home-workspace #nova-history .history-empty { margin:12px auto; font-size:13px; color:#655873; }

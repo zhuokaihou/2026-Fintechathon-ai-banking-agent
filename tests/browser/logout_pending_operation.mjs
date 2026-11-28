@@ -49,7 +49,7 @@ async function logIn(page) {
   await page.getByLabel('手机号', { exact: true }).fill(user.phone);
   await page.getByLabel('密码', { exact: true }).fill('sample-password');
   await page.getByRole('button', { name: '登录 NOVA', exact: true }).click();
-  await page.getByRole('button', { name: '退出登录', exact: true }).waitFor();
+  await page.getByRole('button', { name: '账户菜单', exact: true }).waitFor();
 }
 
 async function withBank(browser, chat = false) {
@@ -115,6 +115,7 @@ async function withBank(browser, chat = false) {
 async function startLogout(bank) {
   const cleanup = bank.page.waitForRequest(request =>
     request.url().endsWith(conversationPath) && request.method() === 'POST');
+  await bank.page.getByRole('button', { name: '账户菜单', exact: true }).click();
   await bank.page.getByRole('button', { name: '退出登录', exact: true }).click();
   await cleanup;
 }
@@ -138,7 +139,8 @@ try {
     await page.getByRole('button', { name: '登录 NOVA', exact: true }).waitFor();
     await logIn(page);
     if (chat) {
-      await page.getByRole('button', { name: /新建\/历史对话/ }).click();
+      await page.getByRole('button', { name: '对话', exact: true }).click();
+      await page.getByRole('button', { name: '查看历史对话', exact: true }).click();
       await page.getByRole('button', { name: conversation.title, exact: true }).click();
     } else {
       await page.getByRole('button', { name: '转账与收款', exact: true }).click();
@@ -163,7 +165,7 @@ try {
   await afterResponse(second.page);
   assert.equal(await currentToken(second.page), newToken);
   assert.notEqual(await second.page.evaluate(() => localStorage.getItem('nova-next-conversation:TEST')), 'old-cleanup-result');
-  await second.page.getByRole('button', { name: '退出登录', exact: true }).waitFor();
+  await second.page.getByRole('button', { name: '账户菜单', exact: true }).waitFor();
   console.log('Pending logout stopped transfer submission and preserved a renewed login and its conversation selection.');
 } finally {
   await browser.close();

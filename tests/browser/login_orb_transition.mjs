@@ -126,6 +126,7 @@ try{
    await page.getByText('这是一条既有消息',{exact:true}).waitFor();
    assert.equal(creates,0);
    const logout=page.getByRole('button',{name:'退出登录'});
+   await page.getByRole('button',{name:'账户菜单'}).click();
    await logout.click();
    await page.locator('.login-form').waitFor();
    assert.equal(creates,1);
@@ -138,11 +139,13 @@ try{
     assert.equal(creates,1);
    }
    await loginAgain();
+   await page.getByRole('button',{name:'账户菜单'}).click();
    await logout.click();
    await page.locator('.login-form').waitFor();
    assert.equal(creates,1);
    await loginAgain();
-   await page.getByRole('button',{name:/新建\/历史对话/}).click();
+   await page.getByRole('button',{name:'对话',exact:true}).click();
+   await page.getByRole('button',{name:'查看历史对话',exact:true}).click();
    await page.getByRole('button',{name:'既有会话',exact:true}).click();
    await page.getByText('这是一条既有消息',{exact:true}).waitFor();
   }

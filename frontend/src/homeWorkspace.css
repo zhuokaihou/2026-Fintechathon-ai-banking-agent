@@ -513,18 +513,6 @@
     view-transition-name:home-controls;
     gap:10px
   }
-  .home-workspace #nova-toggle {
-    display:grid;
-    place-items:center;
-    width:108px;
-    height:40px;
-    padding:0 12px;
-    border:1px solid transparent;
-    border-radius:999px;
-    font-size:12px;
-    line-height:1.25;
-    white-space:nowrap
-  }
   .home-workspace .top-actions>.icon-button {
     position:static;
     display:grid;
@@ -927,11 +915,6 @@
 
 /* Restore the original overview palette and compact header controls. */
 .financial-overview .asset-summary-hero::after {content:'';position:absolute;z-index:-1;width:280px;height:280px;right:-120px;bottom:-150px;border:1px solid #ffffff38;border-radius:50%;box-shadow:0 0 0 38px #ffffff08,0 0 0 76px #ffffff08;pointer-events:none}
-.home-workspace .top-actions>.auth-enroll-button {display:grid;flex-shrink:0}
-@media(max-width:640px) {
-  .home-workspace #nova-toggle {width:90px;font-size:12px;padding:8px}
-  .home-workspace #nova-toggle>span {font-size:14px}
-}
 
 /* Shared destination colors: the same function keeps the same visual cue. */
 .home-workspace {--destination-home:#5143b7;--destination-cards:#2458cc;--destination-insights:#ad490d;--destination-wealth:#7135bb;--destination-transfer:#087b87;--destination-subscriptions:#b52169;--destination-services:#287544}
@@ -1012,18 +995,15 @@
   .home-workspace.nova-docked .agent-panel > .agent-head > div { display:none; }
   .home-workspace.nova-open .top-actions { top:calc((var(--nova-head-height) - 40px) / 2); }
   .home-workspace.nova-workbench-covered .bank-topbar { min-height:var(--nova-head-height); padding-block:10px; }
-  .home-workspace.nova-docked .nova-header-slot .nova-conversation-nav { top:58px; }
   .home-workspace .agent-panel {
     transition:width var(--nova-panel-transition),border-radius var(--nova-panel-transition);
   }
   .home-workspace .bank-topbar { transition:background-color 100ms ease,border-color 100ms ease; }
   .home-workspace.nova-mode-changing .bank-topbar { background-color:transparent; border-color:transparent; }
   .home-workspace .bank-topbar > div:first-child,
-  .home-workspace .agent-head > div,
-  .home-workspace .nova-toggle-label { transition:opacity 140ms ease-out; }
+  .home-workspace .agent-head > div { transition:opacity 140ms ease-out; }
   .home-workspace.nova-mode-changing .bank-topbar > div:first-child,
-  .home-workspace.nova-mode-changing .agent-head > div,
-  .home-workspace.nova-mode-changing .nova-toggle-label { opacity:0; pointer-events:none; transition-duration:100ms; }
+  .home-workspace.nova-mode-changing .agent-head > div { opacity:0; pointer-events:none; transition-duration:100ms; }
   .home-workspace .agent-panel > .agent-head {
     position:relative;
     z-index:12;
@@ -1060,16 +1040,6 @@
     .home-workspace .agent-panel > .agent-head { background:Canvas; border-color:CanvasText; }
   }
 }
-@media(min-width:1101px) and (max-width:1660px) {
-  .home-workspace.nova-docked .top-actions { right:12px; gap:5px; }
-  .home-workspace.nova-docked .nova-header-slot { gap:5px; }
-  .home-workspace.nova-docked .nova-header-slot .nova-handoff-button { padding-inline:7px; }
-  .home-workspace.nova-docked .nova-header-slot .nova-history-toggle { padding-inline:6px; gap:3px; }
-  .home-workspace.nova-docked .top-actions #nova-toggle { width:86px; padding-inline:6px; }
-  .home-workspace.nova-docked .top-actions :is(.auth-enroll-button,.profile-button) { width:32px; height:32px; min-height:32px; }
-  .home-workspace.nova-docked .nova-header-slot .nova-conversation-nav { right:147px; max-width:calc(var(--home-agent) - 160px); }
-}
-
 /* Shared footer: suggestions precede the composer, whose bottom stays stable. */
 .home-workspace .nova-composer-area { flex:none; display:flex; flex-direction:column; gap:8px; width:100%; max-width:844px; margin:0 auto; padding:0 20px 20px; min-height:0; }
 .home-workspace .nova-composer-area .agent-controls,
@@ -1206,14 +1176,8 @@
   outline-offset:-2px;
 }
 @media(min-width:1101px) {
-  .home-workspace .bank-topbar:has(#nova-history) { z-index:45; }
-  .home-workspace .nova-header-slot { position:relative; }
-  .home-workspace .nova-header-slot #nova-history {
-    position:absolute;
-    inset:auto 0 auto auto;
-    inset-block-start:calc(100% + 8px);
-    width:min(294px, calc(100vw - 32px));
-  }
+  .home-workspace .bank-topbar:has(.toolbar-dropdown, #nova-history) { z-index:45; }
+
 }
 @media (forced-colors:active) {
   .home-workspace .agent-panel.has-conversation .agent-compose,

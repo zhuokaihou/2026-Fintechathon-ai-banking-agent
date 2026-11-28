@@ -18,6 +18,7 @@ import ContactManager from './components/ContactManager';
 import AddContactForm from './components/AddContactForm';
 import AssetSummaryCard from './components/AssetSummary';
 import {useAssetSummary} from './components/AssetSummary/useAssetSummary';
+import { AccountMenu, ToolbarIcon } from './components/ToolbarControls';
 import NovaChat from './components/NovaChat';
 import LoginPage from './components/LoginPage';
 import { NOVA_ORB_BODY_RATIO } from './components/NovaMascot';
@@ -1159,6 +1160,8 @@ function App() {
     </div>
   );
 
+  const novaIsOpen = desktopLayout ? novaExpanded : agentOpen;
+  const novaToggleLabel = novaIsOpen ? '收起NOVA' : '展开NOVA';
   const visibleReference = agentModeDirection === 'collapsing' ? collapseReference : referenceContext;
   return <main className={`app prototype-app home-workspace${agentOpen ? ' nova-open' : ''}${novaExpanded ? ' nova-expanded' : ' nova-docked'}${agentModeDirection ? ' nova-mode-changing' : ''}${workbenchCovered ? ' nova-workbench-covered' : ''}`}>
     {!workbenchCovered&&<WorkspaceScrollbar/>}
@@ -1179,11 +1182,14 @@ function App() {
           <div><BeijingClock /><h1 className="workspace-label" id="workspace-title" tabIndex={-1}>{desktopLayout && workbenchCovered ? 'NOVA 银行智能体' : appView === 'thirdParty' ? '生活服务' : ({home:'财务概览',transfer:'转账与收款',insights:'账单洞察',cards:'卡片管理',subscriptions:'订阅管理',wealth:'理财',audit:'操作记录'} as Record<BankingSection,string>)[bankingSection]}</h1>{desktopLayout && workbenchCovered && visibleReference && <small className="nova-reference-context">参考工作台：{visibleReference}</small>}</div>
           <div className="top-actions">
             <div className="nova-header-slot" ref={setNovaControls} />
-            <button id="nova-toggle" className="agent-button" aria-expanded={desktopLayout ? novaExpanded : agentOpen} aria-controls="nova-panel" onClick={switchAgentMode}>
-              <span className="nova-toggle-label">{(desktopLayout ? novaExpanded : agentOpen) ? '收起 NOVA' : '展开 NOVA'}</span>
+            <button type="button" className="toolbar-round toolbar-support" aria-disabled="true"
+              aria-label="人工客服" title="人工客服"><ToolbarIcon name="headset" /></button>
+            <button id="nova-toggle" className="toolbar-round" type="button" aria-expanded={novaIsOpen}
+              aria-controls="nova-panel" aria-label={novaToggleLabel} title={novaToggleLabel} onClick={switchAgentMode}>
+              <ToolbarIcon name={novaIsOpen ? 'collapse' : 'expand'} />
             </button>
-            <button className="icon-button auth-enroll-button" disabled={isActing} onClick={openEnroll} aria-label={totpEnabled ? '已绑定验证器' : '绑定验证器'} title={totpEnabled ? '已绑定验证器' : '绑定验证器'}>⌾</button>
-            <button className="profile-button" onClick={signOut} title="退出登录" aria-label="退出登录">{user.name.slice(0,1)}</button>
+            <AccountMenu key={user.user_id} name={user.name} bound={totpEnabled} busy={isActing}
+              onEnroll={openEnroll} onLogout={signOut} />
           </div>
         </header>
         <SecurityNotice userId={user.user_id} />
