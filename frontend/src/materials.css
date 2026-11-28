@@ -317,6 +317,11 @@
 
 /* Shared shapes and popup surfaces for the NOVA toolbar. */
 .home-workspace .toolbar-popup-anchor { position:relative; display:inline-flex; align-items:center; }
+/* 这些圆形按钮在 hover 时背景由渐变切成纯色；渐变无法插值，background 过渡会先经过一帧透明，
+   鼠标移上去像闪一下。只过渡阴影与配色，背景切换即刻生效。 */
+.home-workspace .top-actions :is(#nova-toggle, .nova-history-toggle, .nova-handoff-button, .toolbar-support, .profile-button) {
+  transition: box-shadow .18s ease, color .18s ease, border-color .18s ease;
+}
 .home-workspace .toolbar-round,
 .home-workspace #nova-toggle {
   display:inline-grid;
