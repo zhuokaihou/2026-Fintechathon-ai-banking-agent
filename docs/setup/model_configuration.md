@@ -25,7 +25,7 @@ LLM_API_KEY=替换为你的密钥
 | LLM_MAX_TOKENS | 4096 | 默认输出上限；业务可指定更低上限 |
 | LLM_TEMPERATURE | 0 | 文本生成默认值；结构化提取默认固定为 0 |
 
-`LLM_MODE=offline` 全局禁止外部模型调用，即使配置了真实密钥；离线启动和本地解析不检查未使用的服务商地址/模型。`LLM_MODE=model` 强制使用模型，缺少密钥时在启动阶段返回明确配置错误。auto 仅根据密钥是否存在/是否为占位值决定启用，密钥是否被服务商接受由实际请求判断。
+`LLM_MODE=offline` 全局禁止外部模型调用，即使配置了真实密钥。`LLM_MODE=model` 强制使用模型，缺少密钥时在启动阶段返回明确配置错误。auto 仅根据密钥是否存在/是否为占位值决定启用，密钥是否被服务商接受由实际请求判断。
 
 其他兼容服务在同一处配置：
 
@@ -42,11 +42,7 @@ LLM_MODEL=该服务支持的模型名
 
 源码运行在 `backend.app` 导入时自动加载项目根目录 `.env`，不依赖当前工作目录；已存在的进程环境变量优先。Docker 继续通过 compose 的 `env_file` 注入同一文件，容器不需要复制密钥文件。
 
-修改配置后重启本地后端。Docker 需重新创建容器以更新 `env_file`：
-
-```bash
-docker compose up -d --build --force-recreate backend
-```
+修改配置后重启本地后端。Docker 部署重新运行 `start_bank.cmd`（Windows）或 `bash scripts/start_bank.sh`（Linux、macOS），沿用本机 Compose 配置重新创建服务。
 
 共享 HTTP 客户端在应用退出时等待在途请求结束后关闭，关闭期间不接收新模型请求；启动失败或后台任务异常也执行连接清理。不热加载配置文件；运行期修改 `.env` 必须重启。连接池创建后，如进程中修改超时或连接数，返回 MODEL_CONFIGURATION_CHANGED，避免关闭其他请求使用中的连接；需重启应用，或由服务管理者在请求结束后显式关闭再重新创建连接池。密钥不进入前端、日志或版本库。
 
@@ -54,11 +50,11 @@ docker compose up -d --build --force-recreate backend
 
 1. 将正在使用的密钥、服务根地址、模型名整体移到 `LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL`。
 2. 删除 `TRANSFER_MODEL_*`、`WEALTH_MODEL_*`、`BILL_MODEL_*`，以及各业务 `*_NLU_MODE`。全局超时改为 `LLM_TIMEOUT`。
-3. 全局设置 `LLM_MODE=auto`（或需要离线时设为 offline），重启后端。
+3. 全局设置 `LLM_MODE=auto`，重启后端。
 
 有效 `LLM_API_KEY` 始终优先。没有有效全局密钥时，为兼容现有开发配置，依次选择 TRANSFER_MODEL、WEALTH_MODEL、BILL_MODEL 中第一组有效密钥，所有业务共用这组配置，并输出不含凭据的弃用提示。优先使用该组地址，缺省时仅继承明确配置的 `LLM_BASE_URL`；没有地址时报告 MODEL_CONFIGURATION_MISSING，不猜测旧密钥所属服务商。模型优先使用该组名称，仅在使用全局地址或地址与全局一致时继承 `LLM_MODEL`；明确的 DeepSeek 地址可使用默认模型，其余地址必须指定模型。不会读取另一旧业务组的地址/模型。已有 `.env` 中的旧 `LLM_BASE_URL`/`LLM_MODEL` 如与实际服务不符，迁移时须一并替换。
 
-旧 `TRANSFER_NLU_MODE`、`BILL_NLU_MODE`、`WEALTH_NLU_MODE` 和模块专用超时不再生效，避免旧模板的 offline 开关阻止全局自动启用。`agent/config/agent_config.yaml` 不再维护第二套模型配置。
+旧 `TRANSFER_NLU_MODE`、`BILL_NLU_MODE`、`WEALTH_NLU_MODE` 和模块专用超时不再生效。`agent/config/agent_config.yaml` 不再维护第二套模型配置。
 
 ## 新功能调用方式
 
@@ -85,7 +81,7 @@ result = await llm.generate_text(
 text = result.data
 ```
 
-上述示例位于异步函数内。业务模块通过 `get_mode()` 判断是否走自己的离线实现。`result.evidence` 仅包含 provider、model、白名单整数 token 统计和 live 标记，不保存输入、凭据或服务商原始响应。Agent 的源码导入入口沿用现有 backend 包；Docker 后端内使用 `app.services.ai.llm` 或相对导入，避免重复导入两套客户端。
+上述示例位于异步函数内。`get_mode()` 返回外部模型的调用状态。`result.evidence` 仅包含 provider、model、白名单整数 token 统计和 live 标记，不保存输入、凭据或服务商原始响应。源码与 Docker 后端均使用 `backend.app.services.ai.llm`，包内模块也可使用相对导入。
 
 统一接口负责通信、并发、总超时、JSON 解析和结构校验；业务仍负责提示词、最小必要上下文、金额原文、产品引用及事实一致性校验。转账不发送银行凭据、余额或历史流水；账单报告仍由服务端统计；理财保留原有最小上下文和来源校验。
 
@@ -95,7 +91,7 @@ text = result.data
 
 NOVA通过当前能力目录和工具注册表提供查询及受控任务准备，详见 `backend/app/services/ai/capability_catalog.py` 与 `nova.py`。不同阶段只暴露允许的工具；模型不能替代可信界面的交易授权。
 
-业务工具发送查询所需的本人事实：脱敏账户与账单、本人日历事件、模拟店铺商品和本人订单。金额为整数分，日历使用user_calendar，店铺使用simulated_merchant；登录凭据、服务端ToolContext和订单客户ID字段不发送给模型。无模型时NOVA明确提示启用模型，不通过关键词规则猜测用户意图；模型启用后的调用失败不会伪装成离线成功。
+业务工具发送查询所需的本人事实：脱敏账户与账单、本人日历事件、模拟店铺商品和本人订单。金额为整数分，日历使用user_calendar，店铺使用simulated_merchant；登录凭据、服务端ToolContext和订单客户ID字段不发送给模型。NOVA 的自然语言请求需要可用模型；调用失败时，界面提示核对配置或重试。
 
 停止原因length会记录实际预算及completion_tokens，并提示回答超出输出限制；其他中断保留白名单原因，不记录提示词、外部响应正文或密钥。截断工具参数不会执行。
 
@@ -105,11 +101,11 @@ NOVA通过当前能力目录和工具注册表提供查询及受控任务准备�
 
 统一错误 `LLMError.code` 包括 MODEL_DISABLED、MODEL_CONFIGURATION_MISSING/INVALID/CHANGED、MODEL_CLOSING、MODEL_REQUEST_INVALID、MODEL_TIMEOUT、MODEL_NETWORK_ERROR、MODEL_HTTP_状态码、MODEL_RESPONSE_INVALID、MODEL_OUTPUT_INCOMPLETE、MODEL_SCHEMA_INVALID。非法消息、schema、token 上限或 temperature 在发请求前拒绝。异常只暴露稳定错误码，不输出外部错误正文或密钥，不自动重试请求。
 
-转账失败返回理解错误，不生成或执行交易；理财失败返回 model_unavailable；账单保留有限离线回退并明确标记 fallback。不会把离线结果伪装成模型成功。模型不接收确认、授权或银行执行入口。
+独立的只读账单接口 `POST /api/v1/bills/messages` 有自己的参数解析逻辑。关闭模型调用时，它可用本地解析处理支持的查询，返回 `mode=offline`；模型提取失败后采用本地结果时返回 `mode=fallback`。NOVA 对话的任务规划和工具选择由模型完成。
 
 ```bash
 .venv/bin/python -m pytest tests/unit/test_llm_service.py tests/unit/test_ai_understanding.py tests/integration/test_ai_conversation.py tests/integration/test_bills.py -q
 .venv/bin/python -m pytest tests -q
 ```
 
-默认回归隔离真实模型凭据并关闭网络模型调用，协议验证使用 MockTransport。pytest 在读取 `.env` 前将真实联调开关默认为关闭，避免文件中的旧开关自动启用付费请求。真实模型验收需在运行 pytest 前通过进程环境显式开启原有 WEALTH_LIVE_TEST / WEALTH_SEMANTIC_LIVE / WEALTH_WORKSPACE_LIVE，在隔离数据库执行，不以离线或 mock 结果替代真实验收。
+默认回归隔离真实模型凭据并关闭网络模型调用，协议验证使用 MockTransport。pytest 在读取 `.env` 前将真实联调开关默认为关闭，避免文件中的旧开关自动启用付费请求。真实模型验收需在运行 pytest 前通过进程环境显式开启原有 WEALTH_LIVE_TEST / WEALTH_SEMANTIC_LIVE / WEALTH_WORKSPACE_LIVE，在隔离数据库执行。

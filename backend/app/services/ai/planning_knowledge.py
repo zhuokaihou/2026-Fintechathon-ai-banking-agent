@@ -9,7 +9,7 @@ from . import debug_trace
 from ..bank.nova_conversations import redact
 
 KNOWLEDGE_PATH = Path(__file__).resolve().parents[2] / 'knowledge' / 'wealth_planning.md'
-KNOWLEDGE_SHA256 = 'f8d59c60ccc92065b220e967e80eab6eebce31c61c12a63a486a317404c84c22'
+KNOWLEDGE_SHA256 = '16fb528b7acf42d8f06fcca9caf21338277c421c11da59606d938f3cf42633b6'
 START_LINK = '[一键进入理财规划](#nova-start-wealth-planning)'
 UNAVAILABLE = '知识库和当前已授权的本地资料未覆盖这一点，我无法据此补充说明。'
 

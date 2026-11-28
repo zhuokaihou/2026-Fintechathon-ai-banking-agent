@@ -4,7 +4,7 @@ NOVA 使用 SenseVoice 在本地 CPU 服务中把录音转成文字。文字模�
 
 ## 默认部署与使用
 
-已有 `.env` 和数据库原样保留。Windows 双击根目录 `start_bank.cmd`，或执行 `powershell -NoProfile -File scripts/start_bank.ps1`；Linux/macOS 执行 `bash scripts/start_bank.sh`。两者会构建现有银行前后端和独立 `sensevoice` CPU 服务，语音转写无需GPU或额外语音API密钥；发送后的自然语言理解与任务规划仍须按[部署说明](deployment.md)配置DeepSeek API。首次构建需要访问 Docker Hub、GitHub、PyTorch CPU wheel 源及 PyPI；首次模型下载需要访问 Hugging Face。模型缓存到独立命名卷，之后复用，不进入 Git。首次准备不能承诺半小时或离线完成。
+已有 `.env` 和数据库原样保留。Windows 双击根目录 `start_bank.cmd`，或执行 `powershell -NoProfile -File scripts/start_bank.ps1`；Linux/macOS 执行 `bash scripts/start_bank.sh`。两者会构建现有银行前后端和独立 `sensevoice` CPU 服务，语音转写无需GPU或额外语音API密钥；发送后的自然语言理解与任务规划仍须按[部署说明](deployment.md)配置DeepSeek API。首次构建需要访问 Docker Hub、GitHub、PyTorch CPU wheel 源及 PyPI；首次模型下载需要访问 Hugging Face。模型缓存在独立命名卷中，后续启动复用该卷。
 
 进入 `http://localhost:3000`，登录后打开 NOVA。模型首次下载／加载时显示提示，可继续打字，准备好后点击“重试语音”。点击麦克风开始录音，再次点击结束；最长45秒、4MB。中文、粤语、英文、日文、韩文由模型自动识别。没有声音、格式错误、过长、服务忙或超时会明确提示，不发送对话。原输入不会被清空，超出输入框2000字限制时拒绝追加，不截断金额或代码。
 
@@ -38,7 +38,7 @@ docker compose -f docker-compose.yml restart sensevoice
 ## 版本、数据与隔离
 
 - 复用官方 [SenseVoice](https://github.com/QwenAudio/SenseVoice) 模型实现，源码固定为 `586bbdb2b052f4fe19322581825228b6810a9fb3`；其MIT许可证保留在镜像及 `services/sensevoice/UPSTREAM_LICENSE.txt`。本项目的 `server.py` 是有界上传／就绪／内存解码适配，不是自行训练的识别模型。
-- `FunAudioLLM/SenseVoiceSmall` 模型固定为 `3847d57b6bdf2dd8875cb1508d2af43d80a16bf7`，来自官方模型库；模型许可按该版本模型卡单独适用。模型权重不提交、不混入基金离线包。
+- `FunAudioLLM/SenseVoiceSmall` 模型固定为 `3847d57b6bdf2dd8875cb1508d2af43d80a16bf7`，来自官方模型库；模型许可按该版本模型卡单独适用。模型权重由语音服务下载并缓存。
 - CPU镜像固定基础镜像digest、torch／torchaudio匹配CPU版本及 `requirements.lock`。不采用上游CUDA基础镜像，也不直接解析其浮动requirements；锁定FunASR并注册固定源码，禁用模型仓库在运行时安装requirements或导入未固定的远程代码。只支持已验证的平台，其他CPU架构首次需自行验证依赖wheel可用性。
 - 录音仅经浏览器→本人银行代理→内部本地识别服务处理，不提交外部识别API。音频不落盘，转写接口不持久保存音频或文字，不记录音频／转写正文日志。用户手动发送后，文字才进入原NOVA聊天保存及模型处理流程。银行既有访问审计仅记录路由、状态与耗时，不记录音频body。
 - 独立模型缓存卷及运行环境，不导入银行数据库或密钥。CPU默认2线程；没有将官方GPU吞吐数据冒充本机性能。部署与实测范围见本期验证记录。

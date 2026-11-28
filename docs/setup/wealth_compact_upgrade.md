@@ -1,39 +1,26 @@
-# 固定基金池与旧PostgreSQL升级
+# 固定基金池与旧 PostgreSQL 升级
 
 ## 当前范围
 
-当前真实基金806只：债券242、混合501、权益63。2026-10-17按用户授权永久排除原900池中任一周期均无数值夏普的94只，含历史数据库和备份；其他原始统计为旧基线。原三类4093/8444/1041按比例缩减，优先保留现有账务和正式证据样本，再按已有NAV覆盖及固定SHA256排序补足；不按未来收益选品，不改变风险或配置算法。精确清单为`config/wealth/compact_pool.json`。19个模拟银行定义、原银行模块和模拟快赎保留。运行时仍核对风险、报价、现金、窗口、额度及授权。
+固定基金池收录 806 只基金，其中债券类 242 只、混合类 501 只、权益类 63 只。产品目录另含 19 个模拟银行产品定义。基金代码和分类见[固定基金清单](../../config/wealth/compact_pool.json)。
 
-理财订单查询、撤单页面已移除；后台成交记录继续关联持仓、流水、幂等和审计。不是删除交易事实。商户订单不在删除范围。
+## 升级步骤
 
-## 队友怎么升级
+1. 更新源码，保留原部署的 `.env`、数据库卷和 Compose 覆盖配置。在仓库根目录运行 `start_bank.cmd`（Windows）或 `bash scripts/start_bank.sh`（Linux、macOS）。
+2. 后端在改表前按基金池版本和数据库连接标识检查备份。首次为该组合升级时，PostgreSQL 使用 `pg_dump`，文件保存在 `.deps/upgrade_backups/<pool-version>-<connection-id>.dump`。已有 SQLite 文件通过 SQLite backup API 备份为同目录的 `.db`。同一组合再次启动时复用已有备份。
+3. 后端校验并安装 `data/wealth/wealth-compact-806-v1.zip`。退役资料保存在 `.deps/upgrade_backups/retired_material/`。目录升级补齐产品、净值及规则，为已有有效借记账户绑定理财资料。
+4. 启动器显示 `Ready` 后，用原账号登录，核对账户余额、卡片和理财持仓。在服务健康页确认 `portfolio_ready` 为 `true`。[部署说明](deployment.md)
 
-1. 保存已有改动，取得本次代码。保留自己的`.env`、数据库卷、用户与账户，不复制开发者的SQLite库或私有覆盖文件。
-2. 启动Docker Desktop，在源码根目录执行`start_bank.cmd`（PowerShell：`powershell -NoProfile -File scripts/start_bank.ps1`）。启动器保留原Compose项目名与PostgreSQL卷，重建前后端。
-3. 后端在改表前使用`pg_dump`生成持久备份；SQLite本地覆盖使用SQLite backup API。路径为`.deps/upgrade_backups/<pool-version>-<connection-id>.dump`或`.db`。备份失败则停止，不继续结构升级。备份不提交GitHub。
-4. 安装随源码提供的`data/wealth/wealth-compact-806-v1.zip`，校验ZIP、公开配置和快照；不再下载旧全池Release，不联网采集。旧活动快照移入`upgrade_backups/retired_material`回滚备份。
-5. 补齐缺表、MFA和卡片新增字段，导入新版本资料；为有效既有借记账户绑定比赛理财context，理财升级不另建用户或账户、不发钱、不代答问卷、不授予MFA。
-6. 自动删除池外且没有成交/持仓关联的基金目录、版本、NAV、研究条目、专属知识条目和缓存。原库已有卡片、联系人、订阅、转账、账单、店铺、日历和账务记录保留。
-7. 等待Ready后访问`http://localhost:3000/`，登录原账号。检查姓名、原卡片、账户余额、理财806产品接线及本人评估/授权。API文档为`http://localhost:3000/docs`。
+Compose 默认启用 `WEALTH_CATALOG_AUTO_UPGRADE=true`。本机直接运行后端时需配置此开关，并安装与数据库兼容的备份工具。
 
-Docker环境自动设置`WEALTH_CATALOG_AUTO_UPGRADE=true`。原生Python环境需要安装依赖、提供备份工具，并显式配置该开关。固定资料安装器本身不改数据库，启动时的银行升级才修改数据库。运行配置中的DATABASE_URL不被升级器改写。
+Compose 模板默认设置 `BANK_LOCAL_TEST_MODE=true` 并放开两项问卷次数限制。在该模式下，可分别用 `WEALTH_TEST_DISABLE_ASSESSMENT_DAILY_LIMIT` 和 `WEALTH_TEST_DISABLE_ASSESSMENT_YEAR_LIMIT` 控制是否放开问卷次数。两项均为 `false` 时，每人按北京时间每个自然日最多提交 2 次评估，滚动 365 天内最多提交 8 次。
 
-本机已于2026-10-25将整套应用账本统一到默认PostgreSQL库`banking_agent`，不再通过私有覆盖文件选择`bank_local_wealth_20261017`。该历史库是10月17日银行与理财合并后的全业务账本，不仅包含理财。历史合并口径及SQLite备份见`docs/validation/postgres_cutover_20261017.md`；本次统一、全表核验和备份位置见`docs/validation/database_unification_20261025.md`。本机凭据保存在不提交的`.env`中，队友继续使用自己的数据库及正常增量升级。
+## 账务保护
 
-本项目模拟测试环境的Compose及`.env.example`默认启用`BANK_LOCAL_TEST_MODE=true`和两个`WEALTH_TEST_DISABLE_ASSESSMENT_*_LIMIT=true`，队友拉取后重建即可重复做理财问卷测试，无每日/滚动年度次数限制，不需要本机私有覆盖文件。已有`.env`若显式设了`BANK_LOCAL_TEST_MODE=false`，将其改为`true`；这类显式选择优先于Compose缺省值。需要普通2次/日、滚动年度8次限制时设为`false`。本人确认、MFA、风险和资金校验保持不变；此设置不解除其他业务自身的限额。
+- 目录升级在同一事务中校验受保护的既有业务数据。已有成交关联原产品版本，旧预览按新版本重新生成。
+- 池外基金若关联既有持仓或成交，升级会报告相关代码并回滚目录事务。可按报告核对该库需要保留的产品。没有账务关联的池外基金从活动目录与配套资料中清理。
+- 数据库备份、资料完整性或版本校验失败时，按后端日志核对连接、备份工具及资料包，再重新启动。
 
-## 保护与拒绝条件
+## 恢复与验证
 
-- 每次升级在同一事务内，对原非目录、非context业务表的全部已有行进行保护核对；只允许补建空理财画像及必要绑定。重复执行不重复建账户、发钱、下单或追加卡片。
-- 新版本目录不会覆盖旧成交的规则、价格或披露；已有成交仍指向原不可变产品版本。旧未提交预览必须按新版本重新生成。
-- 若队友持有或曾交易某个本轮池外基金，升级会明确列出具体代码并回滚目录事务，保留账务，不能把持仓清零或删掉历史成交。需要先核定该库的保留范围后再发布新清单；不承诺任意未知旧库都无条件升级。
-- 身份/手机号冲突、旧结构不完整、同版本资料冲突、备份或包校验失败会停止；不得清库、强行改等级或忽略校验。
-- 原数据库不因Git拉取自动变化；重建并启动新版后端时才执行升级。不会访问队友机器或修改其密码。当前测试库的U1等身份不导入队友库。
-
-## 恢复
-
-失败先停止backend/frontend，保留数据库卷和日志。目录事务失败不会修改余额；结构步骤可能已提交，不能仅切回旧镜像宣称完整回滚。必要时把备份恢复到另一个新数据库，先核对原数据，再由管理员切换；不要用恢复命令覆盖仍在写入的生产库。PostgreSQL使用兼容版本的`pg_restore`；SQLite使用生成的完整`.db`副本。备份与退役快照仅供恢复，不作为当前推荐资料。
-
-## 验收边界
-
-适配SQLite和PostgreSQL。实际证据见`docs/validation/wealth_compact_upgrade_20261017.md`。升级以旧PostgreSQL备份的隔离副本验证，卡片操作复用队友现有测试并增加已有锁卡、额度、状态版本保护；不能把开发者本机“页面能开”当作所有队友数据库都已验收。
+停止前后端并保留原数据库卷、备份和日志。需要恢复时，将 PostgreSQL 备份用兼容版本的 `pg_restore` 还原到独立数据库，或从 SQLite 的完整 `.db` 副本启动。核对账户、余额、持仓和流水后再切换连接。旧 PostgreSQL 账本副本的升级与重复执行结果见[固定基金池升级验证](../validation/wealth_compact_upgrade_20261017.md)。
