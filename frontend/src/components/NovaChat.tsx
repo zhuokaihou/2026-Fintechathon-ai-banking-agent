@@ -1025,18 +1025,35 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
         <div className="nova-messages" aria-live="polite">
           {!messages.some(entry => entry.role === 'assistant') && billActions.map(card => <NovaTaskSlot key={'bill:'+card.action_id} meta={metaFor('bill:'+card.action_id,card.title,'insights',card.status!=='pending')}><NovaBillCard key={card.action_id} card={card} disabled={busy || loadingConversation || queueBusy}
             onUpdated={updated => { if (billSession.current === updated.session_id) setBillActions(items => items.map(item => item.action_id === updated.action_id ? updated : item)); }} onActivity={onCardActivity} /></NovaTaskSlot>)}
-          {messages.map((entry, index) => <div key={`${entry.request_id || index}-${entry.role}-${index}`} className="nova-turn-entry">
+          {messages.map((entry, index) => {
+            const resultCards = entry.role === 'assistant'
+              ? billResults.filter(card => card.request_id === entry.request_id).sort((a, b) => (a.position ?? 0) - (b.position ?? 0))
+              : [];
+            const foldReply = resultCards.length > 0 && !entry.streaming;
+            const MessageContainer = foldReply ? 'details' : 'div';
+            return <div key={`${entry.request_id || index}-${entry.role}-${index}`} className="nova-turn-entry">
             {entry.role==='assistant'&&entry.request_id&&taskGraphs[entry.request_id]?.length?<NovaTaskGraph
               key={'space:'+entry.request_id} graphs={taskGraphs[entry.request_id]} streaming={entry.streaming}
               linkedCards={ids=>presentation.linkedCards(activeConversationId??'',ids)}
               onRevealCard={key=>presentation.revealCard(activeConversationId??'',key)}/>:null}
+            {resultCards.map(card=>
+              <ContentBoundary key={card.result_id} fallback={<section className="nova-bill-result">
+                <p role="alert">账单结果卡暂时无法显示。</p>
+                <p>{card.summary}</p>
+                <button type="button" className="secondary" onClick={() => onBillNavigate(card.target)}>到工作台查看最新数据</button>
+              </section>}>
+                <Suspense fallback={<p role="status">正在加载账单结果…</p>}>
+                  <NovaBillResults card={card} onNavigate={onBillNavigate}/>
+                </Suspense>
+              </ContentBoundary>)}
             {entry.sender === 'support' ? <div>
               <div className="nova-support-divider">已接入人工服务</div>
               <div className="nova-support-message">
               <img src="/support-avatar.jpg" width="44" height="44" alt="" />
               <div><small>人工客服{entry.staff_number}</small><p>{entry.content}</p></div>
               </div>
-            </div> : showNovaMessage(entry)&&<div className={`nova-message nova-${entry.role}`}>
+            </div> : showNovaMessage(entry)&&<MessageContainer className={`nova-message nova-${entry.role}`}>
+            {foldReply && <summary className="nova-bill-reply-toggle">查看详情</summary>}
             <small>{entry.role === 'user' ? '你' : 'NOVA'}</small>
             {entry.role === 'assistant' ? (entry.content ? (
               <NovaMarkdown content={entry.content} disabled={busy||loadingConversation||!!entry.streaming}
@@ -1060,17 +1077,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
               abstained: '尚无可核验的业务结果', blocked: '本次请求已停止处理',
             })[entry.details.grounding.status]}</small>}
             {visibleToolCalls(entry.details).map((call, callIndex) => <details key={callIndex}><summary>{TOOL_LABELS[call.name]}{!call.result.error ? '' : String(call.result.error).endsWith('_NO_CHANGE') ? '（无需修改）' : '（失败）'}</summary><p>{queryRecord(call)}</p></details>)}
-            </div>}
-            {entry.role==='assistant'&&billResults.filter(card=>card.request_id===entry.request_id).sort((a,b)=>(a.position??0)-(b.position??0)).map(card=>
-              <ContentBoundary key={card.result_id} fallback={<section className="nova-bill-result">
-                <p role="alert">账单结果卡暂时无法显示。</p>
-                <p>{card.summary}</p>
-                <button type="button" className="secondary" onClick={() => onBillNavigate(card.target)}>到工作台查看最新数据</button>
-              </section>}>
-                <Suspense fallback={<p role="status">正在加载账单结果…</p>}>
-                  <NovaBillResults card={card} onNavigate={onBillNavigate}/>
-                </Suspense>
-              </ContentBoundary>)}
+            </MessageContainer>}
             {entry.role==='assistant'&&wealthViews.filter(view=>view.request_id===entry.request_id).sort((a,b)=>a.position-b.position).map(view=>
               <ContentBoundary key={view.view_id} fallback={<section className="card">
                 <p role="alert">理财产品资料暂时无法显示。</p>
@@ -1139,7 +1146,8 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
             <div className="nova-wealth-timeline" aria-label="理财任务步骤">
             {wealthCards.filter(card=>positionFor('wealth:'+card.task_id,card.request_id)===index).map(card=><Suspense fallback={<p>正在读取理财任务…</p>} key={`${card.task_id}:${!!card.paused}:${card.draft_epoch??0}`}><NovaTaskSlot key={'wealth:'+card.task_id} meta={metaFor('wealth:'+card.task_id,'理财任务','wealth',!!card.closed||['assets','returns','detail','compare'].includes(card.command.kind))}><NovaWealthCard key={`${card.task_id}:${!!card.paused}:${card.draft_epoch??0}`} card={card} userId={userId} disabled={busy||loadingConversation} onUpdated={cards=>{if(wealthSession.current===card.nova_session_id)setWealthCards(cards);}} onActivity={onCardActivity}/></NovaTaskSlot></Suspense>)}
           </div>
-          </div>)}
+          </div>;
+          })}
           {error && <p className="nova-error" role="alert">{error}</p>}
           <div ref={bottom} />
         </div>

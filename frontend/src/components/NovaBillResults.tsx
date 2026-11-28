@@ -1,8 +1,10 @@
 import {lazy,Suspense,useState} from 'react';
 import type {NovaBillResult,BillResultTarget,BillResultMetric} from '../services/nova';
+import ExplanationPopover from './ExplanationPopover';
 import ContentBoundary from './ContentBoundary';
 import './novaBillResults.css';
 const ResultChart=lazy(()=>import('./NovaBillResultChart'));
+const SpendingChart=lazy(()=>import('./NovaSpendingChart'));
 export const billResultMoney=(value:number|null|undefined)=>value===null||value===undefined?'尚未核实':(value/100).toLocaleString('zh-CN',{style:'currency',currency:'CNY'});
 const time=(value:string)=>new Date(value).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
 const metricValue=(metric:BillResultMetric)=>metric.amount_fen===null?(metric.text??'尚未核实'):billResultMoney(metric.amount_fen);
@@ -19,7 +21,9 @@ export default function NovaBillResults({card,onNavigate}:{card:NovaBillResult;o
   <p className="bill-result-time">截至 {time(card.as_of)}（北京时间）</p>
   {!!card.metrics.length&&<Metrics items={card.metrics}/>}
   {card.charts.map((chart,index)=><ContentBoundary key={index} fallback={<p role="alert">图表暂时无法显示。</p>}>
-    <Suspense fallback={<p role="status">正在加载图表…</p>}><ResultChart chart={chart} onNavigate={onNavigate}/></Suspense>
+    <Suspense fallback={<p role="status">正在加载图表…</p>}>{card.kind==='analysis' && chart.type==='bar' && chart.series.length===1
+      ? <SpendingChart points={chart.series[0].points} onNavigate={onNavigate}/>
+      : <ResultChart chart={chart} onNavigate={onNavigate}/>}</Suspense>
   </ContentBoundary>)}
   {!!rows.length&&<div className="bill-result-rows">{rows.map((row,index)=><section key={index} className="bill-result-row">
     <div className="bill-result-row-head"><strong>{row.title}</strong>{row.badge&&<span className="bill-result-badge">{row.badge}</span>}</div>
@@ -31,7 +35,11 @@ export default function NovaBillResults({card,onNavigate}:{card:NovaBillResult;o
   {card.rows.length>5&&<button type="button" className="secondary" aria-expanded={expanded} onClick={()=>setExpanded(value=>!value)}>{expanded?'收起明细':`显示其余 ${card.rows.length-5} 项`}</button>}
   {card.total!==null&&<p className="bill-result-count">本次返回 {card.rows.length} 项 · 查询范围内共 {card.total} 项{card.has_more?' · 仍有更多结果，可继续查询或在工作台查看':''}</p>}
   {!card.rows.length&&!card.charts.length&&!card.metrics.length&&<p className="bill-result-empty">本次查询范围内暂无匹配记录</p>}
-  {!!card.notices.length&&<aside className="bill-result-notices" aria-label="数据口径与提示">{card.notices.map((notice,index)=><p key={index}>{notice}</p>)}</aside>}
+  {!!card.notices.length&&<div className="bill-result-notices">
+    <ExplanationPopover label="统计口径与说明">
+      <ul>{card.notices.map((notice,index)=><li key={index}>{notice}</li>)}</ul>
+    </ExplanationPopover>
+  </div>}
   <footer><small>历史快照保留查询时数据</small><button type="button" className="secondary" onClick={()=>onNavigate(card.target)}>到工作台查看最新数据 ↗</button></footer>
  </article>;
 }
