@@ -22,10 +22,20 @@ export default function Transactions({result,accounts,filter,page,onPage,selecte
   return <section id="bill-transactions" aria-label="交易明细工作区">
     <div className="bill-heading"><div><h3>{rows?loadedLabel:filter.label}</h3></div><span className="bill-refresh-status" role="status">{busy?'正在加载流水…':error&&rows?'上次查询结果':''}</span><button type="button" className="secondary" onClick={onReset}>重置明细筛选</button></div>
     {error&&<p role="alert" className="error">{error} <button onClick={()=>setRetry(n=>n+1)}>重试</button></p>}
-    {rows&&<><div className="bill-table" aria-busy={busy}><table><thead><tr><th>时间 / 对手方</th><th>类型 / 分类</th><th>账户</th><th>金额</th><th>操作</th></tr></thead><tbody>{rows.items.map(tx=><tr key={tx.tx_id} className={selected===tx.tx_id?'is-selected':undefined}>
-      <td>{counterpartyLabel(tx.counterparty)}<small>{time(tx.timestamp)}</small></td><td>{types[tx.type]||'交易'}<small>{labels[tx.category]||'其他'}{tx.tags?.length?` · ${tx.tags.map(t=>t.name).join('、')}`:''}</small></td><td>{accountLabel(tx.account_id,accounts)}</td>
-      <td>{['purchase','subscription','transfer_out'].includes(tx.type)?'−':'+'}{money(tx.amount_fen)}</td><td><button type="button" className="secondary" aria-pressed={selected===tx.tx_id} disabled={busy} onClick={()=>{onSelect(tx.tx_id);setDetailOpen(true);}}>查看详情</button></td>
-    </tr>)}</tbody></table></div>{!rows.total&&<p className="bill-empty">暂无符合筛选条件的流水。</p>}
+    {rows&&<><div className="bill-table" aria-busy={busy}>
+      <table>
+        <thead><tr><th scope="col">对手方 / 时间</th><th scope="col">类型 / 分类 / 账户</th><th scope="col">金额 / 操作</th></tr></thead>
+        <tbody>{rows.items.map(tx => <tr key={tx.tx_id} className={selected===tx.tx_id?'is-selected':undefined}>
+          <td>{counterpartyLabel(tx.counterparty)}<small>{time(tx.timestamp)}</small></td>
+          <td>{types[tx.type]||'交易'}<small>{labels[tx.category]||'其他'}{tx.tags?.length?` · ${tx.tags.map(t=>t.name).join('、')}`:''}</small><small>{accountLabel(tx.account_id,accounts)}</small></td>
+          <td>
+            {['purchase','subscription','transfer_out'].includes(tx.type)?'−':'+'}{money(tx.amount_fen)}
+            <button type="button" className="secondary" aria-pressed={selected===tx.tx_id} disabled={busy}
+              onClick={()=>{onSelect(tx.tx_id);setDetailOpen(true);}}>查看详情</button>
+          </td>
+        </tr>)}</tbody>
+      </table>
+    </div>{!rows.total&&<p className="bill-empty">暂无符合筛选条件的流水。</p>}
     <div className="bill-pagination"><span>共 {rows.total} 笔 · 第 {rows.page} / {Math.max(1,Math.ceil(rows.total/rows.page_size))} 页</span><button type="button" className="secondary" disabled={page<=1||busy} onClick={()=>onPage(page-1)}>上一页</button><button type="button" className="secondary" disabled={page*rows.page_size>=rows.total||busy} onClick={()=>onPage(page+1)}>下一页</button></div></>}
     {selected&&<TransactionDetail key={selected} id={selected} open={detailOpen} onClose={()=>setDetailOpen(false)} onOpen={()=>setDetailOpen(true)} revision={revision} onSaved={onSaved}/>}
   </section>;
