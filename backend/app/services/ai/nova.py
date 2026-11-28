@@ -314,7 +314,9 @@ async def chat(message: str, history: list[dict], *, model=None, context: ToolCo
         raise ValueError("NOVA_SESSION_REQUIRED")
     from . import scope_guard
     from . import perf_timing
-    from .nova_runtime import ScopeBlocked, chat as runtime_chat
+    from .nova_runtime import ScopeBlocked, chat as runtime_chat, support_greeting
+    if context.input_mode == "support_button":
+        return support_greeting()
     from . import card_edits
 
     async def guarded_check():
@@ -339,7 +341,8 @@ async def chat(message: str, history: list[dict], *, model=None, context: ToolCo
             guard.cancel()
         await asyncio.gather(guard, return_exceptions=True)
     # 本人改卡记录已在这一轮交给模型；之后再改的会在下一轮出现。
-    await card_edits.consume(context, edits)
+    if result.get("sender") != "support":
+        await card_edits.consume(context, edits)
     # 模型实时推送过的正文不会重复发送；没推送过或与最终回复不一致时在这里补发。
     with perf_timing.span("补发正文"):
         await _stream_reply(on_event, result)

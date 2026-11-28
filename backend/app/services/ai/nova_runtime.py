@@ -227,6 +227,13 @@ def server_time_status() -> dict:
             "timezone": BUSINESS_TIMEZONE}
 
 
+def support_greeting() -> dict:
+    from secrets import randbelow
+    staff_number = 1000 + randbelow(9000)
+    return {"sender": "support", "staff_number": str(staff_number), "mode": "support", "tool_calls": [],
+            "reply": f"您好，工号{staff_number}为您服务。有什么可以帮您的吗？"}
+
+
 async def _direct_reply(client, messages: list[dict], on_event=None, result: dict | None = None) -> str:
     """Answer a turn that touches no task. No tool is offered; nothing is changed."""
     from .graph_runner import MAX_REPLY_TOKENS, _delta_sink, _reply_failure
@@ -379,6 +386,9 @@ async def chat(message: str, history: list[dict], *, model=None,
                     waiting_user = True
                     result['reply'] = clarification
                     return result
+                if direct == "support":
+                    result.update(support_greeting())
+                    return result
                 if direct:
                     # 本轮与任何任务无关（问候、问能力、一般问答）：不动任务空间，直接回答。
                     with perf_timing.span("直接回答 direct_reply"):
@@ -421,7 +431,7 @@ async def chat(message: str, history: list[dict], *, model=None,
         raise
     finally:
         # 护栏拦截的一轮不落任何运行时状态，与护栏串行时一致。
-        if not graph_handled and not blocked:
+        if not graph_handled and not blocked and result.get("sender") != "support":
             with perf_timing.span("收尾 llm_finish_tool"):
                 finish = await llm_finish_tool(context, trace, waiting_user=waiting_user,
                                                failed=runtime_failed)

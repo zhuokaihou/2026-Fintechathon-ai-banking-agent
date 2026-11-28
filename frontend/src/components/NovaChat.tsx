@@ -653,7 +653,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
     const newRequest: NovaTaskRequest = {
       request_id: source?.id??crypto.randomUUID(), session_id: source?.sessionId || activeConversationId || undefined,
       voice_output: voiceModeRef.current,
-      input_mode: inputMode,
+      input_mode: source?.supportButton ? 'support_button' : inputMode,
       ...businessContext,
     };
     //如果上一轮失败了，taskRequest用上一轮的
@@ -669,7 +669,8 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
     const switchSession = !!taskRequest.session_id && taskRequest.session_id !== activeConversationId;
     let inserted = !switchSession;
     if (inserted) setMessages(previous => [...previous, ...pending]);
-    setInput(''); setError(''); setBusy(true); setShowHelp(false);
+    if (!source?.supportButton) setInput('');
+    setError(''); setBusy(true); setShowHelp(false);
     try {
       if (switchSession && taskRequest.session_id) {
         // A scheduled task owns a separate conversation and a separate funding hold.
@@ -696,10 +697,10 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
       //把结果写到界面上：
       if (!controller.signal.aborted) {
         uncertainRetry.current = null;
-        updateDraft(() => ({ role: 'assistant', content: reply.reply, request_id: taskRequest.request_id, details: reply }));
+        updateDraft(() => ({ role: 'assistant', content: reply.reply, sender: reply.sender, staff_number: reply.staff_number, request_id: taskRequest.request_id, details: reply }));
         const sessionId = taskRequest.session_id;
         if (sessionId) setBusinessTurn({reply,sessionId,requestId:taskRequest.request_id});
-        if (taskRequest.voice_output) scheduleVoiceReply(taskRequest.request_id, reply.voice_reply);
+        if (taskRequest.voice_output && reply.sender !== 'support') scheduleVoiceReply(taskRequest.request_id, reply.voice_reply);
         refreshConversationList();
       }
     } catch (failure: unknown) {
@@ -708,7 +709,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
         uncertainRetry.current = !status || status >= 500
           ? { content, request: taskRequest, pageContext:requestPageContext } : null;
         setError(requestFeedback(failure));
-        setInput(draft => draft || content);
+        if (!source?.supportButton) setInput(draft => draft || content);
         if (taskRequest.session_id) setBusinessFailure({sessionId:taskRequest.session_id,requestId:taskRequest.request_id});
         // 失败请求及其半截回答不进入下一轮上下文。
         if (inserted) setMessages(previous => previous[previous.length - 1]?.streaming ? previous.slice(0, -2) : previous.slice(0, -1));
@@ -1029,7 +1030,13 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
               key={'space:'+entry.request_id} graphs={taskGraphs[entry.request_id]} streaming={entry.streaming}
               linkedCards={ids=>presentation.linkedCards(activeConversationId??'',ids)}
               onRevealCard={key=>presentation.revealCard(activeConversationId??'',key)}/>:null}
-            {showNovaMessage(entry)&&<div className={`nova-message nova-${entry.role}`}>
+            {entry.sender === 'support' ? <div>
+              <div className="nova-support-divider">已接入人工服务</div>
+              <div className="nova-support-message">
+              <img src="/support-avatar.jpg" width="44" height="44" alt="" />
+              <div><small>人工客服{entry.staff_number}</small><p>{entry.content}</p></div>
+              </div>
+            </div> : showNovaMessage(entry)&&<div className={`nova-message nova-${entry.role}`}>
             <small>{entry.role === 'user' ? '你' : 'NOVA'}</small>
             {entry.role === 'assistant' ? (entry.content ? (
               <NovaMarkdown content={entry.content} disabled={busy||loadingConversation||!!entry.streaming}

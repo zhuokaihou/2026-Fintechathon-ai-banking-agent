@@ -62,7 +62,7 @@ class ChatRequest(BaseModel):
     debug: bool = False
     voice_output: bool = False
     # 本轮消息来自语音识别时为 voice：人名等可能被识别成同音字，模型据此理解本人的纠正。
-    input_mode: Literal["text", "voice"] = "text"
+    input_mode: Literal["text", "voice", "support_button"] = "text"
 
     @field_validator("message")
     @classmethod
@@ -136,8 +136,9 @@ def _error_detail(error: LLMError) -> dict:
 
 async def _prepare(
     request: ChatRequest, user_id: str, db: AsyncSession,
-) -> tuple[ChatRequest, list[dict], list[dict], str | None]:
-    request = request.model_copy(update={'message':bank_conversations.redact_proof(request.message)})
+) -> tuple[ChatRequest, list[dict], list[dict], dict | None]:
+    message = '人工客服' if request.input_mode == 'support_button' else bank_conversations.redact_proof(request.message)
+    request = request.model_copy(update={'message': message})
     if request.session_id and request.request_id:
         recorded = await bank_conversations.saved_turn(
             db, user_id, request.session_id, request.request_id, request.message,
@@ -162,10 +163,12 @@ async def _prepare(
 
 
 async def _finish(request: ChatRequest, user_id: str, db: AsyncSession, reply: dict) -> dict:
-    reply = await _attach_state(user_id, db, request.session_id, request.request_id, request.page_context, reply)
+    support = reply.get("sender") == "support"
+    if not support:
+        reply = await _attach_state(user_id, db, request.session_id, request.request_id, request.page_context, reply)
     await bank_conversations.append_turn(db, user_id, request.session_id,
-                                         request.request_id, request.message, reply["reply"])
-    if request.voice_output:
+                                         request.request_id, request.message, reply["reply"], staff_number=reply.get("staff_number") if support else None)
+    if request.voice_output and not support:
         reply = {**reply, 'voice_reply': await voice_reply.compose(request.message, reply, request.request_id)}
     return {**reply, "session_id": request.session_id}
 
@@ -183,10 +186,12 @@ async def _live_turn_state(user_id: str, db: AsyncSession, session_id: str, page
     return state
 
 
-async def _replay_turn(request: ChatRequest, user_id: str, db: AsyncSession, recorded: str) -> dict:
+async def _replay_turn(request: ChatRequest, user_id: str, db: AsyncSession, recorded: dict) -> dict:
     from ..services.ai import task_graph, task_graph_status
     from ..services.bank import nova_bill_results, nova_task_graphs, nova_wealth_views
     session_id, request_id = request.session_id, request.request_id
+    if recorded.get("sender") == "support":
+        return {**recorded, "mode": "replay", "tool_calls": [], "session_id": session_id, "request_id": request_id}
     state = await _live_turn_state(user_id, db, session_id, request.page_context)
     snapshot = await nova_task_graphs.for_request(db, user_id, session_id, request_id)
     graphs = []
@@ -195,7 +200,7 @@ async def _replay_turn(request: ChatRequest, user_id: str, db: AsyncSession, rec
         if touched:
             cards = await task_graph_status.card_states(ToolContext(user_id, db, request.page_context, session_id=session_id))
             graphs = [task_graph_status.for_client(task_graph_status.derive(graph, cards)) for graph in touched]
-    return {**state, 'session_id': session_id, 'request_id': request_id, 'reply': recorded, 'mode': 'replay',
+    return {**state, 'session_id': session_id, 'request_id': request_id, **recorded, 'mode': 'replay',
             'tool_calls': [], 'task_graphs': graphs,
             'bill_result_cards': await nova_bill_results.cards(db, user_id, session_id, request_id),
             'wealth_product_views': await nova_wealth_views.views(db, user_id, session_id, request_id)}

@@ -191,7 +191,7 @@ try {
       const account = page.getByRole('button', { name: '账户菜单' });
       const support = page.getByRole('button', { name: '人工客服' });
       assert.equal(await support.getAttribute('title'), '人工客服');
-      assert.equal(await support.isDisabled(), true);
+      assert.equal(await support.isEnabled(), true);
       await account.click();
       await page.getByRole('button', { name: '绑定验证器', exact: true }).waitFor();
       await page.getByRole('button', { name: '退出登录', exact: true }).waitFor();

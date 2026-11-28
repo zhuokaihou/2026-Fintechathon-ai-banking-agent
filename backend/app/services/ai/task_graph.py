@@ -72,7 +72,9 @@ class SpaceDelta(BaseModel):
     clarification: str | None = Field(default=None, max_length=300, description=(
         "仅当本轮明显指向已有任务，却无法确定是哪张任务图或哪个节点时提出的问题；"
         "业务细节缺失或范围待确认不属于此处，应规划为节点。填写时不得同时修改任务空间"))
-    direct_reply: bool = Field(default=False, description=(
+    direct_reply: bool | Literal["support"] = Field(default=False, description=(
+        "用户希望现在由客服人员接待时填字符串 support，即使只简短称呼客服，也可表达接入请求。"
+        "区分否定、讨论服务、引述他人话语，以及本人接手任务卡的意图。仅接待，不代办提到的事项。"
         "本轮既不办理或查询业务，也不续接、修改任何已有任务（如问候、致谢、询问 NOVA 能做什么、"
         "不涉及本人账户的银行金融常识或服务渠道问答、询问暂未接入的服务、询问现实当前时间）时为 true，表示无需更新任务空间、直接回答用户，"
         "现实当前时间以 system_status.server_time 为准；"
@@ -99,7 +101,7 @@ SPACE_PROMPT = (
     "depends_on 可引用该图已有节点）；独立的新目标用 new_nodes 组成新图（graph 填写临时标签）。\n"
     "4. 一轮可以同时更新多张任务图；只有本轮明显在续接已有任务、却无法确定是哪张图或哪个节点时，才只填写 clarification。"
     "独立的新目标直接新建任务图：其他图中未完成的任务卡不是追问的理由，保持原样即可，不要询问是否保留或撤销。\n"
-    "5. 本轮不涉及任何业务任务、也不续接或修改已有任务时，只填写 direct_reply=true，不要为了回答而新建任务图；"
+    "5. 本轮要求转接客服人员时只填写 direct_reply='support'，不新增、续接或取消任务。其他情况下，本轮不涉及任何业务任务、也不续接或修改已有任务时，只填写 direct_reply=true，不要为了回答而新建任务图；"
     "需要读取账户、卡片、账单等可信数据才能回答的问题仍属于业务，应规划 query 节点。\n"
     "追问的边界：业务对象、金额等细节缺失或含糊时，优先规划节点而非追问。"
     "用户以集合或范围指代对象（例如全部或某一类对象）时，若可信查询能列出清单，就规划 query 节点取得清单，"
@@ -468,7 +470,7 @@ def _salvage(raw) -> tuple["SpaceDelta | None", list[str]]:
         delta = SpaceDelta(
             continue_graphs=continue_graphs, node_updates=node_updates, new_nodes=new_nodes,
             clarification=clarification[:300] if isinstance(clarification, str) and not changes else None,
-            direct_reply=data.get("direct_reply") is True and not changes,
+            direct_reply=data["direct_reply"] if not changes and data.get("direct_reply") in (True, "support") else False,
             rationale=rationale[:200] if isinstance(rationale, str) else "")
     except ValidationError:
         return None, dropped
@@ -478,7 +480,7 @@ def _salvage(raw) -> tuple["SpaceDelta | None", list[str]]:
 
 
 async def update(client, messages: list[dict], catalog: dict, space: dict,
-                 request_id: str | None) -> tuple[dict | None, str | None, bool]:
+                 request_id: str | None) -> tuple[dict | None, str | None, bool | Literal["support"]]:
     """One structured delta call plus one repair round.
 
     Returns (space, clarification, direct_reply); direct_reply means the model judged the turn
@@ -519,7 +521,7 @@ async def update(client, messages: list[dict], catalog: dict, space: dict,
         if not errors:
             # updated:更新后的space，clarification:不知道怎么更新时向用户发出的提问
             if delta.direct_reply:
-                return None, None, True
+                return None, None, delta.direct_reply
             if updated is not None and salvaged:
                 updated['dropped'] = [*updated.get('dropped', []), *salvaged]
             return updated, delta.clarification if updated is None else None, False

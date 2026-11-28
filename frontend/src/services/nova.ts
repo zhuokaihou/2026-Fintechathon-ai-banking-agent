@@ -33,7 +33,7 @@ export type NovaPageContext = {
   observed_as_of?: string;
 };
 
-export type NovaMessage = { role: 'user' | 'assistant'; content: string; request_id?: string };
+export type NovaMessage = { sender?: 'support'; staff_number?: string; role: 'user' | 'assistant'; content: string; request_id?: string };
 export type BillResultTarget = {
   section:'overview'|'transactions'|'budgets'|'checks'|'forecast'|'organize';
   subsection?:'anomalies'|'subscriptions'|'recurring'|'cashflow'|'history'|'merchants'|'rules'|null;
@@ -67,7 +67,7 @@ export const getNovaBillResults=(sessionId:string)=>apiClient.get<NovaBillResult
 export const getNovaWealthViews=(sessionId:string)=>apiClient.get<NovaWealthProductView[]>(`/nova/conversations/${sessionId}/wealth-views`).then(r=>r.data);
 export type NovaPromptRequest = {
   id: string; text: string; context: NovaPageContext; userId: string;
-  sessionId?: string; openOnly?: boolean;
+  sessionId?: string; openOnly?: boolean; supportButton?: boolean;
 };
 export type NovaBillAction = {
   action_id: string; request_id: string; session_id: string;
@@ -204,6 +204,7 @@ export async function getNovaConversation(sessionId: string): Promise<NovaConver
   return apiClient.get<NovaConversationDetail>(`/bank/nova/conversations/${sessionId}`).then(response => response.data);
 }
 export type NovaReply = {
+  sender?: 'support'; staff_number?: string;
   voice_reply?: string | null;
   task_graphs?: NovaTaskGraph[];
   bill_result_cards?: NovaBillResult[];
@@ -217,7 +218,7 @@ export type NovaReply = {
   };
   wealth_cards?: NovaWealthCard[];
   reply: string;
-  mode: 'model' | 'offline' | 'replay';
+  mode: 'model' | 'offline' | 'replay' | 'support';
   tool_calls: { name: string; result: Record<string, unknown> & { error?: string; local_time?: string; timezone?: string } }[];
   session_id?: string;
   session_version?: number;
@@ -323,7 +324,7 @@ export type NovaTaskRequest = {
   request_id: string; session_id?: string; session_version?: number;
   voice_output?: boolean;
   /** 本轮消息来自语音识别时为 voice，后端据此提示模型人名可能被识别成同音字。 */
-  input_mode?: 'text' | 'voice';
+  input_mode?: 'text' | 'voice' | 'support_button';
 };
 
 export const getNovaVoiceReply = (sessionId: string, requestId: string) =>

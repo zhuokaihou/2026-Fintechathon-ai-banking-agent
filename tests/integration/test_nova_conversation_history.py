@@ -68,6 +68,34 @@ async def test_bank_history_owner_scope_encryption_and_server_context(db, monkey
 
 
 @pytest.mark.asyncio
+async def test_support_button_preserves_the_greeting_in_history_and_on_retry(db):
+    app = FastAPI()
+    app.include_router(bank_router)
+    app.include_router(nova_router.router)
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": "U1"}
+
+    async def current_db():
+        yield db
+
+    app.dependency_overrides[get_db] = current_db
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        session_id = (await client.post("/api/v1/bank/nova/conversations")).json()["session_id"]
+        payload = {"message": "人工客服", "input_mode": "support_button", "request_id": uuid4().hex,
+                   "session_id": session_id}
+        response = await client.post("/api/v1/nova/chat", json=payload)
+        assert response.status_code == 200, response.text
+        reply = response.json()
+        assert reply["sender"] == "support" and reply["tool_calls"] == []
+        assert reply["reply"] == f"您好，工号{reply['staff_number']}为您服务。有什么可以帮您的吗？"
+        replay = (await client.post("/api/v1/nova/chat", json=payload)).json()
+        assert replay["sender"] == "support" and replay["reply"] == reply["reply"]
+        history = (await client.get(f"/api/v1/bank/nova/conversations/{session_id}")).json()["messages"]
+        assert len(history) == 2 and history[0]["content"] == "人工客服"
+        assert history[1] == {"role": "assistant", "sender": "support",
+                              "content": reply["reply"], "staff_number": reply["staff_number"], "request_id": payload["request_id"]}
+
+
+@pytest.mark.asyncio
 async def test_reply_trace_is_resolved_by_saved_turn_and_owner(db):
     from backend.app.services.audit.context import execution
     from backend.app.services.audit.writer import emit

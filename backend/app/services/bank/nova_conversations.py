@@ -3,6 +3,7 @@ from ..audit.spans import audited
 import base64
 import binascii
 import hashlib
+import json
 import os
 import re
 from uuid import uuid4
@@ -110,12 +111,19 @@ async def get(db: AsyncSession, user_id: str, session_id: str) -> dict:
     messages = (await db.scalars(select(NovaConversationMessageORM).where(
         NovaConversationMessageORM.conversation_id == session_id)
         .order_by(NovaConversationMessageORM.sequence, NovaConversationMessageORM.position))).all()
-    return {**summary, "messages": [
-        {"role": item.role, "content": _read_text(item.content_ciphertext),
-         "request_id": item.request_id} for item in messages]}
+    return {**summary, "messages": [_public_message(item) for item in messages]}
 
 
-async def saved_turn(db: AsyncSession, user_id: str, session_id: str, request_id: str, message: str) -> str | None:
+def _public_message(item: NovaConversationMessageORM) -> dict:
+    content = _read_text(item.content_ciphertext)
+    if item.role == "support":
+        greeting = json.loads(content)
+        return {"role": "assistant", "sender": "support", "staff_number": greeting["staff_number"],
+                "content": greeting["content"], "request_id": item.request_id}
+    return {"role": item.role, "content": content, "request_id": item.request_id}
+
+
+async def saved_turn(db: AsyncSession, user_id: str, session_id: str, request_id: str, message: str) -> dict | None:
     row = await db.get(NovaConversationORM, session_id)
     if row is None or row.user_id != user_id:
         raise ConversationError()
@@ -133,8 +141,11 @@ async def saved_turn(db: AsyncSession, user_id: str, session_id: str, request_id
         raise ConversationUnreadable() from None
     if original != message:
         raise ConversationError("请求编号已用于其他消息", 409)
-    assistant = by_role.get('assistant')
-    return _read_text(assistant.content_ciphertext) if assistant else None
+    assistant = by_role.get('support') or by_role.get('assistant')
+    if assistant is None:
+        return None
+    message = _public_message(assistant)
+    return {'reply': message['content'], **{key: message[key] for key in ('sender', 'staff_number') if key in message}}
 
 
 def turn_audit_reference(session_id: str, request_id: str) -> str:
@@ -157,7 +168,7 @@ def _record_turn_audit(db: AsyncSession, user_id: str, session_id: str, request_
 
 
 async def append_turn(db: AsyncSession, user_id: str, session_id: str,
-                      request_id: str, message: str, reply: str) -> dict:
+                      request_id: str, message: str, reply: str, *, staff_number: str | None = None) -> dict:
     row = await db.get(NovaConversationORM, session_id, with_for_update=True, populate_existing=True)
     if row is None or row.user_id != user_id:
         raise ConversationError()
@@ -175,7 +186,9 @@ async def append_turn(db: AsyncSession, user_id: str, session_id: str,
         row.title_ciphertext = _encrypt(redact(message[:40]))
     sequence = (await db.scalar(select(func.coalesce(func.max(NovaConversationMessageORM.sequence), -1)).where(
         NovaConversationMessageORM.conversation_id == session_id))) + 1
-    for position, (role, content) in enumerate((("user", message), ("assistant", reply))):
+    response = ("assistant", reply) if staff_number is None else (
+        "support", json.dumps({"content": reply, "staff_number": staff_number}, ensure_ascii=False))
+    for position, (role, content) in enumerate((("user", message), response)):
         db.add(NovaConversationMessageORM(message_id=uuid4().hex, conversation_id=session_id,
                                           request_id=request_id, role=role, sequence=sequence, position=position,
                                           content_ciphertext=_encrypt(content)))

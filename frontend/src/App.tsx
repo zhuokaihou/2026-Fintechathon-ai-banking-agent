@@ -1182,7 +1182,13 @@ function App() {
           <div><BeijingClock /><h1 className="workspace-label" id="workspace-title" tabIndex={-1}>{desktopLayout && workbenchCovered ? 'NOVA 银行智能体' : appView === 'thirdParty' ? '生活服务' : ({home:'财务概览',transfer:'转账与收款',insights:'账单洞察',cards:'卡片管理',subscriptions:'订阅管理',wealth:'理财',audit:'操作记录'} as Record<BankingSection,string>)[bankingSection]}</h1>{desktopLayout && workbenchCovered && visibleReference && <small className="nova-reference-context">参考工作台：{visibleReference}</small>}</div>
           <div className="top-actions">
             <div className="nova-header-slot" ref={setNovaControls} />
-            <button type="button" className="toolbar-round toolbar-support" aria-disabled="true"
+            <button type="button" className="toolbar-round toolbar-support"
+              onClick={() => {
+                setAgentOpen(true);
+                setNovaPrompts(items => items.some(item => item.supportButton) ? items : [...items, {
+                  id: newId(), userId: user.user_id, text: '人工客服', context: { version: 1, page: 'home' }, supportButton: true,
+                }]);
+              }}
               aria-label="人工客服" title="人工客服"><ToolbarIcon name="headset" /></button>
             <button id="nova-toggle" className="toolbar-round" type="button" aria-expanded={novaIsOpen}
               aria-controls="nova-panel" aria-label={novaToggleLabel} title={novaToggleLabel} onClick={switchAgentMode}>

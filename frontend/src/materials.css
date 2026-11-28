@@ -329,7 +329,6 @@
   border:1px solid #ccc9df;
   border-radius:50%;
 }
-.home-workspace .toolbar-support[aria-disabled="true"] { cursor:default; }
 .home-workspace .nova-history-chevron svg { display:block; width:14px; height:14px; }
 .home-workspace .toolbar-dropdown {
   position:absolute;
@@ -394,3 +393,30 @@
 .home-workspace #nova-history .nova-history-close-all { margin-inline-start:auto; font-size:12px; }
 .home-workspace #nova-history .nova-conversation-list { overflow-y:auto; min-height:0; }
 .home-workspace #nova-history .history-empty { margin:12px auto; font-size:13px; color:#655873; }
+
+.home-workspace .nova-support-message {
+  display:flex;
+  align-items:flex-start;
+  gap:10px;
+  margin-block:8px;
+  max-width:min(100%, 36rem);
+  color:#332b48;
+}
+.nova-support-message img {
+  flex:none;
+  border-radius:50%;
+  object-fit:cover;
+  border:1px solid #ddd7eb;
+}
+.nova-support-message small { display:block; margin:0 0 5px 2px; color:#675c77; font-size:12px; }
+.nova-support-message p {
+  margin:0;
+  padding:10px 14px;
+  border:1px solid #e5dfed;
+  border-radius:4px 14px 14px;
+  background:#fff;
+  line-height:1.6;
+}
+
+.nova-support-divider { display:flex; align-items:center; justify-content:center; gap:10px; margin:14px auto; color:#706881; font-size:12px; }
+.nova-support-divider::before, .nova-support-divider::after { content:""; width:36px; height:1px; background:#d9d3e3; }

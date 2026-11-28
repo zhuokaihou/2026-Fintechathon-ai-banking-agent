@@ -341,6 +341,16 @@ async def test_turn_unrelated_to_tasks_answers_without_touching_the_space(contex
 
 
 @pytest.mark.asyncio
+async def test_support_handoff_greets_without_executing_a_task(context):
+    model = GraphModel([delta(direct_reply="support")])
+    result = await nova_runtime.chat("这件事请找个人来帮我", [], model=model, context=context)
+    assert result['sender'] == 'support' and result['tool_calls'] == []
+    number = result['reply'].removeprefix('您好，工号').removesuffix('为您服务。有什么可以帮您的吗？')
+    assert len(number) == 4 and number.isdecimal()
+    assert await latest_snapshot(context.db, "u1", "graph-session") is None
+
+
+@pytest.mark.asyncio
 async def test_scope_gate_runs_beside_planning_and_blocks_before_any_effect(context, monkeypatch):
     """护栏与规划并行：规划模型调用可先行，但落库、执行、推送事件、回复与收尾都等护栏放行。"""
     executed, events, finished = [], [], []
