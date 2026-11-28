@@ -58,8 +58,10 @@ async def save(db, user_id: str, session_id: str, request_id: str | None, reply:
     return saved
 
 
-async def views(db, user_id: str, session_id: str) -> list[dict]:
+async def views(db, user_id: str, session_id: str, request_id: str | None = None) -> list[dict]:
     await owned(db, user_id, session_id)
-    rows = (await db.scalars(select(View).where(View.user_id == user_id, View.session_id == session_id)
-                             .order_by(View.created_at, View.position, View.view_id))).all()
+    query = select(View).where(View.user_id == user_id, View.session_id == session_id)
+    if request_id is not None:
+        query = query.where(View.request_id == request_id)
+    rows = (await db.scalars(query.order_by(View.created_at, View.position, View.view_id))).all()
     return [_public(row) for row in rows]

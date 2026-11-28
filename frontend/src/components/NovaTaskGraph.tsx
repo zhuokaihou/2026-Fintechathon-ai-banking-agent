@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import type { NovaTaskGraph as Graph, NovaTaskGraphNode } from '../services/nova';
+import type { LinkedTaskCard } from './NovaTaskPresentation';
 import './novaTaskGraph.css';
 
 const KIND: Record<NovaTaskGraphNode['kind'], string> = {
@@ -52,15 +53,20 @@ function overall(graphs: Graph[]): Graph['state'] {
   return states.has('cancelled') || states.has('partially_cancelled') ? 'partially_cancelled' : 'completed';
 }
 
-/** 只读任务空间：同一轮请求下的所有任务图放在同一个画布里；本轮变化的节点加强调。 */
-export default function NovaTaskGraph({ graphs, streaming }: { graphs: Graph[]; streaming?: boolean }) {
-  const [open, setOpen] = useState(Boolean(streaming));
+/** 任务图只定位真实关联的卡片，业务办理仍在原卡片内完成。 */
+export default function NovaTaskGraph({ graphs, streaming, linkedCards, onRevealCard }: {
+  graphs: Graph[];
+  streaming?: boolean;
+  linkedCards: (ids: readonly string[]) => LinkedTaskCard[];
+  onRevealCard: (key: string) => void;
+}) {
+  const [open, setOpen] = useState(Boolean(streaming) || graphs.some(graph => graph.state === 'waiting_user'));
   const [selected, setSelected] = useState<string | null>(null);
+  const markerId = `nova-graph-arrow-${useId()}`;
   if (!graphs.length) return null;
   const laned = graphs.length > 1;
   const { lanes, placed, width, height } = layout(graphs, laned);
   const detail = selected ? placed.get(selected) : undefined;
-  const markerId = `nova-graph-arrow-${graphs.map(graph => `${graph.graph_id}-${graph.version}`).join('_')}`;
   const total = graphs.reduce((sum, graph) => sum + graph.nodes.length, 0);
   const changed = graphs.reduce((sum, graph) => sum + graph.nodes.filter(node => node.changed).length, 0);
   const state = overall(graphs);
@@ -69,12 +75,20 @@ export default function NovaTaskGraph({ graphs, streaming }: { graphs: Graph[]; 
   // 同一轮新建的多张图共用该轮的规划说明，内容相同时只显示一次。
   const reasons = [...new Set(graphs.map(graph => graph.rationale?.trim()).filter(Boolean))];
   const sharedReason = laned && reasons.length === 1 ? reasons[0] : undefined;
+  const waitingCards = linkedCards(graphs.flatMap(graph => graph.nodes
+    .filter(node => node.status === 'waiting_user').flatMap(node => node.task_ids ?? [])));
+  const detailCards = detail ? linkedCards(detail.node.task_ids ?? []) : [];
+  const cardButton = (card: LinkedTaskCard) => <button type="button" key={card.key}
+    onClick={() => onRevealCard(card.key)}>{card.label}<span aria-hidden="true">↗</span></button>;
 
   return <details className={`nova-task-graph${changed && changed < total ? ' has-changes' : ''}`} open={open} onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>
       <span>任务规划 · {laned ? `${graphs.length} 个任务 · 共 ` : ''}{total} 步{!laned && single.version > 1 ? ` · 第 ${single.version} 版` : ''}{changed && changed < total ? ` · 本轮更新 ${changed} 步` : ''}</span>
       <span className={`nova-task-graph-outcome is-${state}`}>{laned && state !== 'completed' && done ? `已完成 ${done}/${graphs.length} · ` : ''}{STATE[state] ?? state}</span>
     </summary>
+    {waitingCards.length > 0 && <div className="nova-task-graph-actions" aria-label="需要本人办理的任务卡">
+      <span>继续办理</span>{waitingCards.map(cardButton)}
+    </div>}
     {sharedReason
       ? <p className="nova-task-graph-rationale">{sharedReason}</p>
       : laned
@@ -119,6 +133,8 @@ export default function NovaTaskGraph({ graphs, streaming }: { graphs: Graph[]; 
       {STATUS[detail.node.status] && <><dt>当前状态</dt><dd>{STATUS[detail.node.status]}</dd></>}
       <dt>前置步骤</dt><dd>{detail.node.depends_on.length
         ? detail.node.depends_on.map(id => detail.graph.nodes.find(node => node.id === id)?.goal ?? id).join('；') : '无，可直接开始'}</dd>
+      {detailCards.length > 0 && <><dt>关联任务卡</dt>
+        <dd className="nova-task-graph-actions">{detailCards.map(cardButton)}</dd></>}
     </dl>}
   </details>;
 }

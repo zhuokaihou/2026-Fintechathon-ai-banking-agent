@@ -56,6 +56,10 @@ async def test_all_selected_single_mfa_no_prepare_orders_and_stable_replay(store
     assert executed.status_code == 200, executed.text
     assert executed.json()['status'] == 'COMPLETED'
     assert all(i['status']=='SETTLED' for i in executed.json()['items'])
+    repeated = await client.post(base+'/execute', json={'version': 1})
+    assert repeated.status_code == 200 and repeated.json() == executed.json()
+    wrong_version = await client.post(base+'/execute', json={'version': 2})
+    assert wrong_version.status_code == 409 and wrong_version.json()['detail']['code'] == 'STALE_PLAN'
     replay = await client.post('/api/v1/wealth/target-purchases/prepare',json=payload)
     assert replay.status_code == 200 and replay.json()['preview'] is None
     assert replay.json()['plan']['status'] == 'COMPLETED'
@@ -107,3 +111,51 @@ async def test_later_insufficient_cash_rolls_back_all_selected_purchases(store,h
         assert await db.scalar(select(func.count()).select_from(WealthOrderORM))==0
         assert await db.scalar(select(func.count()).select_from(WealthLotORM))==0
         assert await db.scalar(select(func.count()).select_from(WealthCashHoldORM))==0
+
+
+@pytest.mark.asyncio
+async def test_slow_progress_read_cannot_replace_concurrent_confirmed_settlement(store):
+    import asyncio
+    from backend.app.integrations.bank_api import BankApiError
+    from backend.app.services.orchestration.wealth import planning
+
+    started, continue_read = asyncio.Event(), asyncio.Event()
+    plan_id, operation_id = 'progress-merge-plan', 'progress-merge-operation'
+    bank_fact = {'status': 'SETTLED', 'operation_id': operation_id}
+
+    class DelayedRead:
+        async def query(self, owner, operation):
+            assert (owner, operation) == ('U1', operation_id)
+            started.set()
+            await continue_read.wait()
+            raise BankApiError('银行暂不可达')
+
+    class SuccessfulRead:
+        async def query(self, owner, operation):
+            assert (owner, operation) == ('U1', operation_id)
+            return bank_fact
+
+    async with store() as db:
+        db.add(WealthPlanORM(plan_id=plan_id, user_id='U1', version=1, status='EXECUTING',
+                             data={'stage': 'BUY', 'items': [
+                                 {'command': {'operation_id': operation_id}, 'status': 'SUBMITTING'}
+                             ]}))
+        await db.commit()
+
+    async def slow_progress():
+        async with store() as db:
+            return await planning.progress(db, 'U1', plan_id, DelayedRead())
+
+    delayed = asyncio.create_task(slow_progress())
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        async with store() as db:
+            settled = await planning.progress(db, 'U1', plan_id, SuccessfulRead())
+            assert settled['status'] == 'COMPLETED'
+        continue_read.set()
+        merged = await asyncio.wait_for(delayed, timeout=5)
+        assert merged['status'] == 'COMPLETED'
+        assert merged['items'][0]['bank_result'] == bank_fact
+    finally:
+        delayed.cancel()
+        await asyncio.gather(delayed, return_exceptions=True)

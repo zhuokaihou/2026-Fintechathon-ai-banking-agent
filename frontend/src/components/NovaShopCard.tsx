@@ -1,5 +1,6 @@
 import {requestFeedback} from '../utils/requestFeedback';
 import { useEffect, useState, type FormEvent } from 'react';
+import { captureActiveSession } from '../utils/sessionAuthentication';
 import * as bank from '../services/bank';
 import * as cakeShop from '../services/cakeShop';
 import * as flowerShop from '../services/flowerShop';
@@ -62,10 +63,13 @@ export default function NovaShopCard({ task, sessionId, disabled, onUpdated, onA
   const count = Number(quantity);
   const validCount = Number.isInteger(count) && count >= 1 && count <= 20;
 
-  const act = async (step: () => Promise<void>) => {
-    if (off) return;
+  const act = async (step: (isCurrent: () => boolean) => Promise<void>) => {
+    const isCurrent = captureActiveSession();
+    if (off || !isCurrent()) return;
     setBusy(true); setError('');
-    try { await step(); } catch (err) { setError(errorText(err)); setCode(''); } finally { setBusy(false); }
+    try { await step(isCurrent); }
+    catch (err) { if (isCurrent()) { setError(errorText(err)); setCode(''); } }
+    finally { setBusy(false); }
   };
   const refreshOrder = async () => {
     if (!order || !task.shop) return;
@@ -100,12 +104,12 @@ export default function NovaShopCard({ task, sessionId, disabled, onUpdated, onA
     },
   });
   /** 先写回尚未保存的改动，再按卡上内容提交订单。 */
-  const save = (submit: boolean) => act(async () => {
+  const save = (submit: boolean) => act(async isCurrent => {
     if (!card) return;
     const version = await editor.persist() ?? card.version;
-    if (!submit) return;
+    if (!submit || !isCurrent()) return;
     const result = await changeNovaTaskCard(sessionId, 'shop', task.entry_id, version, { submit: true } as never);
-    onUpdated(result.shop_tasks ?? []);
+    if (isCurrent()) onUpdated(result.shop_tasks ?? []);
   });
   const changeShop = (value: ShopKey) => {
     setShop(value); setProductId('');
@@ -121,18 +125,53 @@ export default function NovaShopCard({ task, sessionId, disabled, onUpdated, onA
     if (!shop || !product || !validCount) return;
     void save(true);
   };
-  const advance = async (next: bank.TaskSnapshot) => {
-    // 与银行页一致：本人授权后由银行受理；需要强验证时停在验证步骤。
-    if (next.allowed_actions.includes('accept')) next = await bank.acceptTask(next, newId());
+  const showPayment = async (next: bank.TaskSnapshot, isCurrent: () => boolean) => {
+    if (!isCurrent()) return;
     setPayment(next); setCode('');
-    if (next.phase === 'FINISHED') { await refreshOrder(); onActivity?.(); }
+    if (next.phase === 'FINISHED') {
+      await refreshOrder();
+      if (isCurrent()) onActivity?.();
+    }
   };
-  const startPayment = () => act(async () => {
+  const startPayment = () => act(async isCurrent => {
     if (!request || !accountId) return;
-    setPayment(await bank.acceptPaymentRequest(request, accountId));
+    const next = await bank.acceptPaymentRequest(request, accountId);
+    if (isCurrent()) setPayment(next);
   });
-  const confirmPayment = () => act(async () => { await advance(await bank.confirmTask(payment!, newId())); });
-  const verifyPayment = () => act(async () => { if (factor) await advance(await bank.verifyTask(payment!, newId(), code, factor)); });
+  const advancePayment = (action: 'confirm' | 'verify' | 'accept' | 'reconcile') => act(async isCurrent => {
+    if (!payment) return;
+    try {
+      const latest = await bank.getTask(payment.task_id);
+      if (!isCurrent()) return;
+      const changed = latest.state_version !== payment.state_version || latest.plan_version !== payment.plan_version;
+      if (!latest.allowed_actions.includes(action) || (action !== 'reconcile' && changed)) {
+        await showPayment(latest, isCurrent);
+        if (isCurrent() && changed && latest.phase !== 'FINISHED') setError('付款计划已更新，请重新核对。');
+        return;
+      }
+      let next;
+      if (action === 'verify') {
+        if (!factor || code.length !== 6) return;
+        next = await bank.verifyTask(latest, newId(), code, factor);
+      } else {
+        const transition = { confirm: bank.confirmTask, accept: bank.acceptTask, reconcile: bank.reconcileTask };
+        next = await transition[action](latest, newId());
+      }
+      if (!isCurrent()) return;
+      if (action === 'verify') setCode('');
+      if ((action === 'confirm' || action === 'verify') && next.allowed_actions.includes('accept')) {
+        setPayment(next);
+        next = await bank.acceptTask(next, newId());
+      }
+      await showPayment(next, isCurrent);
+    } catch (failure) {
+      if (isCurrent()) {
+        const latest = await bank.getTask(payment.task_id).catch(() => null);
+        if (latest) await showPayment(latest, isCurrent).catch(() => {});
+      }
+      throw failure;
+    }
+  });
   const cancelPayment = () => act(async () => { setPayment(await bank.cancelTask(payment!, newId())); });
   const declineOrder = () => act(async () => {
     if (!request) return;
@@ -144,11 +183,19 @@ export default function NovaShopCard({ task, sessionId, disabled, onUpdated, onA
 
   const allowed = payment?.allowed_actions ?? [];
   const shopName = (task.shop && SHOP_NAMES[task.shop]) || (shop && SHOP_NAMES[shop]) || '店铺';
+  const budget = card?.payment_budget;
+  const total = order?.total_fen ?? (product && validCount ? product.price_fen * count : 0);
+  const blockedByBudget = !!budget && (budget.status !== 'active' || total > budget.remaining_fen);
   return <article className="card nova-transfer-card nova-shop-card" aria-label="店铺订单">
     <div className="nova-transfer-card-head"><div>
       <strong>{order ? `${shopName}订单 · ${order.product_name} × ${order.quantity}` : `${shopName}下单`}</strong>
       <small>{order ? ORDER_STATUS[order.status] ?? order.status : '填写后提交订单 · 尚未下单'}</small>
     </div></div>
+    {budget && (!order || order.status === 'PENDING_PAYMENT') && <p className={blockedByBudget ? 'error' : 'hint'} role="status">
+      {budget.status === 'active'
+        ? `任务剩余预算 ${yuan(budget.remaining_fen)}${blockedByBudget ? '，请调整商品或数量。' : '，付款从锁定账户支出。'}`
+        : '此任务的锁定资金不可用。'}
+    </p>}
 
     {!order && <form className="nova-collection-form" onSubmit={submitOrder}>
       {!task.shop && <label>店铺<select value={shop} disabled={off} onChange={e => changeShop(e.target.value as ShopKey)}>
@@ -162,7 +209,7 @@ export default function NovaShopCard({ task, sessionId, disabled, onUpdated, onA
       <p className="hint">下单后，请在此卡片确认付款。</p>
       <div className="nova-transfer-actions">
         <button type="button" className="secondary" disabled={off} onClick={() => void dismiss()}>不购买</button>
-        <button type="submit" disabled={off || !product || !validCount}>{busy ? '正在提交…' : '提交订单'}</button>
+        <button type="submit" disabled={off || !product || !validCount || blockedByBudget}>{busy ? '正在提交…' : '提交订单'}</button>
       </div>
     </form>}
 
@@ -178,7 +225,7 @@ export default function NovaShopCard({ task, sessionId, disabled, onUpdated, onA
         <p className="hint">收款方：{request.requester_name}。请在下一步核对付款信息。</p>
         <div className="nova-transfer-actions">
           <button type="button" className="secondary" disabled={off} onClick={() => void declineOrder()}>不付款</button>
-          <button type="button" disabled={off || !accountId} onClick={() => void startPayment()}>{busy ? '正在生成…' : '去付款'}</button>
+          <button type="button" disabled={off || !accountId || blockedByBudget} onClick={() => void startPayment()}>{busy ? '正在生成…' : '去付款'}</button>
         </div>
       </div>}
       {payment && payment.phase !== 'FINISHED' && <div className="confirmation-summary">
@@ -192,8 +239,10 @@ export default function NovaShopCard({ task, sessionId, disabled, onUpdated, onA
         </div>}
         <div className="nova-transfer-actions">
           {allowed.includes('cancel') && <button type="button" className="secondary" disabled={off} onClick={() => void cancelPayment()}>取消付款</button>}
-          {allowed.includes('confirm') && <button type="button" disabled={off} onClick={() => void confirmPayment()}>{busy ? '处理中…' : '确认付款'}</button>}
-          {allowed.includes('verify') && <button type="button" disabled={off || !factor || code.length !== 6} onClick={() => void verifyPayment()}>{busy ? '验证中…' : '提交验证'}</button>}
+          {allowed.includes('confirm') && <button type="button" disabled={off} onClick={() => void advancePayment('confirm')}>{busy ? '处理中…' : '确认付款'}</button>}
+          {allowed.includes('verify') && <button type="button" disabled={off || !factor || code.length !== 6} onClick={() => void advancePayment('verify')}>{busy ? '验证中…' : '提交验证'}</button>}
+          {allowed.includes('accept') && <button type="button" disabled={off} onClick={() => void advancePayment('accept')}>继续提交付款</button>}
+          {allowed.includes('reconcile') && <button type="button" className="secondary" disabled={off} onClick={() => void advancePayment('reconcile')}>核对银行结果</button>}
         </div>
       </div>}
       {payment?.phase === 'FINISHED' && <p>{payment.message}</p>}

@@ -1,7 +1,9 @@
 """持久化依赖、控制与旧银行入口约束的双库验证。"""
 import pytest
 from sqlalchemy import select
-from tests.integration.test_wealth_bank import store, http_store, command, assess, authorize, move
+from tests.integration.test_wealth_bank import store, command, authorize, quoted
+from tests.integration.test_wealth_instant import setup as bind_bank
+from backend.app.services.bank import wealth_research as research
 from backend.app.models.wealth import WealthTaskORM, WealthTaskNodeORM, WealthAuthorizationORM
 from backend.app.services.orchestration.wealth import tasks
 from backend.app.services.orchestration.wealth.lifecycle import tick
@@ -41,11 +43,12 @@ class DirectBank:
 
 
 @pytest.mark.asyncio
-async def test_rollback_requires_new_preview_and_preserves_submitted_order(store):
+async def test_rollback_requires_new_preview_and_preserves_submitted_order(store, monkeypatch):
     async with store() as db:
-        await assess(db)
-        original=command('rollback-original')
-        task=await tasks.create_command(db,'U1','rollback-session','legacy-v1',original)
+        await bind_bank(db, monkeypatch)
+        context = (await research.selected(db, 'U1')).context_id
+        original = await quoted(db, command('rollback-original'))
+        task = await tasks.create_command(db, 'U1', 'rollback-session', context, original)
         aid=await authorize(db,original)
         api=DirectBank(db)
         for _ in range(2):await tick(db,task['task_id'],api)
@@ -55,7 +58,7 @@ async def test_rollback_requires_new_preview_and_preserves_submitted_order(store
         assert (await db.get(WealthAuthorizationORM,aid)).status=='EXPIRED'
         for _ in range(3):await tick(db,task['task_id'],api)
         assert api.submissions==0
-        changed=command('rollback-new-preview',amount=30000)
+        changed = await quoted(db, command('rollback-new-preview', amount=30_000))
         revised=await tasks.revise_command(db,'U1',task['task_id'],rolled['version'],changed)
         assert revised['status']=='PAUSED'
         await authorize(db,changed)
@@ -105,11 +108,12 @@ async def test_paused_unknown_submission_remains_queryable_after_not_found(store
 
 
 @pytest.mark.asyncio
-async def test_cancel_submitted_task_keeps_settlement_observation(store):
+async def test_cancel_submitted_task_keeps_settlement_observation(store, monkeypatch):
     async with store() as db:
-        await assess(db)
-        cmd=command('dag-cancel-submitted-01')
-        task=await tasks.create_command(db,'U1','cancel-observation','legacy-v1',cmd)
+        await bind_bank(db, monkeypatch)
+        context = (await research.selected(db, 'U1')).context_id
+        cmd = await quoted(db, command('dag-cancel-submitted-01'))
+        task = await tasks.create_command(db, 'U1', 'cancel-observation', context, cmd)
         await authorize(db,cmd)
         api=DirectBank(db)
         for _ in range(3):await tick(db,task['task_id'],api)
@@ -120,8 +124,7 @@ async def test_cancel_submitted_task_keeps_settlement_observation(store):
         assert next(n for n in cancelled['nodes'] if n['kind']=='SETTLEMENT')['status']!='CANCELLED'
         await tick(db,task['task_id'],api)
         assert api.submissions==1
-        await move(db,10)
-        assert (await bank.settle(db,cmd.operation_id))['status']=='SETTLED'
+        assert (await bank.owned_order(db, 'U1', cmd.operation_id)).status == 'SETTLED'
     async with store() as restarted:
         api=DirectBank(restarted)
         for _ in range(3):await tick(restarted,task['task_id'],api)
@@ -135,23 +138,21 @@ async def test_cancel_submitted_task_keeps_settlement_observation(store):
 
 
 @pytest.mark.asyncio
-async def test_scheduler_actual_dependency_submit_wait_bank_fact_and_restart(store):
+async def test_scheduler_actual_dependency_submit_wait_bank_fact_and_restart(store, monkeypatch):
     async with store() as db:
-        await assess(db)
-        cmd=command('dag-settlement-01')
-        task=await tasks.create_command(db,'U1','session-dag-test','legacy-v1',cmd)
+        await bind_bank(db, monkeypatch)
+        context = (await research.selected(db, 'U1')).context_id
+        cmd = await quoted(db, command('dag-settlement-01'))
+        task = await tasks.create_command(db, 'U1', 'session-dag-test', context, cmd)
         api=DirectBank(db)
         await tick(db,task['task_id'],api)
         assert api.submissions==0
         await authorize(db,cmd)
         for _ in range(3): await tick(db,task['task_id'],api)
         assert api.submissions==1
-        await tick(db,task['task_id'],api)
-        result=await tasks.view(db,await tasks.owned(db,'U1',task['task_id']))
-        assert result['status']=='WAITING' and result['waiting_reason']=='BANK_SETTLEMENT'
-        assert next(n for n in result['nodes'] if n['kind']=='SETTLEMENT')['status']=='WAITING'
-        await move(db,10)
-        assert (await bank.settle(db,cmd.operation_id))['status']=='SETTLED'
+        assert (await bank.owned_order(db, 'U1', cmd.operation_id)).status == 'SETTLED'
+        result = await tasks.view(db, await tasks.owned(db, 'U1', task['task_id']))
+        assert next(n for n in result['nodes'] if n['kind'] == 'SUBMIT')['status'] == 'COMPLETED'
     async with store() as restarted:
         api=DirectBank(restarted)
         await tick(restarted,task['task_id'],api); await tick(restarted,task['task_id'],api)
@@ -166,9 +167,10 @@ async def test_scheduler_actual_dependency_submit_wait_bank_fact_and_restart(sto
 async def test_pause_handoff_replay_owner_and_old_bank_write_guard(store, monkeypatch):
     monkeypatch.setenv('WEALTH_OPERATOR_USER_IDS', 'OP1,OP2')
     async with store() as db:
-        await assess(db)
-        cmd=command('task-controlled-01')
-        task=await tasks.create_command(db, 'U1', 'session-task-test', 'legacy-v1', cmd)
+        await bind_bank(db, monkeypatch)
+        context = (await research.selected(db, 'U1')).context_id
+        cmd = await quoted(db, command('task-controlled-01'))
+        task = await tasks.create_command(db, 'U1', 'session-task-test', context, cmd)
         aid=await authorize(db, cmd)
         # 顺序依赖必须完成；存在有效授权不代表整个任务依赖已满足。
         with pytest.raises(WealthPolicyError) as error: await tasks.require_write_control(db,'U1',cmd)

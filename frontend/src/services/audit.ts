@@ -26,3 +26,7 @@ export const auditObject = (object: AuditObject) =>
     { params: { domain: object.domain } }).then(r => r.data);
 export const exportAudit = (params: AuditFilters) =>
   apiClient.get<Blob>('/audit/export', { params, responseType: 'blob' }).then(r => r.data);
+
+export const auditNovaTurn = (sessionId: string, requestId: string, cursor?: string) =>
+  apiClient.get<AuditPage>(`/nova/conversations/${encodeURIComponent(sessionId)}/replies/${encodeURIComponent(requestId)}/audit-trace`, { params: { cursor } })
+    .then(r => r.data);

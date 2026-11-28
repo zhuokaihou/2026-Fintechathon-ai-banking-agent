@@ -4,12 +4,14 @@ A task may lock cash in a current account when it is set up; the lock stays unti
 ends, and only payments from the task's NOVA conversation may spend it once started.
 """
 from datetime import datetime, timezone
-from uuid import uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..domain.time import as_utc
+from ..models.nova_conversation import NovaConversationMessageORM, NovaConversationORM
 from ..models.scheduled_task import ScheduledTaskFundingORM, ScheduledTaskORM
 from ..models.workflow import TransferPlanORM, TransferTaskORM
 from .bank import nova_conversations as chats
@@ -34,6 +36,7 @@ def custom_view(task: ScheduledTaskORM, now: datetime, lock: dict | None = None)
     return {"task_id": task.task_id, "task_type": "custom", "description": chats._decrypt(task.description_ciphertext),
             "scheduled_at": scheduled_at, "status": status,
             "can_start": task.status == "SCHEDULED" and scheduled_at <= now,
+            "can_resume": task.status == "STARTED",
             "can_finish": running, "can_cancel": task.status == "SCHEDULED" or running,
             "completed": task.status in ENDED or (task.status == "STARTED" and lock is None),
             "dispatch_request_id": task.dispatch_request_id if task.status in {"STARTED", "FINISHED"} else None,
@@ -98,6 +101,42 @@ async def create_custom_task(db: AsyncSession, *, user_id: str, description: str
     return custom_view(task, now, lock_view([hold]))
 
 
+async def create_manual_task(db: AsyncSession, *, user_id: str, description: str, scheduled_at: datetime,
+                             lock_amount_fen: int | None, lock_account_id: str | None,
+                             request_id: UUID | None) -> dict:
+    if request_id is None:
+        return await create_custom_task(db, user_id=user_id, description=description, scheduled_at=scheduled_at,
+                                        lock_amount_fen=lock_amount_fen, lock_account_id=lock_account_id)
+
+    task_id = "SCT" + uuid5(NAMESPACE_URL, f"nova-manual-scheduled:{user_id}:{request_id}").hex
+
+    async def replay() -> dict | None:
+        task = await db.get(ScheduledTaskORM, task_id, populate_existing=True)
+        if task is None:
+            return None
+        funding = await db.get(ScheduledTaskFundingORM, task_id)
+        lock = (funding.account_id, funding.amount_fen) if funding is not None else (None, None)
+        if (task.user_id != user_id or chats._decrypt(task.description_ciphertext) != description
+                or as_utc(task.scheduled_at, legacy_utc=True) != scheduled_at
+                or lock != (lock_account_id, lock_amount_fen)):
+            raise ScheduledTaskError("该请求已用于一个定时任务，请在日历核对原任务", "SCHEDULE_REQUEST_CONFLICT")
+        return custom_view(task, datetime.now(timezone.utc), await task_lock(db, user_id, task_id))
+
+    existing = await replay()
+    if existing is not None:
+        return existing
+    try:
+        return await create_custom_task(db, user_id=user_id, description=description, scheduled_at=scheduled_at,
+                                        lock_amount_fen=lock_amount_fen, lock_account_id=lock_account_id, task_id=task_id)
+    except IntegrityError:
+        # A concurrent retry may have committed the same task and hold first.
+        await db.rollback()
+        existing = await replay()
+        if existing is None:
+            raise
+        return existing
+
+
 async def update_custom_task(db: AsyncSession, *, user_id: str, task_id: str,
                              description: str, scheduled_at: datetime) -> dict:
     """尚未开始的任务可改描述和执行时间；锁定资金保持不变。"""
@@ -123,18 +162,39 @@ async def update_custom_task(db: AsyncSession, *, user_id: str, task_id: str,
 
 async def start_custom_task(db: AsyncSession, *, user_id: str, task_id: str) -> dict:
     now = datetime.now(timezone.utc)
-    result = await db.execute(update(ScheduledTaskORM).where(
+    await db.execute(update(ScheduledTaskORM).where(
         ScheduledTaskORM.task_id == task_id, ScheduledTaskORM.user_id == user_id,
         ScheduledTaskORM.status == "SCHEDULED", ScheduledTaskORM.scheduled_at <= now,
     ).values(status="STARTED", started_at=now))
-    if result.rowcount != 1:
-        row = await db.get(ScheduledTaskORM, task_id, populate_existing=True)
-        if row is None or row.user_id != user_id:
-            raise ScheduledTaskError("定时任务不存在", "SCHEDULED_TASK_NOT_FOUND", 404)
-        if row.status != "STARTED":
-            raise ScheduledTaskError("尚未到执行时间", "SCHEDULE_NOT_DUE", 409)
+    row = await db.get(ScheduledTaskORM, task_id, with_for_update=True, populate_existing=True)
+    if row is None or row.user_id != user_id:
+        raise ScheduledTaskError("定时任务不存在", "SCHEDULED_TASK_NOT_FOUND", 404)
+    if row.status == "SCHEDULED":
+        raise ScheduledTaskError("尚未到执行时间", "SCHEDULE_NOT_DUE", 409)
+    if row.status != "STARTED":
+        raise ScheduledTaskError("此任务已结束", "SCHEDULED_TASK_STATE", 409)
+    funding = await db.get(ScheduledTaskFundingORM, task_id)
+    # Preserve an already-bound legacy conversation. New tasks always get a
+    # separate, stable conversation before any Agent message can spend the hold.
+    session_id = funding.session_id if funding and funding.session_id else dispatch_session_id(row)
+    conversation = await db.get(NovaConversationORM, session_id)
+    if conversation is None:
+        chats.add_conversation(db, user_id, session_id, chats._decrypt(row.description_ciphertext))
+    elif conversation.user_id != user_id:
+        raise ScheduledTaskError("任务对话不可用", "SCHEDULED_CONVERSATION_UNAVAILABLE", 409)
+    if funding is not None:
+        funding.session_id = session_id
+    existing_turn = await db.scalar(select(NovaConversationMessageORM.message_id).where(
+        NovaConversationMessageORM.conversation_id == session_id,
+        NovaConversationMessageORM.request_id == row.dispatch_request_id,
+        NovaConversationMessageORM.role == 'user'))
     await db.commit()
-    return await owned_view(db, user_id, task_id)
+    view = await owned_view(db, user_id, task_id)
+    return {**view, "dispatch_session_id": session_id, "dispatch_pending": existing_turn is None}
+
+
+def dispatch_session_id(task: ScheduledTaskORM) -> str:
+    return "NOVA-" + uuid5(NAMESPACE_URL, "nova-scheduled:" + task.dispatch_request_id).hex
 
 
 async def end_custom_task(db: AsyncSession, *, user_id: str, task_id: str, finished: bool) -> dict:

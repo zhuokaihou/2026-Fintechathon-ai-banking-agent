@@ -23,3 +23,8 @@
 .nova-task-graph-lane-head{position:absolute;height:18px;display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;font-weight:600;color:#5d4d8a;white-space:nowrap}
 .nova-task-graph-lane-head>span:first-child{overflow:hidden;text-overflow:ellipsis}
 .nova-task-graph-canvas svg line.nova-task-graph-lane-sep{stroke:#e2dcf2;stroke-width:1;stroke-dasharray:4 4}
+
+.nova-task-graph-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px}
+.nova-task-graph> .nova-task-graph-actions{margin:0 0 10px;padding:8px 10px;border-radius:8px;background:#fff4e2;color:#754b16;font-size:12px}
+.nova-task-graph-actions button{display:inline-flex;align-items:center;gap:6px;max-width:100%;text-align:left;overflow-wrap:anywhere;padding:4px 8px;border:1px solid #d9c5a8;border-radius:6px;background:#fff;color:#513b62;font:inherit;cursor:pointer}
+.nova-task-graph-actions button:focus-visible,.nova-task-surface:focus-visible,.nova-task-summary:focus-visible{outline:2px solid #7b68c9;outline-offset:2px}

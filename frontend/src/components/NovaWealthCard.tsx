@@ -3,7 +3,7 @@ import Modal from './Modal';
 import {WealthStepContext} from './Wealth/AgentStepCard';
 import {useEffect,useRef,useState,useCallback} from 'react';
 import type {NovaWealthCard as Card} from '../services/nova';
-import {updateNovaWealthCard,saveNovaWealthView,flushNovaWealthView,getNovaWealthCards,changeNovaTaskCard,queueNovaWealthWrite} from '../services/nova';
+import {updateNovaWealthCard,saveNovaWealthView,flushNovaWealthView,getNovaWealthCards,changeNovaTaskCard,queueNovaWealthWrite,isWealthReadCommand} from '../services/nova';
 import Wealth from './Wealth';
 import RecoveredPlan from './Wealth/RecoveredPlan';
 import {wealthRequestFailure} from '../utils/wealthFeedback';
@@ -17,7 +17,7 @@ const titles:Record<Card['command']['kind'],string>={assets:'理财资产',posit
 export default function NovaWealthCard({card,userId,disabled,onUpdated,onActivity,collapsed=false}:{card:Card;userId:string;disabled:boolean;collapsed?:boolean;onUpdated:(cards:Card[])=>void;onActivity:()=>void}){
  const {confirm}=useNovaPresentation();
  const finishTask=useTaskCompletion();
- const readOnly=['assets','positions','returns','detail','compare'].includes(card.command.kind)&&!card.execution_plan_id;
+ const readOnly=isWealthReadCommand(card.command.kind)&&!card.execution_plan_id;
  const [expanded,setExpanded]=useState(true),[revision,setRevision]=useState(0),[error,setError]=useState('');
  // A newly prepared plan stays in the live shared component. Only a remount restores it.
  const [recovered]=useState(card.execution_plan_id);

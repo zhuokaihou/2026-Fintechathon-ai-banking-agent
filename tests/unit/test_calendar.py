@@ -1,4 +1,6 @@
 """日历 HTTP 接口、权限、时间边界与 ICS 导入。"""
+from uuid import uuid4
+
 import httpx
 import pytest
 import pytest_asyncio
@@ -72,6 +74,29 @@ async def test_manual_point_range_overlap_and_ownership(client):
     assert (await c.delete(f"/api/v1/calendar/events/{point.json()['event_id']}")).status_code == 404
     user["user_id"] = "U1"
     assert (await c.delete(f"/api/v1/calendar/events/{point.json()['event_id']}")).status_code == 204
+    assert len((await month(c)).json()) == 1
+
+
+@pytest.mark.asyncio
+async def test_manual_create_receipt_repeats_only_within_the_owner_and_original_content(client):
+    c, user = client
+    path = "/api/v1/calendar/events"
+    headers = {"Idempotency-Key": str(uuid4())}
+    body = {"title": "活动", "starts_at": "2026-10-03T09:00:00+08:00", "location": "会议室"}
+    first = await c.post(path, json=body, headers=headers)
+    second = await c.post(path, json=body, headers=headers)
+    assert first.status_code == second.status_code == 201
+    assert first.json() == second.json()
+    assert len((await month(c)).json()) == 1
+
+    conflict = await c.post(path, json={**body,"location":"宴会厅"}, headers=headers)
+    assert conflict.status_code == 409
+    assert (await month(c)).json()[0]["location"] == "会议室"
+
+    user["user_id"] = "U2"
+    another = await c.post(path, json=body, headers=headers)
+    assert another.status_code == 201
+    assert another.json()["event_id"] != first.json()["event_id"]
     assert len((await month(c)).json()) == 1
 
 

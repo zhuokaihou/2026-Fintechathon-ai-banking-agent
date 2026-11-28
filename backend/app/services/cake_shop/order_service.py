@@ -15,7 +15,7 @@ from ..bank.payment_request_service import (
     create_payment_request,
     list_payment_requests,
 )
-from ..bank.merchant_refund_service import refund_merchant_payment
+from ..bank.merchant_refund_service import find_merchant_refund, refund_merchant_payment
 from .catalog import PRODUCTS_BY_ID
 
 CAKE_MERCHANT_USER_ID = "U008"
@@ -36,9 +36,12 @@ class CakeShopError(Exception):
         self.status_code = status_code
 
 
-def _digest(product_id: str, quantity: int) -> str:
+def _digest(product_id: str, quantity: int, funding_hold_id: str | None = None) -> str:
+    values = {"product_id": product_id, "quantity": quantity}
+    if funding_hold_id:
+        values["funding_hold_id"] = funding_hold_id
     payload = json.dumps(
-        {"product_id": product_id, "quantity": quantity},
+        values,
         sort_keys=True,
         separators=(",", ":"),
     )
@@ -86,11 +89,8 @@ def _view(order: CakeOrderORM, payment: dict | None = None) -> dict:
 
 
 async def _find_payment_request(customer_user_id: str, payment_request_id: str) -> dict | None:
-    requests = await list_payment_requests(user_id=customer_user_id, role="incoming")
-    return next(
-        (item for item in requests if item["payment_request_id"] == payment_request_id),
-        None,
-    )
+    requests = await list_payment_requests(user_id=customer_user_id, role="incoming", payment_request_id=payment_request_id)
+    return requests[0] if requests else None
 
 
 def effective_order_status(stored_status: str, payment: dict | None) -> str:
@@ -127,13 +127,14 @@ async def create_order(
     product_id: str,
     quantity: int,
     idempotency_key: str,
+    funding_hold_id: str | None = None,
 ) -> dict:
     product = PRODUCTS_BY_ID.get(product_id)
     if product is None:
         raise CakeShopError("商品不存在或已下架", "PRODUCT_NOT_FOUND", 404)
     if not 1 <= quantity <= 20:
         raise CakeShopError("购买数量必须在 1 到 20 之间", "INVALID_QUANTITY")
-    request_digest = _digest(product_id, quantity)
+    request_digest = _digest(product_id, quantity, funding_hold_id)
 
     async with AsyncSessionLocal() as session:
         order = (
@@ -203,6 +204,7 @@ async def create_order(
                 amount=total_fen / 100,
                 note=note,
                 idempotency_key=f"cake-{order_id}",
+                funding_hold_id=funding_hold_id,
             )
         except BankError as error:
             raise CakeShopError(error.message, error.code, error.status_code) from error
@@ -313,8 +315,24 @@ async def refund_order(
         if changed:
             await session.commit()
             await session.refresh(order)
+        if operation_id is not None and order.payment_request_id:
+            try:
+                original = await find_merchant_refund(
+                    session, payment_request_id=order.payment_request_id, merchant_user_id=merchant_user_id,
+                    operation_id=operation_id, amount_fen=amount_fen,
+                )
+            except BankError as error:
+                raise CakeShopError(error.message, error.code, error.status_code) from error
+            if original is not None:
+                changed, payment = await _reconcile(order)
+                if changed:
+                    await session.commit()
+                    await session.refresh(order)
+                return _view(order, payment)
         if order.status == REFUNDED:
-            return _view(order, payment)
+            if operation_id is None:
+                return _view(order, payment)
+            raise CakeShopError("该订单已全额退款", "PAYMENT_ALREADY_REFUNDED", 409)
         if order.state_version != state_version:
             raise CakeShopError("订单状态已变化，请刷新后重试", "STALE_STATE_VERSION", 409)
         if order.status not in (COMPLETED,'PARTIALLY_REFUNDED') or not order.payment_request_id:
@@ -344,10 +362,12 @@ async def refund_order(
         if order.status != REFUNDED:
             if order.status not in (COMPLETED,'PARTIALLY_REFUNDED'):
                 raise CakeShopError("订单退款状态冲突", "REFUND_STATE_CONFLICT", 409)
-            order.status = REFUNDED if refunded.get('remaining_fen',0)==0 else 'PARTIALLY_REFUNDED'
-            order.state_version += 1
-            await session.commit()
-            await session.refresh(order)
+            target = REFUNDED if refunded['remaining_fen'] == 0 else 'PARTIALLY_REFUNDED'
+            if order.status != target or order.state_version == state_version:
+                order.status = target
+                order.state_version += 1
+                await session.commit()
+                await session.refresh(order)
         payment = await _find_payment_request(
             order.customer_user_id,
             payment_request_id,

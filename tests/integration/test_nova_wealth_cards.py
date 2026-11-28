@@ -55,9 +55,11 @@ async def test_broad_wealth_intent_opens_planning_card(store,monkeypatch):
         result=await agent.manage(wealth_schemas.EmptyArguments(),replace(context(db),original_message='想开始做理财'))
         assert len(result['wealth_cards'])==1
         assert result['wealth_cards'][0]['command']['kind']=='planning'
-        system=agent.llm.generate_structured.call_args.kwargs['messages'][0]['content']
-        assert '本人明确要求或确认开始理财规划时，才 create 规划卡' in system
-        assert '缺少产品、金额、预算或数量时照样打开或更新卡片' in system
+        call=agent.llm.generate_structured.call_args.kwargs
+        assert call['schema'] is wealth_schemas.IntentBatch
+        assert json.loads(call['messages'][1]['content'])['message']=='想开始做理财'
+        assert await db.scalar(select(func.count()).select_from(WealthOrderORM)) == 0
+        assert await db.scalar(select(func.count()).select_from(WealthCashHoldORM)) == 0
 
 
 @pytest.mark.asyncio

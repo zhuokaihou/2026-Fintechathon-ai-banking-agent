@@ -5,7 +5,7 @@
 
 离线备用设WEALTH_NLU_MODE=offline，使用明确序号/金额/天数；不是模型质量证据。真实模型失败保留卡片且不新增交易参数。
 
-18固定异常：`python -m backend.app.services.bank.wealth_data_cli scenarios`创建独立WSC用户/账户/manifest与实际订单持仓；不替普通用户完成评估。`clock --context-id ... --business-at ...`只单向推进可丢弃上下文；`reset --context-id ... --dry-run`列作用范围，`--confirm-reset`显式重置，有持仓/未结订单拒绝，审计/历史保留。普通用户无reset或管理员模型工具。
+18固定异常：`python -m backend.app.services.bank.wealth_data_cli scenarios`创建 18 个独立 WSC 模拟用户及账户。现行下单场景生成即时成交的模拟订单和持仓。三个历史等待场景在初始化结果标记为已退役，已有历史账本仍可核对。评估只在这些虚构场景账号执行。`clock --context-id ... --business-at ...`只单向推进可丢弃上下文；`reset --context-id ... --dry-run`列作用范围，`--confirm-reset`显式重置，有持仓/未结订单拒绝，审计/历史保留。普通用户无reset或管理员模型工具。
 
 
 # 理财演示与操作说明

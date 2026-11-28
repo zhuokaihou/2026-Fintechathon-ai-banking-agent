@@ -87,6 +87,17 @@ def _ancestors(nodes: list[dict], node_id: str) -> set[str]:
     return seen
 
 
+def for_client(graph: dict) -> dict:
+    """Expose the display contract while keeping executable plans in the runtime."""
+    graph_fields = ("graph_id", "version", "request_id", "rationale", "complex", "outcome", "state")
+    node_fields = ("id", "goal", "kind", "domains", "domain_names", "depends_on", "done_when",
+                   "level", "task_ids", "changed", "status")
+    return {
+        **{key: graph[key] for key in graph_fields if key in graph},
+        "nodes": [{key: node[key] for key in node_fields if key in node} for node in graph["nodes"]],
+    }
+
+
 def derive(graph: dict, states: dict[str, dict] | None) -> dict:
     """Node and graph status from live card state; the stored plan itself is unchanged.
 

@@ -61,6 +61,12 @@ class ChangeExplanation(BaseModel):
     notices: list[str] = Field(default_factory=list)
 
 
+class SubscriptionFinding(BaseModel):
+    code: str
+    explanation: str
+    transactions: list[BillTransaction] = Field(default_factory=list)
+
+
 class SubscriptionInsight(BaseModel):
     account_id: str
     merchant: str
@@ -73,6 +79,7 @@ class SubscriptionInsight(BaseModel):
     previous_count: int
     flags: list[str]
     explanations: list[str]
+    findings: list[SubscriptionFinding] = Field(default_factory=list)
     current_evidence: list[BillTransaction]
     previous_evidence: list[BillTransaction]
 

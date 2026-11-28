@@ -23,8 +23,10 @@ export interface EventCreate {
 
 export const listEvents = (start: string, end: string, timeZone: string) =>
   apiClient.get<CalendarEvent[]>('/calendar/events', { params: { start, end, time_zone: timeZone } }).then(r => r.data);
-export const createEvent = (event: EventCreate) =>
-  apiClient.post<CalendarEvent>('/calendar/events', event).then(r => r.data);
+export const createEvent = (event: EventCreate, requestId: string) =>
+  apiClient.post<CalendarEvent>('/calendar/events', event, {
+    headers: {'Idempotency-Key': requestId},
+  }).then(r => r.data);
 export const updateEvent = (id: string, event: EventCreate) =>
   apiClient.put<CalendarEvent>(`/calendar/events/${encodeURIComponent(id)}`, event).then(r => r.data);
 export const deleteEvent = (id: string) => apiClient.delete(`/calendar/events/${id}`);
@@ -50,7 +52,7 @@ export interface CalendarActivity {
   money: 'actual' | 'expected' | null;
   /** 定时任务/定时转账编号，以及本页可执行的操作。 */
   task_id: string | null;
-  actions: ('start' | 'finish' | 'cancel' | 'edit')[];
+  actions: ('start' | 'resume' | 'finish' | 'cancel' | 'edit')[];
   lock: ScheduledLock | null;
 }
 

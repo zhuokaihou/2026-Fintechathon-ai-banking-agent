@@ -62,9 +62,12 @@ export default function NovaVoiceInput({ disabled, pushToTalk, interruptible = f
         warming.current = null;
         warm.current = microphone;
         // 设备被拔出或被系统收回时丢弃常驻流，下次按住重新打开。
-        microphone.getAudioTracks().forEach(track => track.addEventListener('ended', () => {
-          if (warm.current === microphone) warm.current = null;
-        }));
+        microphone.getAudioTracks().forEach(track => {
+          track.enabled = false;
+          track.addEventListener('ended', () => {
+            if (warm.current === microphone) warm.current = null;
+          });
+        });
         return microphone;
       }, error => {
         if (warming.current === pending) warming.current = null;
@@ -84,7 +87,8 @@ export default function NovaVoiceInput({ disabled, pushToTalk, interruptible = f
   function release() {
     if (timer.current) clearInterval(timer.current);
     timer.current = null;
-    if (stream.current !== warm.current) stream.current?.getTracks().forEach(track => track.stop());
+    if (stream.current === warm.current) stream.current?.getAudioTracks().forEach(track => { track.enabled = false; });
+    else stream.current?.getTracks().forEach(track => track.stop());
     stream.current = null;
   }
 
@@ -195,6 +199,7 @@ export default function NovaVoiceInput({ disabled, pushToTalk, interruptible = f
         return;
       }
       stream.current = microphone;
+      if (pushToTalk) microphone.getAudioTracks().forEach(track => { track.enabled = true; });
       const mime = recordingMime(type => MediaRecorder.isTypeSupported(type));
       const device = new MediaRecorder(microphone, mime ? { mimeType: mime } : undefined);
       recorder.current = device;

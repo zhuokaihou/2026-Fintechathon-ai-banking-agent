@@ -31,11 +31,12 @@ export interface ScheduledLock {
 export interface ScheduledTask {
   task_id:string;task_type:'custom'|'transfer';description:string;scheduled_at:string;
   status:string;completed:boolean;can_start:boolean;can_finish:boolean;can_cancel:boolean;
+  can_resume?:boolean;dispatch_session_id?:string;dispatch_pending?:boolean;
   dispatch_request_id:string|null;started_at:string|null;lock:ScheduledLock|null;
 }
 export const scheduledTasks=()=>apiClient.get<{items:ScheduledTask[];as_of:string}>('/scheduled-tasks').then(r=>r.data.items);
-export const createScheduledTask=(description:string,scheduled_at:string,lock?:{amount:string;account_id:string})=>
-  apiClient.post<ScheduledTask>('/scheduled-tasks',{description,scheduled_at,
+export const createScheduledTask=(description:string,scheduled_at:string,request_id:string,lock?:{amount:string;account_id:string})=>
+  apiClient.post<ScheduledTask>('/scheduled-tasks',{description,scheduled_at,request_id,
     ...(lock?{lock_amount:lock.amount,lock_account_id:lock.account_id}:{})}).then(r=>r.data);
 export const finishScheduledTask=(taskId:string)=>
   apiClient.post<ScheduledTask>(`/scheduled-tasks/${encodeURIComponent(taskId)}/finish`).then(r=>r.data);

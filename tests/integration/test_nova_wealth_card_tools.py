@@ -190,17 +190,20 @@ def test_wealth_cards_use_the_unified_task_card_tool():
                 'manage_wealth_recommendation_task'} & set(nova.TOOL_REGISTRY)
 
 
-def test_catalog_routes_wanting_to_invest_or_recommend_to_the_recommendation_card():
-    """The planner only sees the catalog: recommending must be an operation that opens a card."""
+def test_catalog_distinguishes_read_only_general_and_targeted_wealth_requests():
+    """The planner sees distinct card operations for general planning and targeted purchases."""
     from backend.app.services.ai.capability_catalog import describe_capabilities
     wealth = next(item for item in describe_capabilities(set(nova.TOOL_REGISTRY))['businesses']
                   if item['domain'] == 'wealth')
     operations = [entry['description'] for entry in wealth['operations'] if entry['tool'] == 'manage_task_card']
     queries = {entry['tool']: entry['description'] for entry in wealth['queries']}
-    card = next(item for item in operations if 'wealth_purchase' in item)
-    assert all(phrase in card for phrase in ('想理财', '要推荐', '想买', '空白推荐表单'))
+    planning = next(item for item in operations if 'wealth_planning' in item)
+    targeted = next(item for item in operations if 'wealth_purchase' in item)
+    assert '未指明类别或产品' in planning
+    assert '指明产品类别' in targeted and '名称或代码' in targeted
     assert 'manage_task_card' not in queries
-    assert '推荐与申购卡' in queries['search_wealth_products']
+    assert '只读不建卡' in queries['search_wealth_products']
+    assert '不建卡' in queries['discuss_wealth_planning']
 
 
 @pytest.mark.asyncio

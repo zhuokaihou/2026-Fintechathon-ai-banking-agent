@@ -11,8 +11,7 @@ import {appendVoiceText, NOVA_MAX_INPUT} from '../utils/voiceInput';
 import {getNovaExecutionQueue,advanceNovaExecutionQueue,stopNovaExecutionQueue,type NovaExecutionQueue} from '../services/nova';
 import {createPortal} from 'react-dom';
 import {getNovaWealthCards,deleteNovaConversation,deleteAllNovaConversations,type NovaWealthCard as WealthCard} from '../services/nova';
-import { FormEvent, type ComponentPropsWithoutRef, type MutableRefObject, type RefObject, useEffect, useLayoutEffect, useRef, useState, lazy, Suspense } from 'react';
-import NovaMarkdown from './NovaMarkdown';
+import { FormEvent, type ComponentProps, type ComponentPropsWithoutRef, type MutableRefObject, type RefObject, useEffect, useLayoutEffect, useRef, useState, lazy, Suspense } from 'react';
 import NovaTransferCard from './NovaTransferCard';
 import NovaCollectionCard from './NovaCollectionCard';
 import NovaCardOperationCard from './NovaCardOperationCard';
@@ -25,6 +24,8 @@ import NovaPaymentRequestCard from './NovaPaymentRequestCard';
 import NovaBillCard from './NovaBillCard';
 import {getNovaBillResults,getNovaWealthViews,type NovaWealthProductView,getNovaTaskGraphs,type NovaBillResult,type BillResultTarget,type NovaTaskGraph as TaskGraph} from '../services/nova';
 import NovaTaskGraph from './NovaTaskGraph';
+import NovaTurnAudit from './NovaTurnAudit';
+import ContentBoundary from './ContentBoundary';
 import { getNovaBillActions, type NovaBillAction, type NovaPromptRequest } from '../services/nova';
 import { formatYuanText } from '../utils/money';
 import { streamNova, continueNovaTaskSpace, getNovaVoiceReply, getNovaTaskSession, listNovaConversations, createNovaConversation, getNovaConversation, NovaConversation, NovaMessage, NovaReply, NovaPageContext, NovaStreamEvent, NovaTransferTask, NovaTaskRequest, NovaTaskSession, NovaCollectionCard as CollectionCard, NovaChatCardTask, NovaChatSubscriptionTask, NovaChatCalendarTask, NovaChatShopTask, NovaChatScheduledTask, NovaPaymentRequestTask, NovaChatContactTask } from '../services/nova';
@@ -32,9 +33,18 @@ import {useNovaBillState,useNovaTaskState,useNovaWealthState,useNovaQueueState,u
   businessRequestContext,prepareNovaBusinessTurn,
   type NovaCompletedTurn,type NovaFailedTurn} from './useNovaBusinessStates';
 
+const MarkdownReply = lazy(() => import('./NovaMarkdown'));
 const NovaBillResults=lazy(()=>import('./NovaBillResults'));
 const NovaWealthProductView=lazy(()=>import('./NovaWealthProductView'));
 const NovaWealthCard=lazy(()=>import('./NovaWealthCard'));
+
+function NovaMarkdown(props: ComponentProps<typeof MarkdownReply>) {
+  return <ContentBoundary fallback={<p className="nova-plain-reply">{props.content}</p>}>
+    <Suspense fallback={<p aria-busy="true">正在呈现回复…</p>}>
+      <MarkdownReply {...props}/>
+    </Suspense>
+  </ContentBoundary>;
+}
 
 type Entry = NovaMessage & { details?: NovaReply; streaming?: boolean; status?: string };
 const VOICE_PROMPT = '按住麦克风/空格语音输入，松开发送';
@@ -143,6 +153,7 @@ const HOME_PROMPTS: Prompt[] = [
 const COMMON_PROMPTS: Prompt[] = [
   { label: '账单与订阅一起看', text: '先查看本月账单，再查看当前订阅及预计月费。' },
   { label: '日程与扣费一起看', text: '查看明天的日程和即将扣款的订阅，分别列出结果。' },
+  { label: '筹备生日礼物', text: '帮我准备一个明天下午3点开始的定时任务，锁定150元活期预算。任务内容是：查看蛋糕店的商品和报价，请我选择商品；下单和付款由我确认。' },
   { label: '可用资金', text: '我现在有多少钱可以用？' },
   { label: '明天的安排', text: '明天有什么日程安排？' },
   { label: '北京时间', text: '现在北京时间几点？' },
@@ -318,7 +329,10 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
     if(!session)return;
     void getNovaTaskGraphs(session).then(items=>{if(graphSession.current===session)mergeTaskGraphs(items);}).catch(()=>{});
   };
-  const onCardActivity=()=>{onTransferActivity?.();refreshTaskGraphs();scheduleResume();};
+  const onCardActivity=()=>{
+    if (signingOut.current) return;
+    onTransferActivity?.();refreshTaskGraphs();scheduleResume();
+  };
   useEffect(()=>{
     setBillResults([]);
     if(!activeConversationId)return;
@@ -341,20 +355,23 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
   useEffect(()=>{
     if(!open||busy||loadingConversation||!activeConversationId||!executionQueue||['completed','stopped','blocked'].includes(executionQueue.status))return;
     const session=activeConversationId;
+    const token=localStorage.getItem('token');
+    const isCurrent=()=>!!token&&!signingOut.current&&queueSession.current===session&&localStorage.getItem('token')===token;
     const timer=window.setTimeout(async()=>{
-      if(queueLock.current||removingConversation.current)return;
+      if(!isCurrent()||queueLock.current||removingConversation.current)return;
       queueLock.current=true;setQueueBusy(true);
       try{
         const latest=await getNovaExecutionQueue(session);
-        if(!latest||queueSession.current!==session)return;
+        if(!latest||!isCurrent())return;
         const result=await advanceNovaExecutionQueue(session,latest.version);
-        if(queueSession.current!==session)return;
+        if(!isCurrent())return;
         const steps=result.execution_queue?.steps;
         setBusinessTurn({reply:result,sessionId:session,
           requestId:(steps && steps.length ? steps[steps.length-1].request_id : undefined)
             ??result.execution_queue?.request_id??crypto.randomUUID()});
-      }catch{if(queueSession.current===session){
-        try{setExecutionQueue(await getNovaExecutionQueue(session));}catch{setError('办理进度读取失败，已暂停自动接续，请重新打开对话核对原任务。');}
+      }catch{if(isCurrent()){
+        try{const latest=await getNovaExecutionQueue(session);if(isCurrent())setExecutionQueue(latest);}
+        catch{if(isCurrent())setError('办理进度读取失败，已暂停自动接续，请重新打开对话核对原任务。');}
       }}finally{queueLock.current=false;setQueueBusy(false);}
     },4000);
     return()=>window.clearTimeout(timer);
@@ -389,7 +406,8 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
       if (cancelled) return;
       setConversations(items);
       const preparedId = localStorage.getItem(nextConversationKey);
-      const sessionId = preparedId === null ? items[0]?.session_id : items.find(item => item.session_id === preparedId)?.session_id;
+      const readable = items.filter(item => !item.unavailable);
+      const sessionId = preparedId === null ? readable[0]?.session_id : readable.find(item => item.session_id === preparedId)?.session_id;
       if (!sessionId) return;
       const [conversation, session] = await Promise.all([getNovaConversation(sessionId), getNovaTaskSession(sessionId)]);
       if (!cancelled) {
@@ -555,7 +573,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
   const [resuming, setResuming] = useState(false);
   async function resumeTaskSpace() {
     const session = graphSession.current;
-    if (!session || removingConversation.current) return;
+    if (!session || signingOut.current || removingConversation.current) return;
     if (request.current || queueLock.current) { resumePending.current = true; return; }
     speech.stop();
     resumePending.current = false;
@@ -580,16 +598,41 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
       if (voiceOutput) scheduleVoiceReply(finished, reply.voice_reply);
       refreshConversationList();
     } catch (failure: unknown) {
-      if (!controller.signal.aborted && graphSession.current === session) {
-        setError(requestFeedback(failure));
-        if (requestId) setMessages(previous => previous[previous.length - 1]?.streaming ? previous.slice(0, -1) : previous);
+      const isCurrent = () => request.current === controller && !controller.signal.aborted && graphSession.current === session;
+      if (!isCurrent()) return;
+      if (requestId) {
+        const originalId = requestId;
+        updateDraft(current => current.request_id === originalId
+          ? { ...current, content: '', status: '连接已中断，正在核对原回复' }
+          : current);
+        const saved = await getNovaConversation(session)
+          .then(conversation => conversation.messages.find(entry => entry.role === 'assistant' && entry.request_id === originalId))
+          .catch(() => undefined);
+        if (!isCurrent()) return;
+        refreshTaskGraphs();
+        setBusinessFailure({sessionId:session,requestId:originalId});
+        if (saved) {
+          updateDraft(current => current.request_id === originalId ? saved : current);
+          setError('');
+          refreshConversationList();
+          void getNovaBillResults(session).then(items => {
+            if (graphSession.current === session) mergeBillResults(items.filter(item => item.request_id === originalId));
+          }).catch(() => {});
+          void getNovaWealthViews(session).then(items => {
+            if (graphSession.current === session) mergeWealthViews(items.filter(item => item.request_id === originalId));
+          }).catch(() => {});
+          return;
+        }
+        setMessages(previous => previous.filter(entry => entry.request_id !== originalId || !entry.streaming));
       }
+      setError(requestFeedback(failure));
     } finally {
       if (request.current === controller) { request.current = null; setBusy(false); }
       setResuming(false);
     }
   }
   const scheduleResume = () => {
+    if (signingOut.current) return;
     if (resumeTimer.current !== null) window.clearTimeout(resumeTimer.current);
     resumeTimer.current = window.setTimeout(() => { resumeTimer.current = null; void resumeTaskSpace(); }, 600);
   };
@@ -598,17 +641,19 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
   // 本轮来源的上下文由触发对话的模块先写入 outboundPrompt；send 只发送文本和会话上下文。
   async function send(text: string, inputMode: 'text' | 'voice' = 'text') {
     const content = text.trim();
-    if (!content || busy || queueLock.current || loadingConversation || request.current) return;
+    if (!content || signingOut.current || busy || queueLock.current || loadingConversation || request.current) return;
     speech.stop();
     if(voiceModeRef.current)speech.prepare();
     //外部提示词：
     const source = outboundPrompt.current?.text === text ? outboundPrompt.current : null;
     outboundPrompt.current = null;
-    if (uncertainRetry.current?.content !== content) uncertainRetry.current = null;
+    if (uncertainRetry.current?.content !== content || (source && uncertainRetry.current.request.request_id !== source.id)) {
+      uncertainRetry.current = null;
+    }
     const controller = new AbortController();
     request.current = controller;
     const newRequest: NovaTaskRequest = {
-      request_id: source?.id??crypto.randomUUID(), session_id: activeConversationId || undefined,
+      request_id: source?.id??crypto.randomUUID(), session_id: source?.sessionId || activeConversationId || undefined,
       voice_output: voiceModeRef.current,
       input_mode: inputMode,
       ...businessContext,
@@ -619,10 +664,26 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
     const requestPageContext=uncertainRetry.current?.content === content
       ? uncertainRetry.current.pageContext : source?.context || pageContext;
     // 流式输入输出相关代码：
-    setMessages(previous => [...previous, { role: 'user', content, request_id: taskRequest.request_id },
-      { role: 'assistant', content: '', request_id: taskRequest.request_id, streaming: true }]);
+    const pending: Entry[] = [
+      { role: 'user', content, request_id: taskRequest.request_id },
+      { role: 'assistant', content: '', request_id: taskRequest.request_id, streaming: true },
+    ];
+    const switchSession = !!taskRequest.session_id && taskRequest.session_id !== activeConversationId;
+    let inserted = !switchSession;
+    if (inserted) setMessages(previous => [...previous, ...pending]);
     setInput(''); setError(''); setBusy(true); setShowHelp(false);
     try {
+      if (switchSession && taskRequest.session_id) {
+        // A scheduled task owns a separate conversation and a separate funding hold.
+        const target = taskRequest.session_id;
+        const [conversation, session] = await Promise.all([getNovaConversation(target), getNovaTaskSession(target)]);
+        if (controller.signal.aborted) return;
+        if (activeConversationId) await presentation.flush(activeConversationId);
+        if (controller.signal.aborted) return;
+        setActiveConversationId(target); setTaskSession(session);
+        setMessages([...conversation.messages, ...pending]); setShowHistory(false);
+        inserted = true;
+      }
       //如果没有session这里新建一个
       if (!taskRequest.session_id) {
         const created = await createNovaConversation();
@@ -652,7 +713,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
         setInput(draft => draft || content);
         if (taskRequest.session_id) setBusinessFailure({sessionId:taskRequest.session_id,requestId:taskRequest.request_id});
         // 失败请求及其半截回答不进入下一轮上下文。
-        setMessages(previous => previous[previous.length - 1]?.streaming ? previous.slice(0, -2) : previous.slice(0, -1));
+        if (inserted) setMessages(previous => previous[previous.length - 1]?.streaming ? previous.slice(0, -2) : previous.slice(0, -1));
       }
     } finally {
       if (!controller.signal.aborted) { setBusy(false); request.current = null; }
@@ -805,15 +866,23 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
       calendarGroups, subscriptionGroups, cardOperationGroups].some(group => group.size > 0);
   useLayoutEffect(() => {
     prepareLogoutRef.current = async () => {
+      const token = localStorage.getItem('token');
       signingOut.current = true;
       request.current?.abort();
+      resumePending.current = false;
+      if (resumeTimer.current !== null) {
+        window.clearTimeout(resumeTimer.current);
+        resumeTimer.current = null;
+      }
       const emptyConversation = hasSavedContent ? '' : activeConversationId ?? localStorage.getItem(nextConversationKey) ?? '';
       localStorage.setItem(nextConversationKey, emptyConversation);
       if (!hasSavedContent) return;
       setLoadingConversation(true);
       try {
         const created = await createNovaConversation({ timeout: 2500 });
-        localStorage.setItem(nextConversationKey, created.session_id);
+        if (token && localStorage.getItem('token') === token) {
+          localStorage.setItem(nextConversationKey, created.session_id);
+        }
       } catch {
         // The empty selection still opens a blank chat if the service was unreachable at sign-out.
       }
@@ -853,8 +922,12 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
     if (!promptRequest || promptRequest.userId !== userId || handledPrompt.current === promptRequest.id
         || !open || busy || loadingConversation || queueBusy || queueLock.current || request.current) return;
     handledPrompt.current = promptRequest.id;
-    outboundPrompt.current = promptRequest;
-    void send(promptRequest.text);
+    if (promptRequest.openOnly && promptRequest.sessionId) {
+      void selectConversation(promptRequest.sessionId);
+    } else {
+      outboundPrompt.current = promptRequest;
+      void send(promptRequest.text);
+    }
     onPromptHandled?.(promptRequest.id);
   }, [promptRequest, userId, open, busy, loadingConversation, queueBusy]);
   if (!open) return null;
@@ -880,7 +953,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
           {conversations.map(conversation => <div className="nova-history-item" key={conversation.session_id}><button type="button"
             className={conversation.session_id === activeConversationId ? 'active' : ''}
             aria-current={conversation.session_id === activeConversationId ? true : undefined}
-            disabled={busy || loadingConversation} onClick={() => {
+            disabled={busy || loadingConversation || conversation.unavailable} onClick={() => {
               if (conversation.session_id === activeConversationId) {
                 setShowHistory(false);
                 historyTrigger.current?.focus({ preventScroll: true });
@@ -938,7 +1011,10 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
           {!messages.some(entry => entry.role === 'assistant') && billActions.map(card => <NovaTaskSlot key={'bill:'+card.action_id} meta={metaFor('bill:'+card.action_id,card.title,'insights',card.status!=='pending')}><NovaBillCard key={card.action_id} card={card} disabled={busy || loadingConversation || queueBusy}
             onUpdated={updated => { if (billSession.current === updated.session_id) setBillActions(items => items.map(item => item.action_id === updated.action_id ? updated : item)); }} onActivity={onCardActivity} /></NovaTaskSlot>)}
           {messages.map((entry, index) => <div key={`${entry.request_id || index}-${entry.role}-${index}`} className="nova-turn-entry">
-            {entry.role==='assistant'&&entry.request_id&&taskGraphs[entry.request_id]?.length?<NovaTaskGraph key={'space:'+entry.request_id} graphs={taskGraphs[entry.request_id]} streaming={entry.streaming}/>:null}
+            {entry.role==='assistant'&&entry.request_id&&taskGraphs[entry.request_id]?.length?<NovaTaskGraph
+              key={'space:'+entry.request_id} graphs={taskGraphs[entry.request_id]} streaming={entry.streaming}
+              linkedCards={ids=>presentation.linkedCards(activeConversationId??'',ids)}
+              onRevealCard={key=>presentation.revealCard(activeConversationId??'',key)}/>:null}
             {showNovaMessage(entry)&&<div className={`nova-message nova-${entry.role}`}>
             <small>{entry.role === 'user' ? '你' : 'NOVA'}</small>
             {entry.role === 'assistant' ? (entry.content ? (
@@ -951,16 +1027,38 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
               {speech.error?.id===(entry.request_id??`message-${index}`)&&<small role="alert">{speech.error.message}</small>}
               {voiceReplyError?.id===(entry.request_id??`message-${index}`)&&<small role="alert">{voiceReplyError.message}</small>}
             </div>}
+            {entry.role === 'assistant' && entry.content && !entry.streaming && activeConversationId && entry.request_id &&
+              <NovaTurnAudit key={activeConversationId+':'+entry.request_id} sessionId={activeConversationId} requestId={entry.request_id} />}
             {entry.streaming && <p className="hint" role="status">{entry.status ? `${entry.status}…` : entry.content ? '▍' : '正在理解你的需求…'}</p>}
-            {entry.details && <small>{entry.details.mode === 'offline' ? '离线规则' : '模型回答'}{visibleToolCalls(entry.details).length > 0 && ` · 处理记录 ${visibleToolCalls(entry.details).length} 项`}</small>}
-            {entry.details?.grounding && <small className="hint">{({
-              grounded: '依据后端结果生成', partial: '部分结果未核实，请查看处理记录',
+            {entry.details && <small>{entry.details.mode === 'replay' ? '已保存的回复' : entry.details.mode === 'offline' ? '离线模式' : '模型回答'}{visibleToolCalls(entry.details).length > 0 && ` · 处理记录 ${visibleToolCalls(entry.details).length} 项`}</small>}
+            {entry.role === 'assistant' && entry.request_id && taskGraphs[entry.request_id]?.some(graph =>
+              graph.nodes.some(node => node.status === 'failed' || node.status === 'skipped')) ?
+              <small className="hint">部分步骤未完成，可展开任务规划核对</small> : entry.details?.grounding && <small className="hint">{({
+              grounded: '依据后端结果生成',
+              partial: '部分结果未核实，请查看处理记录',
               abstained: '尚无可核验的业务结果', blocked: '本次请求已停止处理',
             })[entry.details.grounding.status]}</small>}
             {visibleToolCalls(entry.details).map((call, callIndex) => <details key={callIndex}><summary>{TOOL_LABELS[call.name]}{!call.result.error ? '' : String(call.result.error).endsWith('_NO_CHANGE') ? '（无需修改）' : '（失败）'}</summary><p>{queryRecord(call)}</p></details>)}
             </div>}
-            {entry.role==='assistant'&&billResults.filter(card=>card.request_id===entry.request_id).sort((a,b)=>(a.position??0)-(b.position??0)).map(card=><Suspense key={card.result_id} fallback={<p role="status">正在加载账单图表…</p>}><NovaBillResults card={card} onNavigate={onBillNavigate}/></Suspense>)}
-            {entry.role==='assistant'&&wealthViews.filter(view=>view.request_id===entry.request_id).sort((a,b)=>a.position-b.position).map(view=><Suspense key={view.view_id} fallback={<p role="status">正在加载产品详情…</p>}><NovaWealthProductView view={view}/></Suspense>)}
+            {entry.role==='assistant'&&billResults.filter(card=>card.request_id===entry.request_id).sort((a,b)=>(a.position??0)-(b.position??0)).map(card=>
+              <ContentBoundary key={card.result_id} fallback={<section className="nova-bill-result">
+                <p role="alert">账单结果卡暂时无法显示。</p>
+                <p>{card.summary}</p>
+                <button type="button" className="secondary" onClick={() => onBillNavigate(card.target)}>到工作台查看最新数据</button>
+              </section>}>
+                <Suspense fallback={<p role="status">正在加载账单结果…</p>}>
+                  <NovaBillResults card={card} onNavigate={onBillNavigate}/>
+                </Suspense>
+              </ContentBoundary>)}
+            {entry.role==='assistant'&&wealthViews.filter(view=>view.request_id===entry.request_id).sort((a,b)=>a.position-b.position).map(view=>
+              <ContentBoundary key={view.view_id} fallback={<section className="card">
+                <p role="alert">理财产品资料暂时无法显示。</p>
+                <button type="button" className="secondary" onClick={() => onNavigate('wealth')}>前往理财工作台</button>
+              </section>}>
+                <Suspense fallback={<p role="status">正在加载产品详情…</p>}>
+                  <NovaWealthProductView view={view}/>
+                </Suspense>
+              </ContentBoundary>)}
             {entry.role === 'assistant' && billActions.filter(card => positionFor('bill:'+card.action_id,card.request_id)===index).map(card => <NovaTaskSlot key={'bill:'+card.action_id} meta={metaFor('bill:'+card.action_id,card.title,'insights',card.status!=='pending')}><NovaBillCard key={card.action_id} card={card} disabled={busy || loadingConversation || queueBusy}
               onUpdated={updated => { if (billSession.current === updated.session_id) setBillActions(items => items.map(item => item.action_id === updated.action_id ? updated : item)); }} onActivity={onCardActivity} /></NovaTaskSlot>)}
             {taskGroups.get(index)?.map(task => <div key={task.chat_task_id} className="nova-task-anchor"
@@ -992,7 +1090,12 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
               onNavigate={onScheduledNavigate}
               onUpdated={tasks => setTaskSession(previous => previous ? { ...previous, scheduled_tasks: tasks } : previous)}
               onStart={started => { if (started.dispatch_request_id) {
-                outboundPrompt.current={id:started.dispatch_request_id,text:started.description,context:pageContext,userId};
+                if (started.dispatch_pending === false && started.dispatch_session_id) {
+                  void selectConversation(started.dispatch_session_id);
+                  return;
+                }
+                outboundPrompt.current={id:started.dispatch_request_id,text:started.description,context:pageContext,userId,
+                  sessionId:started.dispatch_session_id};
                 void send(started.description);
               } }}
               onActivity={onCardActivity} /></NovaTaskSlot>)}
@@ -1000,7 +1103,7 @@ export default function NovaChat({ headerControls, name, userId, open, onClose, 
               task={task} sessionId={taskSession!.session_id} disabled={busy || loadingConversation}
               onUpdated={tasks => setTaskSession(previous => previous ? { ...previous, shop_tasks: tasks } : previous)}
               onActivity={onCardActivity} /></NovaTaskSlot>)}
-            {calendarGroups.get(index)?.map(task => <NovaTaskSlot key={'calendar:'+task.entry_id} meta={metaFor('calendar:'+task.entry_id,'日程','calendar',!!task.event)}><NovaCalendarCard key={task.entry_id}
+            {calendarGroups.get(index)?.map(task => <NovaTaskSlot key={'calendar:'+task.entry_id} meta={metaFor('calendar:'+task.entry_id,'日程','calendar',!!task.event || !!task.deleted || task.status === 'COMPLETED')}><NovaCalendarCard key={task.entry_id}
               task={task} sessionId={taskSession!.session_id} disabled={busy || loadingConversation}
               onUpdated={tasks => setTaskSession(previous => previous ? { ...previous, calendar_tasks: tasks } : previous)}
               onActivity={onCardActivity} /></NovaTaskSlot>)}

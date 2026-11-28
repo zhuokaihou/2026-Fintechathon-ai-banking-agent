@@ -2,7 +2,7 @@ import axios from 'axios';
 import {publishSecurityDenial} from './securityState';
 import type { AxiosInstance, InternalAxiosRequestConfig, AxiosResponse } from 'axios';
 import {changesAssetFacts,invalidateAssetSummary} from './assetSummaryEvents';
-import {AUTHENTICATION_EXPIRED_EVENT,isSessionAuthenticationFailure} from '../utils/sessionAuthentication';
+import {expireRequestSession} from '../utils/sessionAuthentication';
 
 /**
  * Axios 实例封装 + 请求/响应拦截器
@@ -43,10 +43,7 @@ apiClient.interceptors.response.use(
 
       switch (status) {
         case 401:
-          if (isSessionAuthenticationFailure(error)) {
-            localStorage.removeItem('token');
-            localStorage.removeItem('bank-user');
-            window.dispatchEvent(new Event(AUTHENTICATION_EXPIRED_EVENT));
+          if (expireRequestSession(error, error.config?.headers?.Authorization)) {
             console.error('认证失败，请重新登录');
           }
           break;

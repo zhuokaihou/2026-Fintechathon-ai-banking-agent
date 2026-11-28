@@ -1,4 +1,5 @@
 """NOVA 流式输出：模型 SSE 增量解析、工具循环事件与 /chat/stream 协议；不访问外网。"""
+import asyncio
 import json
 
 import httpx
@@ -6,6 +7,8 @@ import pytest
 from fastapi import FastAPI
 
 from backend.app.middleware.auth import create_access_token
+from backend.app.routers.bank_conversations import router as conversation_router
+from backend.app.routers import nova as nova_router
 from backend.app.routers.nova import router
 from backend.app.services.ai import nova
 from backend.app.services.ai.llm import LLMError, LLMService
@@ -91,7 +94,77 @@ async def test_malformed_stream_and_http_errors(monkeypatch):
 def app_client():
     app = FastAPI()
     app.include_router(router)
+    app.include_router(conversation_router)
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test')
+
+
+@pytest.mark.asyncio
+async def test_waiting_stream_emits_comments_without_restarting_or_altering_the_reply(monkeypatch):
+    monkeypatch.setattr(nova_router, 'SSE_HEARTBEAT_SECONDS', 0.01)
+    queue = asyncio.Queue()
+    release = asyncio.Event()
+    runs = 0
+
+    async def run():
+        nonlocal runs
+        runs += 1
+        await release.wait()
+        await queue.put({'type': 'status', 'text': '核对完成'})
+        await queue.put({'type': 'done', 'reply': '已保存的真实结果'})
+        await queue.put(None)
+
+    opening = {'type': 'resume', 'request_id': 'existing-request'}
+    stream = nova_router._stream_events(queue, run, opening=opening)
+    assert parse_events(await anext(stream)) == [opening]
+    assert await anext(stream) == ': keep-alive\n\n'
+    assert await anext(stream) == ': keep-alive\n\n'
+    assert runs == 1
+    release.set()
+    remaining = [chunk async for chunk in stream]
+    assert parse_events(''.join(remaining)) == [
+        {'type': 'status', 'text': '核对完成'},
+        {'type': 'done', 'reply': '已保存的真实结果'},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_waiting_stream_cancels_the_active_turn_after_disconnect(monkeypatch):
+    monkeypatch.setattr(nova_router, 'SSE_HEARTBEAT_SECONDS', 0.01)
+    queue = asyncio.Queue()
+    closed = asyncio.Event()
+
+    async def run():
+        try:
+            await asyncio.Future()
+        finally:
+            closed.set()
+
+    stream = nova_router._stream_events(queue, run)
+    assert await anext(stream) == ': keep-alive\n\n'
+    await stream.aclose()
+    assert closed.is_set()
+
+
+@pytest.mark.asyncio
+async def test_same_conversation_has_one_active_continuation_per_worker():
+    user = {'user_id': 'U001'}
+    first = nova_router._admit_space_continuation('graph-session', user)
+    second = nova_router._admit_space_continuation('graph-session', user)
+    try:
+        assert await anext(first) == 'U001'
+        assert await anext(second) is None
+        await second.aclose()
+        duplicate = nova_router._admit_space_continuation('graph-session', user)
+        assert await anext(duplicate) is None
+        await duplicate.aclose()
+    finally:
+        await first.aclose()
+        await second.aclose()
+    resumed = nova_router._admit_space_continuation('graph-session', user)
+    try:
+        assert await anext(resumed) == 'U001'
+    finally:
+        await resumed.aclose()
 
 
 @pytest.mark.asyncio
@@ -120,10 +193,51 @@ async def test_stream_endpoint_auth_validation_and_events(monkeypatch):
         response = await client.post('/api/v1/nova/chat/stream', json={'message': '我的卡'})
         assert 'event: tool' in response.text
         events = parse_events(response.text)
-        assert events[-1].pop('session_id').startswith('NOVA-')
-        assert events == [
-            {'type': 'tool', 'name': 'list_cards'}, {'type': 'delta', 'text': '你有'}, {'type': 'delta', 'text': '两张卡'},
-            {'type': 'done', 'reply': '你有两张卡', 'mode': 'model', 'tool_calls': []}]
+        assert events[:3] == [{'type': 'tool', 'name': 'list_cards'}, {'type': 'delta', 'text': '你有'},
+                              {'type': 'delta', 'text': '两张卡'}]
+        assert events[-1]['type'] == 'done' and events[-1]['reply'] == '你有两张卡'
+        assert events[-1]['session_id'].startswith('NOVA-')
+        assert events[-1]['bill_result_cards'] == events[-1]['wealth_product_views'] == []
+
+
+@pytest.mark.asyncio
+async def test_saved_turn_replays_across_rest_and_sse_without_model_or_second_message(monkeypatch):
+    calls = []
+
+    async def reply_once(message, history, *, context, on_event=None):
+        calls.append((context.session_id, context.request_id))
+        assert len(calls) == 1
+        return {'mode': 'model', 'reply': '已查询本人卡片。', 'tool_calls': [
+            {'name': 'list_cards', 'result': {'data': {'items': []}}}]}
+
+    monkeypatch.setattr(nova, 'chat', reply_once)
+    async with app_client() as client:
+        client.headers['Authorization'] = 'Bearer ' + create_access_token({'sub': 'U001'})
+        payload = {'message': '查询我的卡片', 'request_id': 'saved-turn-test', 'voice_output': False}
+        initial = await client.post('/api/v1/nova/chat', json=payload)
+        assert initial.status_code == 200
+        payload['session_id'] = initial.json()['session_id']
+
+        replay = await client.post('/api/v1/nova/chat/stream', json=payload)
+        assert replay.status_code == 200
+        events = parse_events(replay.text)
+        assert [event['type'] for event in events] == ['done']
+        assert events[0]['reply'] == initial.json()['reply']
+        assert events[0]['mode'] == 'replay' and events[0]['tool_calls'] == []
+        assert events[0]['session_id'] == payload['session_id']
+        repeat = await client.post('/api/v1/nova/chat', json=payload)
+        assert repeat.json() == {key: value for key, value in events[0].items() if key != 'type'}
+
+        different = await client.post('/api/v1/nova/chat/stream', json={**payload, 'message': '今天星期几？'})
+        assert different.status_code == 409
+        history = await client.get('/api/v1/bank/nova/conversations/' + payload['session_id'])
+        assert [(item['request_id'], item['role']) for item in history.json()['messages']] == [
+            (payload['request_id'], 'user'), (payload['request_id'], 'assistant'),
+        ]
+        stranger = {'Authorization': 'Bearer ' + create_access_token({'sub': 'U002'})}
+        forbidden = await client.post('/api/v1/nova/chat', headers=stranger, json=payload)
+        assert forbidden.status_code == 404 and events[0]['reply'] not in forbidden.text
+        assert len(calls) == 1
 
 
 @pytest.mark.asyncio

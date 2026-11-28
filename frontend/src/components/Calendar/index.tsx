@@ -1,4 +1,5 @@
 import {focusWorkspaceTarget} from '../../utils/workspaceFocus';
+import { captureActiveSession } from '../../utils/sessionAuthentication';
 import Modal from '../Modal';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as calendar from '../../services/calendar';
@@ -71,7 +72,7 @@ type AgendaEntry = { at: number; event: calendar.CalendarEvent } | { at: number;
 
 type ActivityAction = calendar.CalendarActivity['actions'][number];
 const ACTION_LABELS: Record<ActivityAction, string> = {
-  start: '开始执行', finish: '完成任务', edit: '修改', cancel: '取消任务',
+  start: '开始执行', resume: '继续办理', finish: '完成任务', edit: '修改', cancel: '取消任务',
 };
 // 到点的自定义任务即可开始；后端开始时会再核对时间。
 const activityActions = (item: calendar.CalendarActivity, now: number): ActivityAction[] =>
@@ -143,6 +144,7 @@ export default function Calendar({ revision, onContextChange, accounts, onFundsC
   const [description, setDescription] = useState('');
   const [location, setLocation] = useState('');
   const [formError, setFormError] = useState('');
+  const pendingEventCreate = useRef<{key: string; requestId: string} | null>(null);
   const [deleting, setDeleting] = useState<calendar.CalendarEvent | null>(null);
   const [editingEvent, setEditingEvent] = useState<calendar.CalendarEvent | null>(null);
   const [taskDraft, setTaskDraft] = useState<CustomTaskDraft | null>(null);
@@ -240,7 +242,13 @@ export default function Calendar({ revision, onContextChange, accounts, onFundsC
     setStarts(beijingInput(new Date(item.starts_at))); setEnds(item.ends_at ? beijingInput(new Date(item.ends_at)) : '');
     setDescription(item.description); setLocation(item.location); setFormError(''); setOpen(true);
   };
-  const closeForm = () => { setOpen(false); setMutation(undefined); setEditingEvent(null); };
+  const closeForm = () => {
+    if (pendingEventCreate.current) {
+      pendingEventCreate.current = null;
+      setRefresh(value => value + 1);
+    }
+    setOpen(false); setMutation(undefined); setEditingEvent(null);
+  };
   const addTask = () => {
     const at = new Date(Math.max(Date.now() + 5 * 60_000, new Date(`${selected}T09:00:00+08:00`).getTime()));
     setTaskDraft({ description: '', scheduledAt: beijingInput(at), lockAmount: '', lockAccount: '' });
@@ -262,21 +270,28 @@ export default function Calendar({ revision, onContextChange, accounts, onFundsC
     }
     // 取消、撤销和完成先请本人在确认窗口中再次确认。
     if ((action === 'cancel' || action === 'finish') && ending?.item !== item) { setEnding({ item, action }); return; }
+    const isCurrent = captureActiveSession();
+    if (!isCurrent()) return;
     setBusy(true); setNotice('');
     try {
       if (item.kind === 'custom_task') {
-        if (action === 'start') {
+        if (action === 'start' || action === 'resume') {
           const started = await bank.startScheduledTask(item.task_id);
-          onDispatch(started); changed('任务已启动，请在 NOVA 查看进度。');
+          if (!isCurrent()) return;
+          onDispatch(started); changed('请在任务的 NOVA 对话中查看进度。');
         } else {
           const ended = action === 'finish' ? await bank.finishScheduledTask(item.task_id) : await bank.cancelScheduledTask(item.task_id);
+          if (!isCurrent()) return;
           changed(`${action === 'finish' ? '任务已完成' : '任务已取消'}${ended.lock?.returned_fen ? `，${yuanText(ended.lock.returned_fen)} 已退回活期` : ''}。`, !!ended.lock);
         }
       } else if (action === 'cancel') {
-        const result = await cancelTransfer(await latestTransfer(item, 'cancel'));
+        const latest = await latestTransfer(item, 'cancel');
+        if (!isCurrent()) return;
+        const result = await cancelTransfer(latest);
+        if (!isCurrent()) return;
         changed(result.outcome === 'CANCELLED' ? '定时转账已撤销' : '撤销请求已提交，请稍后查看结果', true);
       }
-    } catch (error) { setNotice(errorMessage(error, '操作失败，请刷新后重试')); }
+    } catch (error) { if (isCurrent()) setNotice(errorMessage(error, '操作失败，请刷新后重试')); }
     finally { setBusy(false); setEnding(null); }
   };
   // NOVA 交给本页的定时任务：已创建的定位到对应日期，草稿则打开添加定时任务窗口。
@@ -399,10 +414,24 @@ export default function Calendar({ revision, onContextChange, accounts, onFundsC
     try {
       const values = { title: title.trim(), description, location, starts_at: startDate.toISOString(), ends_at: endDate?.toISOString() ?? null };
       if (editingEvent) await calendar.updateEvent(editingEvent.event_id, values);
-      else await calendar.createEvent(values);
+      else {
+        const key = JSON.stringify(values);
+        if (pendingEventCreate.current?.key !== key) {
+          pendingEventCreate.current = { key, requestId: crypto.randomUUID() };
+        }
+        await calendar.createEvent(values, pendingEventCreate.current.requestId);
+        pendingEventCreate.current = null;
+      }
       setOpen(false); setEditingEvent(null); selectDay(beijingTime(startDate).split(' ')[0]); setRefresh(value => value + 1); setNotice(editingEvent ? '事件已修改' : '事件已添加');
-    } catch (error) { setFormError(errorMessage(error)); }
-    finally { setBusy(false); }
+    } catch (error) {
+      const status = (error as { response?: { status: number } })?.response?.status;
+      if (pendingEventCreate.current && (!status || status === 408 || status >= 500)) {
+        setFormError('保存结果暂时无法核对。保留当前内容，再点“保存事件”可核对原事件。');
+      } else {
+        pendingEventCreate.current = null;
+        setFormError(errorMessage(error));
+      }
+    } finally { setBusy(false); }
   };
   const upload = async (file?: File) => {
     if (!file || busy) return;

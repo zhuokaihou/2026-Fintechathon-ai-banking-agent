@@ -2,7 +2,7 @@
 
 import asyncio
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from dataclasses import replace
 from uuid import uuid4
 
@@ -61,6 +61,45 @@ async def bank_store(request, tmp_path, monkeypatch):
             async with admin.begin() as conn:
                 await conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
             await admin.dispose()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_continuations_reserve_only_one_fresh_or_stale_checkpoint(bank_store):
+    from backend.app.models.nova_task_graph import NovaTaskGraphORM
+    from backend.app.services.bank import nova_conversations, nova_task_graphs
+
+    _, sessions = bank_store
+    owner, session_id, request_id = "U1", "continuation-claims", "resume-raced"
+    plan = {"kind": "space", "version": 1, "rationale": "先准备后核对", "graphs": [], "touched": []}
+    async with sessions() as db:
+        nova_conversations.add_conversation(db, owner, session_id, "并发恢复")
+        await db.commit()
+
+    async def claim():
+        async with sessions() as db:
+            return await nova_task_graphs.claim(db, owner, session_id, request_id, plan)
+
+    async def age():
+        async with sessions() as db:
+            key = nova_task_graphs._row_key(owner, session_id, request_id)
+            row = await db.get(NovaTaskGraphORM, key)
+            row.created_at = datetime.now(timezone.utc) - timedelta(seconds=nova_task_graphs.CLAIM_STALE_SECONDS + 1)
+            await db.commit()
+
+    first = [item for item in await asyncio.gather(claim(), claim(), claim()) if item is not None]
+    assert len(first) == 1 and first[0]["version"] == 1
+    async with sessions() as db:
+        await nova_task_graphs.save(db, owner, session_id, request_id, {**plan, "version": 2, "rationale": "已保存步骤"})
+        await db.commit()
+    await age()
+
+    resumed = [item for item in await asyncio.gather(claim(), claim(), claim()) if item is not None]
+    assert len(resumed) == 1
+    assert resumed[0]["version"] == 2 and resumed[0]["rationale"] == "已保存步骤"
+    async with sessions() as db:
+        await nova_conversations.append_reply(db, owner, session_id, request_id, "已保存结果")
+    await age()
+    assert await claim() is None
 
 
 def command(operation: str, amount: int = 1234) -> BankTransferCommand:

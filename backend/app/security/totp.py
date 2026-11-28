@@ -6,6 +6,7 @@
 """
 
 import base64
+import hmac
 import time
 from io import BytesIO
 
@@ -51,8 +52,15 @@ def current_timestep() -> int:
     return int(time.time()) // TIME_STEP
 
 
-def verify_code(secret: str, code: str) -> bool:
-    """校验用户提交的 6 位验证码是否与密钥匹配。"""
-    if not code or not code.strip():
-        return False
-    return pyotp.TOTP(secret).verify(code.strip(), valid_window=VALID_WINDOW)
+def matching_timestep(secret: str, code: str) -> int | None:
+    """返回匹配的最新时间步，让调用方在事务内记录该步已使用。"""
+    code = code.strip()
+    if len(code) != 6 or not code.isascii() or not code.isdecimal():
+        return None
+    current = current_timestep()
+    totp = pyotp.TOTP(secret, interval=TIME_STEP)
+    earliest = max(0, current - VALID_WINDOW)
+    for step in range(current + VALID_WINDOW, earliest - 1, -1):
+        if hmac.compare_digest(totp.generate_otp(step), code):
+            return step
+    return None

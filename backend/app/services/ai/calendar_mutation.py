@@ -116,7 +116,11 @@ async def confirm_calendar_task(db, *, user_id: str, session_id: str, entry_id: 
     session = await _owned_session(db, user_id, session_id)
     state = json.loads(json.dumps(session.state or {})) if session else {}
     entry = next((item for item in state.get('calendar_tasks', []) if item.get('entry_id') == entry_id and item.get('kind') == 'mutation'), None)
-    if entry is None or entry.get('closed') or entry.get('status') != 'PENDING':
+    if entry is None or entry.get('closed'):
+        raise CardTaskError('日程任务不存在或已完成', 'CALENDAR_TASK_NOT_FOUND', 404)
+    if entry.get('status') == 'COMPLETED' and card_version is not None and entry.get('card_version') == card_version + 1:
+        return await chat_calendar_tasks(db, user_id, state)
+    if entry.get('status') != 'PENDING':
         raise CardTaskError('日程任务不存在或已完成', 'CALENDAR_TASK_NOT_FOUND', 404)
     if card_version is not None and card_version != entry.get('card_version', 0):
         raise CardTaskError('日程卡已被更新，请核对最新内容后再确认', 'STALE_CARD_VERSION', 409)

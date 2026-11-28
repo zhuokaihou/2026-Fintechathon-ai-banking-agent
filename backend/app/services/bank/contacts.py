@@ -4,6 +4,7 @@ from ..audit.spans import audited
 from uuid import uuid4
 
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...database.connection import AsyncSessionLocal
 from ...models.account import AccountORM
@@ -33,11 +34,13 @@ def _nickname(value: str | None) -> str | None:
     return result or None
 
 
-async def list_contacts(owner_id: str) -> list[dict]:
-    async with AsyncSessionLocal() as db:
-        rows = (await db.scalars(select(ContactORM).where(ContactORM.user_id == owner_id)
-                                 .order_by(ContactORM.name, ContactORM.contact_id))).all()
-        return [_view(row) for row in rows]
+async def list_contacts(owner_id: str, *, session: AsyncSession | None = None) -> list[dict]:
+    if session is None:
+        async with AsyncSessionLocal() as db:
+            return await list_contacts(owner_id, session=db)
+    rows = (await session.scalars(select(ContactORM).where(ContactORM.user_id == owner_id)
+                                  .order_by(ContactORM.name, ContactORM.contact_id))).all()
+    return [_view(row) for row in rows]
 
 
 @audited("contacts")

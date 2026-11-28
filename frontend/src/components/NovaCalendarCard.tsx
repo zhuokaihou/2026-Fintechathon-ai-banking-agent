@@ -2,7 +2,7 @@ import {requestFeedback} from '../utils/requestFeedback';
 import {useTaskField,useTaskPrefill} from './NovaTaskPresentation';
 import { useEffect, useState, type FormEvent } from 'react';
 import * as calendar from '../services/calendar';
-import { dismissNovaCalendarTask, linkNovaCalendarTask, type NovaChatCalendarTask } from '../services/nova';
+import { createNovaCalendarTaskEvent, dismissNovaCalendarTask, type NovaChatCalendarTask } from '../services/nova';
 import { beijingTime, fromBeijingInput } from '../utils/time';
 import NovaCalendarMutationCard from './NovaCalendarMutationCard';
 
@@ -50,9 +50,13 @@ function LegacyNovaCalendarCard({ task, sessionId, disabled, onUpdated, onActivi
     if (endsAt && new Date(endsAt) <= new Date(startsAt)) { setError('结束时间必须晚于开始时间'); return; }
     setBusy(true); setError('');
     try {
-      const created = await calendar.createEvent({ title: title.trim(), description, location, starts_at: startsAt, ends_at: endsAt });
-      onUpdated(await linkNovaCalendarTask(sessionId, task.entry_id, created.event_id));
-      setEvent(created); onActivity?.();
+      const updated = await createNovaCalendarTaskEvent(sessionId, task.entry_id,
+        { title: title.trim(), description, location, starts_at: startsAt, ends_at: endsAt });
+      const saved = updated.find(item => item.entry_id === task.entry_id);
+      onUpdated(updated);
+      setEvent(saved?.event ?? null);
+      setDeleted(saved?.deleted ?? false);
+      onActivity?.();
     } catch (err) { setError(errorText(err)); }
     finally { setBusy(false); }
   }
@@ -90,7 +94,7 @@ function LegacyNovaCalendarCard({ task, sessionId, disabled, onUpdated, onActivi
         {event.description && <li><span>备注</span><span>{event.description}</span></li>}
       </ul>
       {!deleted && <div className="nova-transfer-actions"><button type="button" className="secondary" disabled={off} onClick={() => void remove()}>{busy ? '正在删除…' : '删除此日程'}</button></div>}
-    </> : <form className="nova-collection-form" onSubmit={event => void submit(event)}>
+    </> : deleted ? <p className="hint">此日程已删除。</p> : <form className="nova-collection-form" onSubmit={event => void submit(event)}>
       <label>事件名称<input required maxLength={200} value={title} disabled={off} placeholder="例如：和朋友吃饭" onChange={e => setTitle(e.target.value)} /></label>
       <label>日期<input type="date" required value={day} disabled={off} onChange={e => setDay(e.target.value)} /></label>
       <label>开始时间（北京时间）<input type="time" required value={start} disabled={off} onChange={e => setStart(e.target.value)} /></label>

@@ -13,7 +13,7 @@ from ...schemas.nova import StrictModel
 from ...domain import wealth_card_form as form
 from .grounding import money
 
-MAX_PRODUCTS = 10
+MAX_PRODUCTS = 3
 CATEGORY = form.literal('category')
 
 
@@ -192,12 +192,14 @@ async def search_products(arguments: ProductSearchArguments, context) -> dict:
                 '换一批的位置已失效或与检索条件不一致；请不带 next_batch_cursor、用相同条件重新检索。')}
         return {'error': 'PRODUCT_SEARCH_UNAVAILABLE', 'message': f'产品检索暂时无法完成（{error}），请稍后重试。'}
     items = group.get('items') or []
+    if len(items) > MAX_PRODUCTS:
+        return {'error': 'PRODUCT_SEARCH_UNAVAILABLE', 'message': '候选产品批次超出约定数量，请重新检索。'}
     explanation = group.get('risk_explanation')
     next_cursor = group.get('next_cursor')
     has_more = isinstance(next_cursor, str) and bool(next_cursor)
     return {'data_kind': 'wealth_product_candidates', 'filter': group.get('filter'), 'status': group.get('status'),
             'batch_count': len(items), 'has_more': has_more, 'next_batch_cursor': next_cursor if has_more else None,
-            'products': [_candidate(item) for item in items[:MAX_PRODUCTS]],
+            'products': [_candidate(item) for item in items],
             'risk_explanation': explanation if isinstance(explanation, (dict, str)) else None,
             'risk_assessment': await _assessment_view(context.db, context.user_id),
             'notice': ('候选分批展示，每批最多 3 只，batch_count 只是本批数量，不是符合条件的全部数量。'

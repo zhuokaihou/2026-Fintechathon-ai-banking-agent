@@ -1,4 +1,6 @@
+import type { EventCreate } from './calendar';
 import { apiClient } from './api';
+import { authenticationExpiredMessage, expireRequestSession } from '../utils/sessionAuthentication';
 import type { BillQuery } from './bills';
 import type { BankCard, CardAction, CardOperation, PaymentRequest, Subscription, TaskSnapshot, ScheduledTask } from './bank';
 import type { CalendarEvent } from './calendar';
@@ -63,7 +65,10 @@ export const getNovaTaskGraphs=(sessionId:string)=>apiClient.get<NovaTaskGraph[]
 export type NovaWealthProductView = {view_id:string;request_id:string;position:number;product_id:string;product_version:number|null;name:string;period:'1m'|'3m'|'1y'};
 export const getNovaBillResults=(sessionId:string)=>apiClient.get<NovaBillResult[]>(`/nova/conversations/${sessionId}/bill-results`).then(r=>r.data);
 export const getNovaWealthViews=(sessionId:string)=>apiClient.get<NovaWealthProductView[]>(`/nova/conversations/${sessionId}/wealth-views`).then(r=>r.data);
-export type NovaPromptRequest = { id: string; text: string; context: NovaPageContext; userId: string };
+export type NovaPromptRequest = {
+  id: string; text: string; context: NovaPageContext; userId: string;
+  sessionId?: string; openOnly?: boolean;
+};
 export type NovaBillAction = {
   action_id: string; request_id: string; session_id: string;
   status: 'pending' | 'completed' | 'cancelled' | 'expired';
@@ -78,7 +83,7 @@ export const getNovaBillActions = (sessionId: string) =>
 export const decideNovaBillAction = (card: NovaBillAction, decision: 'confirm' | 'cancel') =>
   apiClient.post<NovaBillAction>(`/nova/conversations/${card.session_id}/bill-actions/${card.action_id}/decision`,
     { decision, card_version: card.card?.version }).then(r => r.data);
-export type NovaConversation = { session_id: string; title: string; created_at: string; updated_at: string };
+export type NovaConversation = { session_id: string; title: string; created_at: string; updated_at: string; unavailable?: boolean };
 export type NovaConversationDetail = NovaConversation & { messages: NovaMessage[] };
 /** 聊天中的店铺订单：已下单时含订单（付款由本人在卡片中确认），否则为预填表单。 */
 /** 聊天中的自定义定时任务：已创建时含任务视图，否则为预填表单。 */
@@ -110,6 +115,7 @@ export type NovaShopCardView = NovaTaskCard<{
   products: { option_id: string; label: string; price_fen: number; description: string | null }[];
   payment_accounts: { option_id: string; label: string; available_fen: number | null; selected: boolean }[];
 }> & { notice: string | null; payment_editable: boolean; awaiting_user: string[];
+  payment_budget?: { status: 'active' | 'unavailable'; remaining_fen: number } | null;
   order: { order_id: string; product_name: string; quantity: number; unit_price_fen: number; total_fen: number;
     status: string; payment_request_id: string | null; refunded_fen: number | null } | null };
 /** 聊天中的日程：信息完整时已创建（event），否则为预填表单（prefill）。 */
@@ -211,7 +217,7 @@ export type NovaReply = {
   };
   wealth_cards?: NovaWealthCard[];
   reply: string;
-  mode: 'model' | 'offline';
+  mode: 'model' | 'offline' | 'replay';
   tool_calls: { name: string; result: Record<string, unknown> & { error?: string; local_time?: string; timezone?: string } }[];
   session_id?: string;
   session_version?: number;
@@ -296,9 +302,9 @@ export const refreshNovaCollection = (sessionId: string, collectionId: string) =
 
 
 
-export const linkNovaCalendarTask = (sessionId: string, entryId: string, eventId: string) =>
-  apiClient.post<{ calendar_tasks: NovaChatCalendarTask[] }>(`/nova/task-sessions/${sessionId}/calendar-tasks/${entryId}/event`,
-    { event_id: eventId }).then(r => r.data.calendar_tasks);
+export const createNovaCalendarTaskEvent = (sessionId: string, entryId: string, event: EventCreate) =>
+  apiClient.post<{ calendar_tasks: NovaChatCalendarTask[] }>(`/nova/task-sessions/${sessionId}/calendar-tasks/${entryId}/create-event`, event)
+    .then(r => r.data.calendar_tasks);
 export const dismissNovaCalendarTask = (sessionId: string, entryId: string, cardVersion: number) =>
   cancelNovaTaskCard(sessionId, 'calendar', entryId, cardVersion).then(result => result.calendar_tasks ?? []);
 /** 本人确认执行日程卡：服务端只按卡上保存的字段执行，cardVersion 防止确认时卡片已被改动。 */
@@ -368,6 +374,17 @@ const novaError = (status: number, detail: NovaErrorDetail) => Object.assign(new
   response: { status, data: { detail } },
 });
 
+
+async function novaResponseError(response: Response, token: string | null, fallback: string) {
+  const body = await response.json().catch(() => ({}));
+  const error = { response: { status: response.status, data: body } };
+  if (expireRequestSession(error, token ? 'Bearer ' + token : undefined)) {
+    return novaError(response.status, { message: authenticationExpiredMessage });
+  }
+  return novaError(response.status,
+    typeof body?.detail === 'object' && body.detail ? body.detail : { message: fallback });
+}
+
 /**
  * 流式提问：先回调工具进度，后端核验后的正文通过 delta 发布；done 为完整结果。
  * 浏览器不支持读取响应流时退回一次性接口。
@@ -380,11 +397,7 @@ export async function streamNova(message: string, signal: AbortSignal,
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     body: JSON.stringify({ message, page_context: pageContext, ...taskRequest }),
   });
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({}));
-    if (response.status === 401) localStorage.removeItem('token');
-    throw novaError(response.status, typeof body?.detail === 'object' && body.detail ? body.detail : { message: '查询失败，请重新发送。' });
-  }
+  if (!response.ok) throw await novaResponseError(response, token, '查询失败，请重新发送。');
   if (!response.body) return askNova(message, signal, pageContext, taskRequest);
   return readNovaStream(response.body, onEvent);
 }
@@ -424,11 +437,7 @@ export async function continueNovaTaskSpace(sessionId: string, signal: AbortSign
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     body: JSON.stringify({ page_context: pageContext, voice_output: voiceOutput }),
   });
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({}));
-    if (response.status === 401) localStorage.removeItem('token');
-    throw novaError(response.status, typeof body?.detail === 'object' && body.detail ? body.detail : { message: '后续步骤暂时无法继续。' });
-  }
+  if (!response.ok) throw await novaResponseError(response, token, '后续步骤暂时无法继续。');
   if (!response.headers.get('content-type')?.includes('text/event-stream') || !response.body) return null;
   return readNovaStream(response.body, onEvent);
 }
@@ -443,6 +452,9 @@ export interface NovaWealthCommand {
  redemption_value?:string|null; redemption_mode:'standard'|'quick';
  period:'day'|'month'|'year'|'cumulative'; anchor_date?:string|null; question:string;
 }
+export const isWealthReadCommand = (kind: NovaWealthCommand['kind']) =>
+  ['assets', 'positions', 'returns', 'detail', 'compare'].includes(kind);
+
 export interface NovaWealthCard {
  parent_task_id?:string;
  origin_kind?:'positions';

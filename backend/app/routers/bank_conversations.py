@@ -11,7 +11,7 @@ router = APIRouter(prefix="/api/v1/bank/nova/conversations", tags=["bank-convers
 
 
 def _error(error: bank.ConversationError) -> HTTPException:
-    return HTTPException(error.status_code, detail={"code": "CONVERSATION_ERROR", "message": error.message})
+    return HTTPException(error.status_code, detail={"code": getattr(error, "code", "CONVERSATION_ERROR"), "message": error.message})
 
 
 @router.post("")

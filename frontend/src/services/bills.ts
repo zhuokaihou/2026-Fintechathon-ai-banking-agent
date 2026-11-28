@@ -9,7 +9,7 @@ export interface Totals {
   investment_purchase_fen: 0; investment_redemption_fen: 0;
   count: number; consumption_count: number; unknown_count: number;
 }
-export interface Anomaly { anomaly_id:string;fingerprint:string;review_status:'pending'|'normal'|'resolved';review_note:string;review_version:number;evidence_changed:boolean; kind: 'large' | 'duplicate' | 'increase'; title: string; reason: string; tx_ids: string[]; category?: string | null; }
+export interface Anomaly { anomaly_id:string;fingerprint:string;review_status:'pending'|'normal'|'resolved';review_note:string;review_version:number;evidence_changed:boolean; kind: 'large' | 'duplicate' | 'increase'; title: string; reason: string; tx_ids: string[]; category?: string | null; priority?: 'check_first' | 'attention' | 'recurring' | null; merchant_name?: string | null; }
 export interface BillAnalysis {
   query: BillQuery; excluded_transaction_types: string[]; start: string; end_exclusive: string; previous_start: string;
   previous_end_exclusive: string; as_of: string; partial: boolean; totals: Totals; previous_totals: Totals;
@@ -44,6 +44,7 @@ export interface SubscriptionInsight {
   account_id: string; merchant: string; subscription_ids: string[]; active_subscription_ids: string[];
   configured_monthly_fen: number; current_fen: number; previous_fen: number;
   current_count: number; previous_count: number; flags: string[]; explanations: string[];
+  findings?: { code: string; explanation: string; transactions: Evidence[] }[];
   current_evidence: Evidence[]; previous_evidence: Evidence[];
 }
 export interface SubscriptionInsights { as_of: string; items: SubscriptionInsight[]; notices: string[]; }

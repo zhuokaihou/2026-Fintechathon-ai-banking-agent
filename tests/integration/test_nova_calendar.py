@@ -1,4 +1,5 @@
 """日历工具闭环：日期、搜索、重复例外、页面选择和身份隔离。"""
+import asyncio
 import json
 from types import SimpleNamespace
 from datetime import datetime, timezone
@@ -8,6 +9,7 @@ import pytest
 from fastapi import FastAPI
 from sqlalchemy import func, select
 
+from tests.integration.test_operation_audit import audit_store
 from tests.unit.test_calendar import store, ics, vevent
 from backend.app.models import CalendarEventORM
 from backend.app.schemas.calendar import CalendarEventCreate
@@ -184,6 +186,9 @@ async def test_calendar_mutation_requires_user_confirmation_and_supports_bulk_fi
             assert response.status_code == 200, response.text
             assert len(response.json()['calendar_tasks'][0]['result']) == 1
             assert response.json()['calendar_tasks'][0]['card']['status'] == 'COMPLETED'
+            repeated = await client.post(base + add['card_id'] + '/confirm',
+                                         json={'card_version': edited.json()['card']['version']})
+            assert repeated.status_code == 200 and repeated.json() == response.json()
             created = await db.scalar(select(CalendarEventORM).where(CalendarEventORM.user_id == 'U1'))
             assert events.utc(created.ends_at).astimezone(__import__('zoneinfo').ZoneInfo('Asia/Shanghai')).strftime('%H:%M') == '10:30'
 
@@ -208,3 +213,45 @@ async def test_calendar_mutation_requires_user_confirmation_and_supports_bulk_fi
             assert len((await get_session(db, 'U1', session_id))['calendar_tasks']) == 3
             assert await db.scalar(select(func.count()).select_from(CalendarEventORM).where(CalendarEventORM.user_id == 'U1')) == 0
             assert await db.scalar(select(func.count()).select_from(CalendarEventORM).where(CalendarEventORM.user_id == 'U2')) == 1
+
+
+@pytest.mark.asyncio
+async def test_legacy_calendar_card_creates_exactly_once_even_with_two_requests(audit_store):
+    from backend.app.models.nova_task import NovaSessionORM
+    from backend.app.services.bank import nova_conversations
+
+    async with audit_store[1]() as db:
+        session_id = (await nova_conversations.create(db, 'U1'))['session_id']
+        db.add(NovaSessionORM(session_id=session_id, user_id='U1', version=0, state={
+            'calendar_tasks': [{'entry_id': 'calendar-old-form', 'prefill': {}, 'timezone': 'Asia/Shanghai',
+                                'origin_request_id': 'calendar-old-prompt'}],
+        }))
+        await db.commit()
+
+    app = FastAPI()
+    app.include_router(router)
+    endpoint = f'/api/v1/nova/task-sessions/{session_id}/calendar-tasks/calendar-old-form/create-event'
+    payload = {'title': '项目复盘', 'starts_at': '2026-11-28T10:00:00+08:00', 'location': '一号会议室'}
+    owner = {'Authorization': 'Bearer ' + create_access_token({'sub': 'U1'})}
+    stranger = {'Authorization': 'Bearer ' + create_access_token({'sub': 'U2'})}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+        invalid = await client.post(endpoint, headers=owner, json={**payload, 'starts_at': '2026-11-28T10:00:00'})
+        assert invalid.status_code == 422
+        denied = await client.post(endpoint, headers=stranger, json=payload)
+        assert denied.status_code == 404
+
+        first, retry = await asyncio.gather(*[client.post(endpoint, headers=owner, json=payload) for _ in range(2)])
+        assert first.status_code == retry.status_code == 200, (first.text, retry.text)
+        assert first.json() == retry.json()
+        card = first.json()['calendar_tasks'][0]
+        assert card['event']['title'] == payload['title']
+        assert card['event']['location'] == payload['location']
+
+        conflicting = await client.post(endpoint, headers=owner, json={**payload, 'title': '另一件事'})
+        assert conflicting.status_code == 409
+        assert conflicting.json()['detail']['code'] == 'CALENDAR_ALREADY_CREATED'
+
+    async with audit_store[1]() as db:
+        records = (await db.scalars(select(CalendarEventORM))).all()
+        assert len(records) == 1 and records[0].event_id == card['event_id']
+        assert records[0].user_id == 'U1'

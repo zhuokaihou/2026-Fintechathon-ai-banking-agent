@@ -53,11 +53,15 @@ class ShopChanges(BaseModel):
 
 # --------------------------------------------------------------------------- 卡片视图
 
-async def payment_accounts(db, user_id: str) -> list[dict]:
+async def payment_accounts(db, user_id: str, budget: dict | None = None) -> list[dict]:
     """付款账户下拉框的选项：本人储蓄类账户（店铺付款申请只能由借记账户支付）。"""
     from ...bank.transfer_service import transfer_payer_accounts
-    return [item for item in await transfer_payer_accounts(db, subject_user_id=user_id)
-            if item.get("account_type") in {"savings", "checking"}]
+    accounts = [item for item in await transfer_payer_accounts(db, subject_user_id=user_id)
+                if item.get("account_type") in {"savings", "checking"}]
+    if budget is None:
+        return accounts
+    return [{**item, "available_fen": budget["remaining_fen"]} for item in accounts
+            if item["account_id"] == budget.get("account_id")]
 
 
 def _missing(entry: dict) -> list[str]:
@@ -66,14 +70,16 @@ def _missing(entry: dict) -> list[str]:
     return [FIELD_LABELS[key] for key, value in values.items() if value is None]
 
 
-def card_view(entry: dict, order: dict | None, accounts: list[dict]) -> dict:
+def card_view(entry: dict, order: dict | None, accounts: list[dict], budget: dict | None = None) -> dict:
     """卡上展示的全部内容：店铺、商品目录、数量、合计、付款账户选项，以及下单后的订单与付款状态。"""
     prefill = entry.get("prefill") or {}
     shop = entry.get("shop")
     catalog = shop_reads.products(shop) if shop else []
     product = next((item for item in catalog if item["product_id"] == prefill.get("product_id")), None)
     quantity = prefill.get("quantity")
-    payer = entry.get("payment_account_id") or (accounts[0]["account_id"] if accounts else None)
+    payer = entry.get("payment_account_id")
+    if payer not in {account["account_id"] for account in accounts}:
+        payer = accounts[0]["account_id"] if accounts else None
     if entry.get("closed"):
         status = "CANCELLED"
     elif order is not None:
@@ -97,6 +103,7 @@ def card_view(entry: dict, order: dict | None, accounts: list[dict]) -> dict:
         },
         "missing_fields": [] if order else _missing(entry),
         "notice": entry.get("notice"),
+        "payment_budget": budget,
         "order": {key: order.get(key) for key in ("order_id", "product_name", "quantity", "unit_price_fen", "total_fen",
                                                   "status", "payment_request_id", "refunded_fen")} if order else None,
         "awaiting_user": ["等待本人在卡片上付款"] if order and order["status"] == "PENDING_PAYMENT" else [],
@@ -124,12 +131,15 @@ async def _validate(cc: CardContext, entry: dict, changes: ShopChanges) -> tuple
                 raise TaskCardError("所选商品不在该店铺的商品目录中", "PRODUCT_NOT_FOUND", 422)
             rejected.append("商品")
             values = values.model_copy(update={"product_id": None})
-    if values.payment_account_id is not None and values.payment_account_id not in {
-            item["account_id"] for item in await payment_accounts(cc.db, cc.user_id)}:
-        if cc.actor == "user":
-            raise TaskCardError("付款账户不在卡片的可选付款账户中", "PAYER_ACCOUNT_INVALID", 422)
-        rejected.append("付款账户")
-        values = values.model_copy(update={"payment_account_id": None})
+    if values.payment_account_id is not None:
+        from ..scheduled_funding import payment_budget
+        budget = await payment_budget(cc.db, cc.user_id, cc.session_id)
+        if values.payment_account_id not in {
+                item["account_id"] for item in await payment_accounts(cc.db, cc.user_id, budget)}:
+            if cc.actor == "user":
+                raise TaskCardError("付款账户不在卡片的可选付款账户中", "PAYER_ACCOUNT_INVALID", 422)
+            rejected.append("付款账户")
+            values = values.model_copy(update={"payment_account_id": None})
     return changes.model_copy(update={"set": values}), rejected
 
 
@@ -158,19 +168,30 @@ async def _submit(cc: CardContext, entry: dict) -> None:
     """按卡上内容下单：店铺向银行发起付款申请，不扣款。"""
     from ...cake_shop import CakeShopError
     from ...flower_shop import FlowerShopError
-    from ..scheduled_funding import fund_payment_request
+    from ..scheduled_funding import funding_for_payment, payment_budget
     missing = _missing(entry)
     if missing:
         raise TaskCardError("提交订单前还需填写：" + "、".join(missing), "SHOP_ORDER_INCOMPLETE", 422)
     prefill = entry["prefill"]
+    budget = await payment_budget(cc.db, cc.user_id, cc.session_id)
+    if budget is not None:
+        if budget["status"] != "active":
+            raise TaskCardError("该任务的锁定资金不可用", "SCHEDULED_HOLD_CLOSED", 409)
+        product = next((item for item in shop_reads.products(entry["shop"])
+                        if item["product_id"] == prefill["product_id"]), None)
+        if product is None:
+            raise TaskCardError("商品已不可用，请重新选择", "PRODUCT_NOT_FOUND", 422)
+        if product["price_fen"] * prefill["quantity"] > budget["remaining_fen"]:
+            raise TaskCardError("订单超过任务剩余预算，请调整商品或数量", "SCHEDULED_BUDGET_EXCEEDED", 409)
+    funding = await funding_for_payment(cc.db, cc.user_id, cc.session_id)
     try:
         created = await shop_reads.SHOPS[entry["shop"]]["orders"].create_order(
             customer_user_id=cc.user_id, product_id=prefill["product_id"], quantity=prefill["quantity"],
-            idempotency_key=f"NOVA-CARD-{entry[ID]}"[:64])
+            idempotency_key=f"NOVA-CARD-{entry[ID]}"[:64],
+            **({"funding_hold_id": funding.hold_id} if funding else {}))
     except (FlowerShopError, CakeShopError) as error:
         raise TaskCardError(error.message, error.code, 422) from error
     entry["order_id"] = created["order_id"]
-    await fund_payment_request(cc.db, cc.user_id, cc.session_id, created.get("payment_request_id"))
 
 
 @audited("shop")
