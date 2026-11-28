@@ -90,12 +90,14 @@
 .bill-alerts article { display: flex; align-items: center; gap: 20px; justify-content: space-between; border-left: 3px solid #e8a346; background: #fffbf3; padding: 14px; margin-top: 10px; border-radius: 6px; }
 .bill-alerts article p { color: #536176; font-size: 13px; line-height: 1.7; margin-bottom: 0; }
 .bill-alerts article button { flex-shrink: 0; }
-.bill-table { overflow: auto; margin-top: 14px; }
-.bill-table table { border-collapse: collapse; width: 100%; font-size: 13px; }
-.bill-table th { text-align: left; background: #f6f8fb; color: #536176; font-weight: 500; white-space: nowrap; }
+.bill-table { margin-top: 14px; }
+.bill-table table { table-layout: fixed; border-collapse: collapse; width: 100%; font-size: 13px; }
+.bill-table th { text-align: left; background: #f6f8fb; color: #536176; font-weight: 500; }
 .bill-table td, .bill-table th { padding: 12px; border-bottom: 1px solid #edf0f5; }
-.bill-table td { min-width: 130px; }
-.bill-table td:last-child { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.bill-table td, .bill-table th { overflow-wrap: anywhere; }
+.bill-table th:last-child { width: clamp(96px, 25%, 12rem); }
+.bills .bill-table :is(td, th):last-child { text-align: right; }
+.bill-table td:last-child button { display: block; margin: 6px 0 0 auto; max-width: 100%; }
 .bill-table small { display: block; margin-top: 5px; overflow-wrap: anywhere; }
 .bill-pagination { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 10px; margin: 16px 0; font-size: 12px; }
 .bill-empty { text-align: center; color: #657187; padding: 30px 15px; background: #f8fafc; border-radius: 10px; font-size: 14px; }
@@ -310,6 +312,7 @@
 @container bill-page (max-width: 520px) {
   .bills { padding: 18px 14px; }
   .bills .bill-heading { gap: 10px; }
+  .bills .bill-table :is(th, td) { padding: 10px 6px; }
   .bills .bill-heading h2 { font-size: 24px; }
   .bills .bill-badge { padding: 5px 8px; font-size: 11px; }
   .bills .bill-filters { grid-template-columns: minmax(0, 1fr); padding: 14px; }
