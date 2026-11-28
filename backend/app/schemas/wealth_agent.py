@@ -53,10 +53,6 @@ class WealthIntent(EmptyArguments):
         return self
 
 
-class IntentBatch(EmptyArguments):
-    intents: list[WealthIntent] = Field(min_length=1, max_length=4)
-
-
 class WealthPlanningArguments(WealthIntent):
     kind: Literal['planning','recommend','purchase','detail','compare'] = 'planning'
 
@@ -84,9 +80,3 @@ class WealthRiskArguments(EmptyArguments):
         description='仅提交时，本人本轮明确声明成年且具有完全民事行为能力才为 true。')
     confirm_requested: bool = Field(default=False,
         description='仅本人本轮明确要求确认最新风险评估结果才为 true。')
-
-
-class AssessmentGateIntent(EmptyArguments):
-    kind: Literal['assets','positions','returns','detail','compare','assessment',
-                  'recommend','planning','purchase','redeem'] = Field(
-        description='用户希望在完成本人风险评估后办理的理财类型；笼统的理财规划需求归为planning。')

@@ -2,7 +2,6 @@
 from ..audit.spans import audited
 import hashlib
 import json
-from types import SimpleNamespace
 
 
 from ...models.wealth import WealthConversationORM
@@ -10,11 +9,9 @@ from ...models.wealth_research import WealthChatRequestORM
 from ...integrations.wealth_bank_api import HttpWealthBankApi
 from ...integrations.wealth_authorization import lock_profile
 from ...domain.time import utc_now
-from .skill_registry import load_skill
 from .llm import llm
-from ..bank.nova_conversations import redact
 from .semantic_bindings import canonical_field, card_frame
-from ...schemas.wealth_agent import AssessmentGateIntent, IntentBatch, WealthIntent, WealthPlanningArguments, WealthPlanningDiscussionArguments, WealthPositionsArguments, WealthReturnsArguments, WealthRiskArguments
+from ...schemas.wealth_agent import WealthIntent, WealthPlanningArguments, WealthPlanningDiscussionArguments, WealthPositionsArguments, WealthReturnsArguments, WealthRiskArguments
 from .wealth_cards import cards, owner, reject, task_records
 from .wealth_risk import manage_risk
 from .wealth_card_updates import apply_intent
@@ -47,18 +44,6 @@ def validated_name_query(intent):
     return intent.name_query.strip() if intent.name_query else None
 
 
-_GATE_PROMPT = ('你是理财风险评估前的需求识别助手。当前本人尚无已确认且有效的风险评估。'
-                '只识别用户在完成评估后想办理的理财类型，输出AssessmentGateIntent结构。'
-                '笼统地表示想理财、做配置或规划时选择planning；明确要求风险评估时选择assessment。'
-                '不要抽取金额、产品或交易参数，不要生成规划、推荐、申赎或声称已办理。'
-                '用户须先在表单由本人回答并确认评估，然后才能在原卡继续相应操作。')
-_INTENT_RULES = ('\n金额和份额只能来自本轮用户表达。'
-                 '先根据语义识别字段和每笔金额对应的产品，不限固定措辞。'
-                 '修改已有任务时根据用户本轮原话、历史和未关闭任务列表选择准确的task_id；无法唯一确定时输出kind=clarify并在question中询问目标卡片，不猜任务ID或新建卡片。只提取本轮修改值，保留值留空由服务端继承。'
-                 '中文或数字序号都转成从1起始的candidate_indices；不同候选池不可混用。'
-                 '不确定则留空，不能从产品代码、历史回答或余额补造用户金额。')
-
-
 class _Turn:
     """一次理财工具调用的共享状态：上下文、已有卡片、银行事实和累计回复。"""
 
@@ -69,7 +54,7 @@ class _Turn:
         self.current = current
         self.editable = [card for card in current if not card.get('closed')]
         self.editable_ids = {card['task_id'] for card in self.editable}
-        self.argument_key = arguments.model_dump_json(exclude_none=True) if isinstance(arguments, WealthIntent) else ''
+        self.argument_key = arguments.model_dump_json(exclude_none=True)
         self.request_key = request_key
         self.request_digest = request_digest
         self.facts = None
@@ -99,16 +84,6 @@ async def _lock_session(turn):
 async def _assessment_gate(turn):
     """本人尚无有效风险评估：只识别想办的理财类型，打开评估表单。"""
     arguments, context, current = turn.arguments, turn.context, turn.current
-    if isinstance(arguments, WealthIntent):
-        gated = SimpleNamespace(data=AssessmentGateIntent(kind=arguments.kind))
-    else:
-        pending = [{'task_id': c['task_id'], 'kind': c.get('command', {}).get('kind')}
-                   for c in current if c.get('assessment_pending') and not c.get('closed')]
-        gated = await llm.generate_structured(messages=[
-            {'role': 'system', 'content': _GATE_PROMPT},
-            {'role': 'user', 'content': json.dumps({'message': redact(context.original_message),
-                                                    'pending_tasks': pending}, ensure_ascii=False)},
-        ], schema=AssessmentGateIntent, max_tokens=200)
     facts = await HttpWealthBankApi().assets(turn.user)
     if not facts.get('context_id'):
         reject('理财账户范围暂不可用，请重试', 'STALE_CONTEXT')
@@ -119,8 +94,8 @@ async def _assessment_gate(turn):
         return {'reply': repeated.response['reply'],
                 'trusted_reply': repeated.response.get('trusted_reply'),
                 'wealth_cards': await cards(turn.db, turn.user, turn.session)}
-    kind = gated.data.kind
-    name_query = validated_name_query(arguments) if isinstance(arguments, WealthIntent) else None
+    kind = arguments.kind
+    name_query = validated_name_query(arguments)
     existing = next((c for c in current if c.get('assessment_pending') and not c.get('closed')
                      and not c.get('execution_plan_id') and c.get('command', {}).get('kind') == kind
                      and (not name_query or c.get('command', {}).get('name_query') == name_query)), None)
@@ -142,20 +117,8 @@ async def _assessment_gate(turn):
 
 
 async def _understand(turn):
-    """结构化入参直接作为单条意图；否则由模型把本轮原话理解为意图列表。"""
-    if isinstance(turn.arguments, WealthIntent):
-        return IntentBatch(intents=[turn.arguments.model_copy(deep=True)]).intents
-    context = turn.context
-    tasks = [{k: c.get(k) for k in ('task_id', 'version', 'command', 'view_context', 'closed', 'execution_plan_id')}
-             for c in turn.editable[-20:]]
-    result = await llm.generate_structured(messages=[
-        {'role': 'system', 'content': load_skill('wealth') + _INTENT_RULES},
-        {'role': 'user', 'content': json.dumps({
-            'message': redact(context.original_message),
-            'history': (context.conversation_history or [])[-12:],
-            'tasks': tasks,
-        }, ensure_ascii=False)}], schema=IntentBatch, max_tokens=2000)
-    return result.data.intents
+    """本轮结构化入参就是唯一一条意图；理解用户原话由主模型在任务图节点中完成。"""
+    return [turn.arguments.model_copy(deep=True)]
 
 
 def _normalize_intents(turn, intents):
@@ -233,7 +196,7 @@ async def manage(arguments, context):
         return {'error': 'WEALTH_CONTEXT_REQUIRED', 'message': '缺少理财会话上下文'}
     db, user, session = context.db, context.user_id, context.session_id
     current = await cards(db, user, session)
-    argument_key = arguments.model_dump_json(exclude_none=True) if isinstance(arguments, WealthIntent) else ''
+    argument_key = arguments.model_dump_json(exclude_none=True)
     request_key = 'NWREQ' + hashlib.sha256(f'{user}:{session}:{context.request_id}:{argument_key}'.encode()).hexdigest()[:40]
     request_digest = hashlib.sha256(context.original_message.encode()).hexdigest()
     replay = await db.get(WealthChatRequestORM, request_key)

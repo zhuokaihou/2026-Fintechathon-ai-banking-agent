@@ -16,7 +16,7 @@ from backend.app.services.ai.nova_tools import ToolContext
 from backend.app.schemas.nova import PageContext
 from backend.app.routers.nova import WealthCardState
 from backend.app.models.nova_conversation import NovaConversationORM
-from backend.app.models.wealth import WealthConversationORM, WealthOrderORM, WealthCashHoldORM, WealthPlanORM, WealthAssessmentORM
+from backend.app.models.wealth import WealthConversationORM, WealthOrderORM, WealthPlanORM, WealthAssessmentORM
 from backend.app.integrations.wealth_authorization import WealthPolicyError
 from tests.integration.test_wealth_bank import store, http_store
 from tests.integration.test_wealth_target_purchase import selected, confirm_verify
@@ -40,69 +40,6 @@ async def conversation(db, assessed=True):
 def context(db, request='request-wealth-one'):
     return ToolContext('U1',db,PageContext(page='wealth'),original_message='推荐债券基金',
                        request_id=request,session_id='NOVA-test-session')
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('assessment_state',['missing','unconfirmed','expired'])
-async def test_missing_assessment_uses_gate_prompt_and_opens_assessment_first(store,monkeypatch,assessment_state):
-    calls=[]
-    async def model(**kwargs):
-        calls.append(kwargs)
-        if kwargs['schema'] is wealth_schemas.AssessmentGateIntent:
-            return SimpleNamespace(data=wealth_schemas.AssessmentGateIntent(kind='planning'))
-        return SimpleNamespace(data=wealth_schemas.IntentBatch(intents=[wealth_schemas.WealthIntent(kind='planning')]))
-    monkeypatch.setattr(agent.llm,'generate_structured',model)
-    patch_wealth_bank(monkeypatch, lambda:SimpleNamespace(assets=AsyncMock(return_value={'context_id':'test'})))
-    async with store() as db:
-        await conversation(db,assessed=False)
-        if assessment_state!='missing':
-            now=datetime.now(timezone.utc)
-            db.add(WealthAssessmentORM(assessment_id='WA-incomplete',user_id='U1',profile_version=1,
-                questionnaire_version='test',score_version='test',answers={},
-                result={'capacity_level':3,'purchase_allowed':True},created_at=now-timedelta(days=2),
-                expires_at=now-timedelta(days=1) if assessment_state=='expired' else now+timedelta(days=1),
-                confirmed_at=now-timedelta(days=2) if assessment_state=='expired' else None))
-            await db.commit()
-        ctx=replace(context(db),original_message='我要理财')
-        first=await agent.manage(wealth_schemas.EmptyArguments(),ctx)
-        assert '先完成并本人确认风险评估' in first['reply']
-        assert first['trusted_reply']==first['reply']
-        assert '三板块资产配置模型' not in first['reply']
-        assert first['wealth_cards'][0]['command']['kind']=='planning'
-        assert first['wealth_cards'][0]['command']['products']==[]
-        assert first['wealth_cards'][0]['assessment_pending']
-        assert calls[0]['schema'] is wealth_schemas.AssessmentGateIntent
-        assert '当前本人尚无已确认且有效的风险评估' in calls[0]['messages'][0]['content']
-        assert await db.scalar(select(func.count()).select_from(WealthOrderORM))==0
-        repeated=await agent.manage(wealth_schemas.EmptyArguments(),ctx)
-        assert repeated['wealth_cards']==first['wealth_cards'] and len(calls)==1
-        assert repeated['trusted_reply']==first['reply']
-        now=datetime.now(timezone.utc)
-        db.add(WealthAssessmentORM(assessment_id='WA-after-gate',user_id='U1',profile_version=1,
-            questionnaire_version='test',score_version='test',answers={},
-            result={'capacity_level':3,'purchase_allowed':True},created_at=now,
-            expires_at=now+timedelta(days=1),confirmed_at=now))
-        await db.commit()
-        await agent.manage(wealth_schemas.EmptyArguments(),replace(ctx,request_id='request-after-assessment'))
-        assert calls[-1]['schema'] is wealth_schemas.IntentBatch
-
-
-@pytest.mark.asyncio
-async def test_planning_tool_opens_card_without_knowledge_reply_and_replays(store,monkeypatch):
-    model=AsyncMock(return_value=SimpleNamespace(data=wealth_schemas.IntentBatch(intents=[wealth_schemas.WealthIntent(kind='planning')])))
-    monkeypatch.setattr(agent.llm,'generate_structured',model)
-    patch_wealth_bank(monkeypatch, lambda:SimpleNamespace(assets=AsyncMock(return_value={'context_id':'test'})))
-    async with store() as db:
-        await conversation(db)
-        ctx=replace(context(db),original_message='帮我做理财规划')
-        first=await agent.manage(wealth_schemas.EmptyArguments(),ctx)
-        assert first['wealth_cards'][0]['command']['kind']=='planning'
-        assert first['trusted_reply'] is None
-        assert '已打开理财规划卡片' in first['reply']
-        assert '三板块资产配置模型' not in first['reply']
-        repeated=await agent.manage(wealth_schemas.EmptyArguments(),ctx)
-        assert repeated['trusted_reply']==first['trusted_reply']
-        assert model.await_count==1
 
 
 @pytest.mark.asyncio
@@ -218,26 +155,6 @@ async def test_main_model_can_prefill_redeem_from_visible_holding(store,monkeypa
 
 
 @pytest.mark.asyncio
-async def test_intent_replay_and_no_financial_effect(store, monkeypatch):
-    model=AsyncMock(return_value=SimpleNamespace(data=wealth_schemas.IntentBatch(intents=[wealth_schemas.WealthIntent(kind='recommend',category='bond_fund')])))
-    monkeypatch.setattr(agent.llm,'generate_structured',model)
-    patch_wealth_bank(monkeypatch, lambda:SimpleNamespace(assets=AsyncMock(return_value={'context_id':'test'})))
-    async with store() as db:
-        await conversation(db)
-        first=await agent.manage(wealth_schemas.EmptyArguments(),context(db))
-        second=await agent.manage(wealth_schemas.EmptyArguments(),context(db))
-        assert first['wealth_cards']==second['wealth_cards']
-        assert model.await_count==1
-        assert first['wealth_cards'][0]['command']['category']=='bond_fund'
-        assert await db.scalar(select(func.count()).select_from(WealthOrderORM))==0
-        assert await db.scalar(select(func.count()).select_from(WealthCashHoldORM))==0
-        with pytest.raises(WealthPolicyError):await agent_wealth_cards.cards(db,'U2','NOVA-test-session')
-        changed=context(db)
-        from dataclasses import replace
-        with pytest.raises(WealthPolicyError):await agent.manage(wealth_schemas.EmptyArguments(),replace(changed,original_message='另外买股票'))
-
-
-@pytest.mark.asyncio
 async def test_state_cas_owner_and_forbidden_proof(store):
     async with store() as db:
         await conversation(db)
@@ -254,20 +171,6 @@ async def test_state_cas_owner_and_forbidden_proof(store):
         assert rows[0]['closed'] and rows[0]['version']==2
         with pytest.raises(WealthPolicyError):
             await agent_wealth_cards.save_state(db,'U1','NOVA-test-session','NW-card',1,WealthCardState(version=1,closed=True))
-
-
-@pytest.mark.asyncio
-async def test_name_ambiguity_clarifies_but_recommend_opens_category_picker(store, monkeypatch):
-    model=AsyncMock(return_value=SimpleNamespace(data=wealth_schemas.IntentBatch(intents=[wealth_schemas.WealthIntent(kind='purchase',product_queries=['同名']),wealth_schemas.WealthIntent(kind='recommend')])))
-    monkeypatch.setattr(agent.llm,'generate_structured',model)
-    patch_wealth_bank(monkeypatch, lambda:SimpleNamespace(assets=AsyncMock(return_value={'context_id':'test'}),
-        call=AsyncMock(return_value=[{'product_id':'1','name':'同名','version':1},{'product_id':'2','name':'同名','version':1}])))
-    async with store() as db:
-        await conversation(db)
-        result=await agent.manage(wealth_schemas.EmptyArguments(),context(db))
-        assert len(result['wealth_cards'])==2
-        assert [c['command']['kind'] for c in result['wealth_cards']]==['clarify','recommend']
-        assert result['wealth_cards'][1]['command']['category'] is None
 
 
 @pytest.mark.asyncio
@@ -334,20 +237,6 @@ def test_proof_redaction_preserves_product_code():
     from backend.app.services.bank.nova_conversations import redact_proof
     assert redact_proof('查看010969')=='查看010969'
     assert '123456' not in redact_proof('验证码：123456')
-
-
-@pytest.mark.asyncio
-async def test_concurrent_same_request_creates_one_card(store,monkeypatch):
-    import asyncio
-    model=AsyncMock(return_value=SimpleNamespace(data=wealth_schemas.IntentBatch(intents=[wealth_schemas.WealthIntent(kind='planning')])))
-    monkeypatch.setattr(agent.llm,'generate_structured',model)
-    patch_wealth_bank(monkeypatch, lambda:SimpleNamespace(assets=AsyncMock(return_value={'context_id':'test'})))
-    async with store() as db:await conversation(db)
-    async def run():
-        async with store() as db:return await agent.manage(wealth_schemas.EmptyArguments(),context(db))
-    left,right=await asyncio.gather(run(),run())
-    assert left['wealth_cards'][0]['task_id']==right['wealth_cards'][0]['task_id']
-    async with store() as db:assert len(await agent_wealth_cards.cards(db,'U1','NOVA-test-session'))==1
 
 
 @pytest.mark.asyncio
