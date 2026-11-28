@@ -1,25 +1,25 @@
 # 账单分析演示数据
 
-全部数据虚构，账期固定为 **2026年8月1日至11月24日00:00（北京时间）**。重启不会移动日期或生成新的扣费。演示时登录种子用户张三，选择 **2026年11月、全部账户**。
+演示流水取自固定的模拟数据集，覆盖 2026 年 8 月至 11 月，统计截止于 **2026 年 11 月 24 日 00:00（北京时间）**。重复启动时复用同一份导入记录。演示时登录种子用户张三，选择 **2026年11月、全部账户**。
 
 ## 启用和导入
 
-Compose 默认 `BANK_SEED_BILL_HISTORY=true`，在 `BANK_SEED_DEMO_DATA=true` 的种子初始化中一次性导入。直接运行 Python 时需显式设置 `BANK_SEED_BILL_HISTORY=true`；不设置则保留原有空流水行为。
+Compose 默认 `BANK_SEED_BILL_HISTORY=true`，在 `BANK_SEED_DEMO_DATA=true` 的种子初始化中一次性导入。本机部署从仓库的 `.env.example` 复制配置时，模板也会启用这两个开关。若自行编写配置，需设置 `BANK_SEED_BILL_HISTORY=true` 才会在种子初始化时导入这段历史。
 
-更新运行服务前，按照根目录 AGENTS.md 核对运行容器的 Compose 配置文件标签和实际 DATABASE_URL，沿用本机现有覆盖配置及 `banking_agent` 库。然后使用原启动器重建，或在核对配置后运行：
+更新服务时沿用当前账本与 Compose 配置。Windows 运行 `start_bank.cmd`，Linux 或 macOS 运行 `bash scripts/start_bank.sh`。启动器会复用已有的 `.deps/bank-runtime.override.yml`。[部署说明](deployment.md)
 
-```bash
-docker compose up -d --build --wait --wait-timeout 300 backend frontend
-```
-
-独立命令从仓库根目录运行，默认仅预览：
+从仓库根目录预览数据集的笔数、账期和金额：
 
 ```bash
 python -m scripts.import_bill_demo
-docker compose exec backend python -m scripts.import_bill_demo --apply
 ```
 
-独立导入需要已初始化的表、种子客户和显式配置的 `DATABASE_URL`；不自动建库，也不回退到临时 SQLite。Docker 命令同样沿用运行实例的原有覆盖配置。
+要把数据写入已初始化的种子账本，在对应的后端容器内运行导入命令。仅使用基础配置启动时执行第一条，使用本机覆盖文件启动时执行第二条。两条命令均读取容器内的 `DATABASE_URL`。
+
+```bash
+docker compose -f docker-compose.yml exec -T backend python -m scripts.import_bill_demo --apply
+docker compose -f docker-compose.yml -f .deps/bank-runtime.override.yml exec -T backend python -m scripts.import_bill_demo --apply
+```
 
 `.env` 设置 `BANK_SEED_BILL_HISTORY=false` 可禁用首次导入；已经导入的记录仍保留。`BANK_SEED_DEMO_DATA=false` 时不触发种子导入。
 
@@ -38,13 +38,13 @@ docker compose exec backend python -m scripts.import_bill_demo --apply
 | 其他 | 9 | ¥2,500 |
 | 合计 | 100 | ¥10,000 |
 
-独立种子库中，11月24日00:00的退款为¥500、净消费¥9,500、流入¥19,300、流出¥11,500、净流入¥7,800。10月同期消费¥6,525，增长约53.26%。目标库如果已有交易，报表包含这些交易，金额相应变化。
+仅含演示数据时，截至 11 月 24 日 00:00，11 月累计退款 ¥500，其中 11 月 19 日全额退款 ¥299，11 月 21 日部分退款 ¥201。同期净消费 ¥9,500、流入 ¥19,300、流出 ¥11,500、净流入 ¥7,800。10月同期消费¥6,525，增长约53.26%。目标库如果已有交易，报表包含这些交易，金额相应变化。
 
 默认预算：全部消费¥12,000、餐饮¥2,000、购物¥3,000，提醒线80%。餐饮已超支；购物扣除退款后净消费¥2,480，预算占用82.67%。同范围已有预算优先保留。
 
 ## 演示步骤
 
-1. 查询11月账单，展示七类消费、趋势和净消费；比较10月同期，查看增长的类别、商户及单笔依据。
+1. 在 NOVA 查询 2026 年 11 月全部账户的消费分类占比。原始演示数据中，购物占消费原额的 29.8%（2,980 / 10,000），购物净消费为 2,480 元。点选购物核对流水，再到工作台比较 10 月同期的类别与商户。
 2. 查看¥1,299耳机的大额提醒；腾讯视频两笔¥25相隔两分钟，保留待核对，供现场确认正常或标记解决。
 3. 查看当月¥299服装全额退款；查看10月¥699运动鞋对应的11月¥201部分退款。两种退款都具有银行付款、收款申请和商户退款证据链。
 4. 全部账户汇总排除¥2,000本人互转；切换单账户查看转入、转出和对应流水。
@@ -52,7 +52,7 @@ docker compose exec backend python -m scripts.import_bill_demo --apply
 6. 将“演示书店”两笔“其他”消费改为“学习”，演示同商户规则；归并“演示咖啡店”和分店，查看统计变化。
 7. 用“周末出游”“学习提升”“数码购置”“待核对”等标签筛选明细。
 8. 查看四个月工资和房租的周期依据。房租一般25日支付，11月提前三天；识别到的周期支出默认仍为候选，可现场启用“纳入预测”。
-9. 查询未来30天现金流，对比餐饮减少20%的情景。历史预测复盘应实际保存基准并等待观察期，不预填虚构的历史预测快照。
+9. 查询未来30天现金流，对比餐饮减少20%的情景。保存当日基准预测。观察期结束后，在“预测复盘”比较基准与实际收支。
 
 ## 重复执行与余额衔接
 
@@ -68,12 +68,12 @@ docker compose exec backend python -m scripts.import_bill_demo --apply
 python -m pytest tests/integration/test_bill_demo_history.py tests/unit/test_seed_service.py -q
 ```
 
-新增测试使用开启外键的隔离 SQLite 库，覆盖逐分汇总、退款与互转关联、跨用户隔离、异常、预算、订阅、周期、现金流情景、重复导入、保留用户调整、冲突拒绝、后期失败回滚和独立命令的数据库选择保护。无需真实模型凭据或原运行数据库。
+新增测试使用开启外键的隔离 SQLite 库，覆盖逐分汇总、退款与互转关联、跨用户隔离、异常、预算、订阅、周期、现金流情景、重复导入、保留用户调整、冲突拒绝、后期失败回滚和独立命令的数据库选择保护。
 
-2026-11-25 验证：账单及 NOVA 联动回归 **146 passed / 1 skipped**。运行命令如下；内部银行令牌仅为隔离测试字符串，不是运行服务凭据：
+2026-11-25 验证：账单及 NOVA 联动回归 **146 passed / 1 skipped**。在隔离测试库中执行下列命令。
 
 ```bash
 INTERNAL_BANK_TOKEN=isolated-bill-regression-token-32-bytes python -m pytest tests/integration/test_bill*.py tests/integration/test_nova_bill*.py tests/unit/test_seed_service.py -q
 ```
 
-跳过的是未配置 `BILL_TEST_DATABASE_URL` 的 PostgreSQL 并发用例，不代表完成了 PostgreSQL 实例验收。另在临时文件库验证完整 CLI 首次导入与重复执行，确认353笔记录、两条退款关联及A001余额不变；Python编译、Compose配置解析及差异空白检查均通过。本次在独立云端环境验收，未更新原电脑的 Docker 服务。
+PostgreSQL 并发用例因未配置 `BILL_TEST_DATABASE_URL` 跳过。另在临时文件库中核对了命令行首次导入和重复导入的结果：共 353 笔记录、两条退款关联，A001 余额与导入前一致。
