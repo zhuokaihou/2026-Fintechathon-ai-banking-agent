@@ -13,6 +13,7 @@ import {post as wealthPost} from './services/wealth';
 import {AUTHENTICATION_EXPIRED_EVENT,authenticationExpiredMessage,beginSignOut,captureActiveSession,finishSignOut} from './utils/sessionAuthentication';
 import BeijingClock from './components/BeijingClock';
 import SecurityNotice from './components/SecurityNotice';
+import GlobalNotice from './components/GlobalNotice';
 import TransferContacts, { type TransferChoice } from './components/TransferContacts';
 import ContactManager from './components/ContactManager';
 import AddContactForm from './components/AddContactForm';
@@ -185,7 +186,9 @@ function App() {
   const [transferError, setTransferError] = useState('');
   const [requestError, setRequestError] = useState('');
   const [ledgerPage, setLedgerPage] = useState(0);
-  const [status, setStatus] = useState('');
+  const [notice, setNotice] = useState({ message: '', dismissed: false });
+  const status = notice.message;
+  const setStatus = useCallback((message: string) => setNotice({ message, dismissed: false }), []);
   const [activeTask, setActiveTask] = useState<bank.TaskSnapshot | null>(null);
   const [appView, setAppView] = useState<'banking' | 'thirdParty'>('banking');
   const [bankingSection, setBankingSection] = useState<BankingSection>(wealthConsumerPreviewEnabled ? 'wealth' : 'home');
@@ -495,6 +498,12 @@ function App() {
     const token = localStorage.getItem('token');
     let live = true;
     let polling = false;
+    let lastPolledMessage: string | undefined;
+    const showPolledStatus = (text: string) => {
+      if (text === lastPolledMessage) return;
+      lastPolledMessage = text;
+      setNotice(current => current.message === text ? current : { message: text, dismissed: false });
+    };
     const isCurrent = () => live && activeBankUser.current === user.user_id && localStorage.getItem('token') === token;
     const timer = window.setInterval(async () => {
       if (polling || !isCurrent()) return;
@@ -502,13 +511,13 @@ function App() {
       try {
         const task = await bank.getTask(activeTask.task_id);
         if (!isCurrent()) return;
-        setActiveTask(task); setStatus(task.message);
+        setActiveTask(task); showPolledStatus(task.message);
         if (task.phase === 'FINISHED') {
           localStorage.removeItem('scheduled-task-' + user.user_id);
           await load();
         }
       } catch (error) {
-        if (isCurrent()) setStatus(message(error));
+        if (isCurrent()) showPolledStatus(message(error));
       } finally {
         polling = false;
       }
@@ -1198,8 +1207,13 @@ function App() {
               onEnroll={openEnroll} onLogout={signOut} />
           </div>
         </header>
-        <SecurityNotice userId={user.user_id} />
-        {status && !(appView === 'banking' && bankingSection === 'subscriptions') && <p className="notice global-notice">{status}</p>}
+        <div className="global-notices">
+          <SecurityNotice userId={user.user_id} />
+          {status && !notice.dismissed && !(appView === 'banking' && bankingSection === 'subscriptions') &&
+            <GlobalNotice dismissLabel="关闭操作提示" onDismiss={() => setNotice({ ...notice, dismissed: true })}>
+              {status}
+            </GlobalNotice>}
+        </div>
         <div className="workspace-content" ref={setWorkbenchInert}>
         <ContentBoundary key={appView === 'thirdParty' ? appView : bankingSection} fallback={<WorkspaceUnavailable />}>
         {appView==='banking'&&bankingSection==='wealth'&&import.meta.env.DEV&&import.meta.env.VITE_B6_BROWSER_TEST==='true'&&<p className="notice" role="status">B6 理财验收环境 · 固定方案与独立账户</p>}

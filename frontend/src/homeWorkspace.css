@@ -663,14 +663,16 @@
     padding:20px;
     min-height:116px
   }
-  .home-workspace.nova-workbench-covered .global-notice {
+  .home-workspace.nova-workbench-covered .global-notices {
     position:fixed;
     left:calc(var(--home-nav) + 24px);
     top:80px;
     z-index:31;
-    max-width:450px;
-    font-size:12px
+    width:min(450px, calc(100% - var(--home-nav) - 48px));
+    margin-top:18px;
+    font-size:12px;
   }
+  .home-workspace.nova-workbench-covered .global-notice { width:100%; margin:0; }
   .home-workspace.nova-workbench-covered .bank-shell {
     height:100dvh;
     overflow:hidden
