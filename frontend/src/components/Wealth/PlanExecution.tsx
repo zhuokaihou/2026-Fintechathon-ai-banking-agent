@@ -16,7 +16,7 @@ export default function PlanExecution({plan:initial,initialPreview=null,onActivi
   const inNova = Boolean(useTaskCompletion());
   const [plan,setPlan]=useState(initial);const [preview,setPreview]=useState<w.PlanPreview|null>(initialPreview);
   const [consent,setConsent]=useState(false);const [stage,setStage]=useState<'PREVIEW'|'CONFIRMED'|'VERIFIED'>('PREVIEW');
-  const [factor,setFactor]=useState<Factor|null>({method:'totp'});const [code,setCode]=useState('');
+  const [factor,setFactor]=useState<Factor|null>(null);const [code,setCode]=useState('');
  useEffect(()=>{const clear=()=>{setCode('');setConsent(false);};window.addEventListener('nova-clear-verification',clear);return()=>window.removeEventListener('nova-clear-verification',clear);},[]);
   const [busy,setBusy]=useState(false);const [notice,setNotice]=useState('');
   const [reviewFailed,setReviewFailed]=useState(false);
@@ -45,7 +45,7 @@ export default function PlanExecution({plan:initial,initialPreview=null,onActivi
     if(refreshAllowed&&plan.stage==='BUY'&&['QUOTE_CHANGED','AUTHORIZATION_EXPIRED','PREVIEW_REQUIRED'].includes(code??'')){
       try{const updated=await w.post<{plan:w.Plan;preview:w.PlanPreview}>(`/plans/${plan.plan_id}/refresh-review`,{version:plan.version});
         if (!isCurrent()) return;
-        setPlan(updated.plan);setPreview(updated.preview);setConsent(false);setStage('PREVIEW');setCode('');setFactor({method:'totp'});
+        setPlan(updated.plan);setPreview(updated.preview);setConsent(false);setStage('PREVIEW');setCode('');setFactor(null);
         setNotice('交易明细已更新，请重新核对并确认。');
       }catch(reason){if(isCurrent())setNotice(wealthRequestFailure(reason));}
     }else setNotice(wealthRequestFailure(e));
@@ -92,7 +92,7 @@ export default function PlanExecution({plan:initial,initialPreview=null,onActivi
       {stage==='PREVIEW'&&<div className="confirmation-consent"><label><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)} disabled={busy}/>本人已阅读全部交易与披露，理解本金亏损、费用及流动性，确认采用整份方案</label><div className="confirmation-actions"><button disabled={busy||!consent} onClick={()=>act(async()=>{await w.post(`/plans/${preview.plan_id}/confirm`,{version:preview.version,items:preview.items.map(i=>({authorization_id:i.authorization_id,digest:i.digest,disclosure_version:i.command.disclosure_version,accepted:true}))});setStage('CONFIRMED');},true)}>一次确认整份方案</button></div></div>}
       {stage==='CONFIRMED'&&(inNova
         ? <><SecondFactor key={preview.verification_reference_id} purpose="wealth" referenceId={preview.verification_reference_id}
-            factor={factor} onChange={setFactor} disabled={busy}/>
+            factor={factor} onChange={setFactor} onCode={setCode} disabled={busy}/>
             <label>6位验证码<input aria-label="整份方案验证码" inputMode="numeric" autoComplete="off" maxLength={6}
               value={code} onChange={e=>setCode(e.target.value.replace(/\D/g,''))} disabled={busy}/></label>
             <button disabled={busy||!factor||code.length!==6} onClick={verify}>一次验证并提交整份方案</button></>

@@ -14,13 +14,12 @@
   --nova-control-border: #ddcdec;
 }
 
-:where(.transfers-page, .transfers-mfa, .verification-transfer, .second-factor-methods[data-purpose="transfer"]) {
+:where(.transfers-page, .transfers-mfa, .verification-transfer) {
   --control-accent: #08727d;
 }
-:where(.wealth-page, .wealth-workspace, .wealth-modal, .nova-wealth-card, .verification-wealth,
-  .second-factor-methods[data-purpose="wealth"]) { --control-accent: #6528a3; }
+:where(.wealth-page, .wealth-workspace, .wealth-modal, .nova-wealth-card, .verification-wealth) { --control-accent: #6528a3; }
 :where(.bills) { --control-accent: #984306; }
-:where(.card-management, .verification-card, .second-factor-methods[data-purpose="card"]) { --control-accent: #2459bd; }
+:where(.card-management, .verification-card) { --control-accent: #2459bd; }
 :where(.subscription-card, [data-nova-task^="subscription:"]) { --control-accent: #9c225e; }
 :where(.third-party) { --control-accent: #287544; }
 .home-workspace .agent-panel,
@@ -79,25 +78,44 @@
 .home-workspace .bank-sidebar button:focus-visible,
 .home-workspace .top-actions button:focus-visible,
 .home-workspace .nova-task-controls button:focus-visible,
-.home-workspace .second-factor-methods > button:focus-visible {
+.home-workspace .second-factor button:focus-visible {
   outline: 2px solid var(--control-accent);
   outline-offset: 2px;
 }
-.home-workspace .second-factor-methods > button {
-  background:color-mix(in srgb, var(--control-accent) 9%, white);
-  color:var(--control-accent);
-  transform:none;
+/* The verification panel inherits the accent of its workspace or NOVA card. */
+.home-workspace .nova-verification-context .wealth-modal,
+.home-workspace .agent-panel .second-factor { --control-accent: var(--nova-accent); }
+.home-workspace .agent-panel .nova-transfer-verify {
+  background: var(--floating-surface); border-color: var(--nova-control-border);
 }
-.home-workspace .second-factor-methods > button:not(:disabled):hover {
-  background:color-mix(in srgb, var(--control-accent) 14%, white);
+.home-workspace .second-factor { display:grid; justify-items:start; gap:6px; margin:0; }
+.home-workspace .second-factor .hint { margin:0; line-height:1.5; }
+.home-workspace .second-factor .second-factor-actions {
+  display:flex; justify-content:flex-start; flex-wrap:wrap; gap:8px; margin:0;
 }
-.home-workspace .second-factor-methods > button[aria-pressed="true"] {
-  background:var(--control-accent);
-  color:white;
-  box-shadow:var(--control-highlight);
+.home-workspace .second-factor .second-factor-actions > button {
+  flex:0 0 auto; width:auto; margin:0; padding:7px 14px; border-radius:var(--action-radius);
+  border:1px solid color-mix(in srgb,var(--control-accent) 25%,white);
+  color:var(--control-accent); background:color-mix(in srgb,var(--control-accent) 8%,white); transform:none;
 }
-.home-workspace .second-factor-methods > button[aria-pressed="true"]:not(:disabled):hover {
-  background:color-mix(in srgb, var(--control-accent) 85%, #172033);
+.home-workspace .second-factor .second-factor-actions > button:not(:disabled):hover {
+  background:color-mix(in srgb,var(--control-accent) 15%,white);
+}
+.home-workspace .second-factor .factor-change {
+  width:auto; min-height:24px; margin:0; padding:0; border:0; box-shadow:none;
+  background:transparent; color:var(--control-accent); font-size:12px; transform:none;
+}
+.home-workspace .identity-verification-dialog .confirmation-actions > button:not(.secondary),
+.home-workspace .nova-verification-context .second-factor + label + button {
+  background:var(--control-accent); color:white;
+}
+.home-workspace .identity-verification-dialog .confirmation-actions > .secondary {
+  background:color-mix(in srgb,var(--control-accent) 8%,white); color:var(--control-accent);
+}
+.home-workspace .identity-verification-dialog input:focus-visible,
+.home-workspace .nova-transfer-verify input:focus-visible,
+.home-workspace .second-factor ~ label input:focus-visible {
+  outline:2px solid var(--control-accent); outline-offset:1px;
 }
 
 .home-workspace #nova-toggle,
@@ -291,17 +309,15 @@
   .home-workspace :is(#nova-toggle, .nova-history-toggle):focus-visible {
     outline-color: Highlight;
   }
-  .home-workspace .bank-sidebar :is(nav button, .sidebar-audit-button).active,
-  .home-workspace .second-factor-methods > button[aria-pressed="true"] {
+  .home-workspace .bank-sidebar :is(nav button, .sidebar-audit-button).active {
     outline: 1px solid Highlight;
     outline-offset: -1px;
   }
-  .home-workspace .bank-sidebar :is(nav button, .sidebar-audit-button).active:focus-visible,
-  .home-workspace .second-factor-methods > button[aria-pressed="true"]:focus-visible {
+  .home-workspace .bank-sidebar :is(nav button, .sidebar-audit-button).active:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
-  .home-workspace :is(.bank-sidebar, .second-factor-methods, .top-actions, .app-modal-backdrop) button:focus-visible {
+  .home-workspace :is(.bank-sidebar, .second-factor, .top-actions, .app-modal-backdrop) button:focus-visible {
     outline-color: Highlight;
   }
   .home-workspace .nova-composer-area .agent-compose,

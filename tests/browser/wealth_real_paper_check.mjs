@@ -13,7 +13,7 @@ const mark=(name,result)=>checks.push({name,result});
 const request=async(method,path,body)=>{const r=await page.request.fetch('http://127.0.0.1:3013'+path,{method,headers:{Authorization:'Bearer '+token},...(body?{data:body}:{})});return {http:r.status(),body:await r.json()};};
 const waitAction=async(name,click)=>{const p=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/wealth/actions')&&r.request().postDataJSON()?.action===name);p.catch(()=>{});await click();const r=await p;const v=await r.json();assert.equal(r.status(),200,JSON.stringify(v));assert.equal(v.status,'ok',JSON.stringify(v));await page.waitForTimeout(400);return v;};
 const sms=async(region,input,submit)=>{
- await region.getByRole('button',{name:'短信验证码',exact:true}).click();await region.getByRole('button',{name:'获取短信验证码',exact:true}).click();await region.getByRole('button',{name:'查看模拟短信',exact:true}).click();
+ await region.getByRole('button',{name:'短信验证码',exact:true}).click();await region.getByRole('button',{name:'获取验证码',exact:true}).click();await region.getByRole('button',{name:'查看模拟短信',exact:true}).click();
  await region.locator('.hint').filter({hasText:/验证码 \d{6}/}).waitFor();const text=await region.innerText();const proof=/验证码 (\d{6})/.exec(text);assert.ok(proof,'mock SMS not actually received');await region.getByLabel(input,{exact:true}).fill(proof[1]);await region.getByRole('button',{name:submit,exact:true}).click();
 };
 try{

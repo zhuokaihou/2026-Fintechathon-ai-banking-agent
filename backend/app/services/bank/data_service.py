@@ -374,7 +374,7 @@ async def send_sms_challenge(
         expires_at=now + timedelta(seconds=sms.CODE_TTL_SECONDS), created_at=now,
     ))
     try:
-        await sms.get_sms_provider().send(phone, sms.render_message(purpose, code))
+        await sms.get_sms_provider().send(phone, sms.render_message(purpose, code), challenge_id=challenge_id)
     except sms.SmsDeliveryError as error:
         raise BankError("短信发送失败，请稍后重试或使用验证器", "SMS_DELIVERY_FAILED", 503) from error
     await session.commit()
@@ -487,7 +487,7 @@ async def verify_second_factor(
         raise BankError("不支持的验证方式", "MFA_METHOD_INVALID", 422)
 
 
-async def sms_dev_inbox(session: AsyncSession, user_id: str) -> list[dict]:
+async def sms_dev_inbox(session: AsyncSession, user_id: str, challenge_id: str | None = None) -> list[dict]:
     """模拟通道开发收件箱：仅演示环境读取本人最近短信。"""
     provider = sms.get_sms_provider()
     if not sms.dev_inbox_enabled() or not isinstance(provider, sms.MockSmsProvider):
@@ -497,7 +497,7 @@ async def sms_dev_inbox(session: AsyncSession, user_id: str) -> list[dict]:
         raise BankError("用户不存在", "CUSTOMER_NOT_FOUND", 404)
     phone = await _sms_phone(session, user)
     return [{"content": m.content, "sent_at": m.sent_at.isoformat()}
-            for m in provider.messages_for(phone)]
+            for m in provider.messages_for(phone, challenge_id=challenge_id)]
 
 
 async def list_transactions(user_id: str, limit: int = 50) -> list[dict]:

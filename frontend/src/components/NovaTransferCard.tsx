@@ -4,12 +4,14 @@ import {trackCardSave, useTaskField} from './NovaTaskPresentation';
 import {useCardAutosave} from './useCardAutosave';
 import { FormEvent, useEffect, useId, useRef, useState } from 'react';
 import * as bank from '../services/bank';
-import { cancelNovaTaskCard, changeNovaTaskCard, getNovaTaskSession, NovaTaskSession, NovaTransferCardChanges, NovaTransferTask } from '../services/nova';
+import { changeNovaTaskCard, getNovaTaskSession, NovaTaskSession, NovaTransferCardChanges, NovaTransferTask } from '../services/nova';
 import { SecondFactor } from './SecondFactor';
 import { formatFen, yuanTextToFen } from '../utils/money';
 import { beijingInput, fromBeijingInput } from '../utils/time';
-import TransferConfirmation, { transferReviewStatus } from './TransferConfirmation';
+import { transferReviewStatus } from './TransferConfirmation';
 import TransferTiming from './TransferTiming';
+import NovaTransferReview from './NovaTransferReview';
+import './novaTransferCard.css';
 
 type Props = {
   manual?:boolean;
@@ -24,6 +26,9 @@ const digits = (value: string) => value.replace(/\D/g, '');
 /** 号码要输完整才写回卡片，输到一半离开输入框时先不保存。 */
 const phoneComplete = (value: string) => digits(value).length >= 11;
 const cardComplete = (value: string) => digits(value).length >= 16;
+const contactRequirements = new Set(['完整手机号或完整银行卡号', '同名收款人的完整手机号或银行卡号', '收款账号']);
+const inlineRequirements = new Set(['收款人姓名', '转账金额', '付款账户', '定时执行时间', ...contactRequirements]);
+const missingMark = <span className="nova-missing-mark" aria-hidden="true">*</span>;
 
 /** 卡片字段只来自统一任务卡视图 task.card；本人修改与 NOVA 修改写入的是同一张卡。 */
 function formValues(task: NovaTransferTask) {
@@ -35,6 +40,10 @@ function formValues(task: NovaTransferTask) {
     executionMode: fields.execution_mode ?? 'instant',
     scheduledAt: fields.scheduled_at ? beijingInput(new Date(fields.scheduled_at)) : '',
   };
+}
+
+function planKey(task?: bank.TaskSnapshot | null) {
+  return task?.confirmation_card ? JSON.stringify([task.task_id, task.plan_version, task.confirmation_card.card_id]) : null;
 }
 
 export default function NovaTransferCard({ task, session, disabled,
@@ -53,7 +62,7 @@ export default function NovaTransferCard({ task, session, disabled,
   const [executionMode, setExecutionMode] = useTaskField<'instant' | 'scheduled'>('executionMode',initial.executionMode);
   const [scheduledAt, setScheduledAt] = useTaskField('scheduledAt',initial.scheduledAt);
   const [snapshot, setSnapshot] = useState<bank.TaskSnapshot | null>(null);
-  const [factor, setFactor] = useState<bank.SecondFactor | null>({ method: 'totp' });
+  const [factor, setFactor] = useState<bank.SecondFactor | null>(null);
   const [code, setCode] = useState('');
   useEffect(()=>{const clear=()=>setCode('');window.addEventListener('nova-clear-verification',clear);return()=>window.removeEventListener('nova-clear-verification',clear);},[]);
   const [busy, setBusy] = useState(false);
@@ -62,26 +71,37 @@ export default function NovaTransferCard({ task, session, disabled,
   const visible = snapshot || task.task || null;
   const succeeded = task.status === 'SUCCEEDED' || visible?.outcome === 'SUCCEEDED';
   const scheduled = visible?.phase === 'WAITING_EXECUTION' && !!visible.scheduled_at;
-  const [collapsed, setCollapsed] = useState(succeeded || scheduled);
-  useEffect(() => { if (succeeded || scheduled) setCollapsed(true); }, [succeeded, scheduled]);
-  useEffect(() => { setSnapshot(null); }, [task.task?.state_version, task.task?.plan_version, task.task?.outcome]);
+  useEffect(() => { setSnapshot(null); }, [task.task?.task_id, task.task?.state_version, task.task?.plan_version, task.task?.outcome]);
   const ended = task.status === 'CANCELLED' || visible?.phase === 'FINISHED';
   const verifying = Boolean(visible?.allowed_actions.includes('verify'));
   const [editingVerification, setEditingVerification] = useState(false);
+  const [reviewedPlan, setReviewedPlan] = useState<string | null>(null);
   const verificationPanel = useRef<HTMLFormElement>(null);
   const newPhone = phone !== initial.phone && !!phone;
   const newCard = card !== initial.card && !!card;
+  const missingRecipient = !recipient.trim();
+  const missingAmount = !amount.trim();
+  const missingPayer = view.missing_fields.includes('付款账户') &&
+    !view.options.payer_accounts.some(account => account.option_id === payer);
+  const needsContact = view.missing_fields.some(field => contactRequirements.has(field)) ||
+    clearPhone || clearCard || view.options.candidates.some(option => option.kind === 'similar_recipient');
+  const missingContact = needsContact && !phone && !card;
+  const missingPhone = missingContact || (newPhone && !phoneComplete(phone));
+  const missingCard = missingContact || (newCard && !cardComplete(card));
   const dirty = recipient !== initial.recipient || amount !== initial.amount ||
     phone !== initial.phone || card !== initial.card ||
     clearPhone || clearCard || payer !== initial.payer || note !== initial.note ||
     executionMode !== initial.executionMode ||
     (executionMode === 'scheduled' && scheduledAt !== initial.scheduledAt);
-  const canCancel = !ended && view.cancellable && (!visible || visible.allowed_actions.includes('cancel'));
   const canSave = !ended && view.editable && (!visible || visible.allowed_actions.includes('modify'));
+  const needsReview = !visible?.confirmation_card || reviewedPlan !== planKey(visible) || dirty;
+  const showForm = !ended && !scheduled && (verifying ? editingVerification && canSave :
+    !visible?.confirmation_card || (canSave && needsReview && !visible.allowed_actions.includes('accept') && !visible.allowed_actions.includes('reconcile')));
+  const readOnly = disabled || busy || !canSave;
   useEffect(() => {
     if (!verifying) setEditingVerification(false);
-    else if (!collapsed && !editingVerification) verificationPanel.current?.scrollIntoView({ block: 'nearest' });
-  }, [verifying, collapsed, editingVerification]);
+    else if (!editingVerification) verificationPanel.current?.scrollIntoView({ block: 'nearest' });
+  }, [verifying, editingVerification]);
   type Values = ReturnType<typeof formValues> & { clearPhone: boolean; clearCard: boolean };
   /** 字段改完即写回卡片：文本与金额在离开输入框时保存，下拉框、清除号码、执行方式与时间在变化时保存。 */
   const editor = useCardAutosave<Values, NovaTransferCardChanges>({
@@ -112,6 +132,7 @@ export default function NovaTransferCard({ task, session, disabled,
   async function refresh() {
     const updated = await getNovaTaskSession(session.session_id);
     onUpdated(updated);
+    return updated;
   }
 
   const scheduleValid = (value: string) => !!value && new Date(fromBeijingInput(value)).getTime() > Date.now();
@@ -159,11 +180,26 @@ export default function NovaTransferCard({ task, session, disabled,
   async function save(event: FormEvent) {
     event.preventDefault();
     if (disabled || busy || !canSave) return;
-    if (executionMode === 'scheduled' && scheduledAt && !scheduleValid(scheduledAt)) {
+    if ((newPhone && !phoneComplete(phone)) || (newCard && !cardComplete(card))) {
+      setError('请填写完整的收款手机号或银行卡号。'); return;
+    }
+    if (executionMode === 'scheduled' && !scheduleValid(scheduledAt)) {
       setError('定时执行时间必须晚于当前时间'); return;
     }
     setBusy(true); setError(''); setNotice('');
-    try { await persist(); setNotice('信息已写回卡片，请核对卡片中的确认信息；缺少的内容仍需补充。'); }
+    try {
+      await persist();
+      const updated = await refresh();
+      const current = updated.transfer_tasks.find(item => item.chat_task_id === task.chat_task_id);
+      const key = planKey(current?.task);
+      if (key && !current?.card.missing_fields.length) {
+        setSnapshot(null);
+        setReviewedPlan(key);
+        setEditingVerification(false);
+      } else if (!current?.card.missing_fields.length) {
+        setNotice('暂未取得银行确认信息，请重新核对。');
+      }
+    }
     catch (failure) { setError(errorText(failure)); await refresh().catch(() => {}); }
     finally { setBusy(false); }
   }
@@ -171,15 +207,6 @@ export default function NovaTransferCard({ task, session, disabled,
   async function choose(optionId: string) {
     if (disabled || busy || !canSave || dirty) return;
     await submit({ select: optionId }, '已选择，请核对卡片中的确认信息。');
-  }
-
-  async function close() {
-    if (disabled || busy || !canCancel) return;
-    setBusy(true); setError('');
-    try {
-      onUpdated(await cancelNovaTaskCard(session.session_id, 'transfer', task.chat_task_id, view.version));
-    } catch (failure) { setError(errorText(failure)); await refresh().catch(() => {}); }
-    finally { setBusy(false); }
   }
 
   async function confirm() {
@@ -282,91 +309,101 @@ export default function NovaTransferCard({ task, session, disabled,
     finally { setBusy(false); }
   }
 
-  const reviewStatus = transferReviewStatus(visible) || (!visible?.confirmation_card
-    ? view.missing_fields.length ? `还需：${view.missing_fields.join('、')}` : '请核对转账信息'
-    : '');
+  const stage = showForm ? '填写信息' : verifying ? '待身份验证' : succeeded ? '已完成' : scheduled ? '已预约' :
+    ended ? '已结束' : visible?.allowed_actions.includes('confirm') ? '待本人确认' : '转账进度';
+  const reviewStatus = transferReviewStatus(visible);
+  // 银行核验失败与同名候选仍需说明，不能当成空输入框处理。
+  const resolutionMessages = view.missing_fields.filter(field => !inlineRequirements.has(field));
   return <article className="card nova-transfer-card nova-transfer-draft" aria-label={`转账任务：${view.fields.recipient || '待填写收款人'}`}>
-    <div className="nova-transfer-card-head"><div><strong>转账任务</strong>
-      <small>{view.fields.recipient || '待填写收款人'} · {view.fields.amount_fen ? formatFen(view.fields.amount_fen) : '待填写金额'}
-        {succeeded ? ' · 已完成' : scheduled ? ' · 已预约' : verifying ? ' · 待验证' : view.missing_fields.length ? ' · 待补充' : ' · 待核对'}</small></div>
-      <div className="nova-transfer-card-controls"><button type="button" className="secondary nova-transfer-toggle"
-        aria-expanded={!collapsed} aria-label={collapsed ? '展开转账任务' : '折叠转账任务'}
-        onClick={() => setCollapsed(value => !value)}>{collapsed ? '展开' : '折叠'}</button>
-      {canCancel && <button type="button" className="icon-button" aria-label="取消这笔转账任务" title="取消这笔任务"
-        disabled={disabled || busy} onClick={() => void close()}>×</button>}
-      </div>
-    </div>
-    {!collapsed && <>
+    <span className={'nova-wire-status'+(showForm?' is-editing':'')}>{stage}</span>
     {reviewStatus && !verifying && <p className="hint">{reviewStatus}</p>}
-    {((canSave && (!verifying || editingVerification)) || (!verifying && !visible?.confirmation_card && !ended)) &&
+    {showForm &&
       <form onSubmit={event => void save(event)} className="nova-transfer-form">
-      <label>收款人户名或备注名<input value={recipient} maxLength={100} disabled={disabled || busy || !canSave}
-        onChange={event => setRecipient(event.target.value)} onBlur={() => autosave()} placeholder="输入真实户名或已保存的备注名" /></label>
-      <label>金额（人民币元）<input value={amount} inputMode="decimal" maxLength={30} disabled={disabled || busy || !canSave}
-        onChange={event => setAmount(event.target.value)} onBlur={() => autosave()} placeholder="例如 100.00" /></label>
-      <div className="nova-transfer-contact">
-        <label>收款人手机号<input value={phone} inputMode="tel" autoComplete="off" maxLength={32}
-          aria-describedby={initial.phone && !clearPhone ? `${recipientId}-phone` : undefined} disabled={disabled || busy || !canSave || newCard}
-          onFocus={() => { if (phone === initial.phone) setPhone(''); }}
-          onBlur={() => { if (!phone && !clearPhone) { setPhone(initial.phone); autosave({ phone: initial.phone }); } else autosave(); }}
-          onChange={event => { setPhone(event.target.value); if (event.target.value) setClearPhone(false); }} placeholder="新收款人填写完整手机号" /></label>
-        {initial.phone && !clearPhone && <div className="nova-transfer-contact-meta">
-          <small id={`${recipientId}-phone`}>已保存尾号，可更换</small>
-          {canSave&&<button type="button" className="nova-transfer-clear" aria-label="清除已保存手机号" disabled={disabled || busy} onClick={() => { setClearPhone(true); setPhone(''); autosave({ clearPhone: true, phone: '' }); }}>清除</button>}
-        </div>}
+      <label className="nova-wire-amount"><span>{missingAmount && missingMark}转账金额（人民币）</span>
+        <span className="nova-wire-amount-input"><span aria-hidden="true">¥</span>
+          <input value={amount} aria-label="金额（人民币元）" aria-invalid={missingAmount || undefined} inputMode="decimal" maxLength={30} disabled={readOnly}
+            onChange={event => setAmount(event.target.value)} onBlur={() => autosave()} placeholder="请填写转账金额" />
+        </span>
+      </label>
+      <section className="nova-wire-recipient" aria-label="收款信息">
+        <h4>收款信息</h4>
+        <label><span>{missingRecipient && missingMark}收款人户名或备注名</span><input value={recipient} maxLength={100} disabled={readOnly}
+          aria-invalid={missingRecipient || undefined} onChange={event => setRecipient(event.target.value)} onBlur={() => autosave()} placeholder="请填写收款人户名或备注名" /></label>
+        <div className="nova-wire-columns">
+          <ContactNumber id={recipientId+'-phone'} label="收款人手机号" value={phone} saved={initial.phone}
+            disabled={readOnly || newCard} missing={missingPhone} inputMode="tel" placeholder={missingContact ? '请填写手机号（二选一）' : '填写手机号'}
+            onChange={value => { setPhone(value); setClearPhone(!value && !!initial.phone); }}
+            onBlur={() => autosave()} onClear={() => {
+              setPhone(''); setClearPhone(!!initial.phone); autosave({phone:'',clearPhone:!!initial.phone});
+            }}/>
+          <ContactNumber id={recipientId+'-card'} label="收款人银行卡号" value={card} saved={initial.card}
+            disabled={readOnly || newPhone} missing={missingCard} inputMode="numeric" placeholder={missingContact ? '请填写银行卡号（二选一）' : '或填写完整银行卡号'}
+            onChange={value => { setCard(value); setClearCard(!value && !!initial.card); }}
+            onBlur={() => autosave()} onClear={() => {
+              setCard(''); setClearCard(!!initial.card); autosave({card:'',clearCard:!!initial.card});
+            }}/>
+        </div>
+      </section>
+      <div className="nova-wire-columns">
+        <label><span>{missingPayer && missingMark}付款账户</span><span className="nova-wire-select"><select value={missingPayer ? '' : payer} aria-invalid={missingPayer || undefined} disabled={readOnly} onChange={event => { setPayer(event.target.value); autosave({ payer: event.target.value }); }}>
+          <option value="">{missingPayer ? '请选择付款账户' : '自动选择可用账户'}</option>
+          {view.options.payer_accounts.map(account => <option key={account.option_id} value={account.option_id}>
+            {account.label.replace(/^debit(?= ·)/, '储蓄卡')}{account.available_fen != null ? ` · 可用 ${formatFen(account.available_fen)}` : ''}
+          </option>)}
+        </select></span></label>
+        <label>转账备注（选填）<input value={note} maxLength={256} disabled={readOnly}
+          onChange={event => setNote(event.target.value)} onBlur={() => autosave()} placeholder="转账备注" /></label>
       </div>
-      <div className="nova-transfer-contact">
-        <label>收款人银行卡号<input value={card} inputMode="numeric" autoComplete="off" maxLength={32}
-          aria-describedby={initial.card && !clearCard ? `${recipientId}-card` : undefined} disabled={disabled || busy || !canSave || newPhone}
-          onFocus={() => { if (card === initial.card) setCard(''); }}
-          onBlur={() => { if (!card && !clearCard) { setCard(initial.card); autosave({ card: initial.card }); } else autosave(); }}
-          onChange={event => { setCard(event.target.value); if (event.target.value) setClearCard(false); }} placeholder="或填写完整银行卡号" /></label>
-        {initial.card && !clearCard && <div className="nova-transfer-contact-meta">
-          <small id={`${recipientId}-card`}>已保存尾号，可更换</small>
-          {canSave&&<button type="button" className="nova-transfer-clear" aria-label="清除已保存银行卡号" disabled={disabled || busy} onClick={() => { setClearCard(true); setCard(''); autosave({ clearCard: true, card: '' }); }}>清除</button>}
-        </div>}
-      </div>
-      <label>付款账户<select value={payer} disabled={disabled || busy || !canSave} onChange={event => { setPayer(event.target.value); autosave({ payer: event.target.value }); }}>
-        <option value="">自动选择可用账户</option>
-        {view.options.payer_accounts.map(account => <option key={account.option_id} value={account.option_id}>
-          {account.label}{account.available_fen !== null ? ` · 可用 ${formatFen(account.available_fen)}` : ''}
-        </option>)}
-      </select></label>
-      <label>备注（可选）<input value={note} maxLength={256} disabled={disabled || busy || !canSave}
-        onChange={event => setNote(event.target.value)} onBlur={() => autosave()} placeholder="转账备注" /></label>
       <TransferTiming mode={executionMode} onModeChange={mode => { setExecutionMode(mode); autosave({ executionMode: mode }); }}
-        scheduledAt={scheduledAt} onScheduledAtChange={value => { setScheduledAt(value); autosave({ scheduledAt: value }); }} scheduleHint="到达设定时间后才执行，确认前可修改。"
+        scheduledAt={scheduledAt} onScheduledAtChange={value => { setScheduledAt(value); autosave({ scheduledAt: value }); }}
+        schedulePlaceholder="请填写转账时间"
         disabled={disabled || busy || !canSave} required />
-      {canSave && <button type="submit" disabled={disabled || busy || (!dirty && !!visible)}>生成确认信息</button>}
+      {canSave && <button type="submit" disabled={disabled || busy}>生成确认信息</button>}
       {saving && <p className="hint" role="status">正在保存到卡片…</p>}
       {phone !== initial.phone && !!phone && !phoneComplete(phone) && <p className="hint">手机号输完整后才会保存到卡片</p>}
       {card !== initial.card && !!card && !cardComplete(card) && <p className="hint">银行卡号输完整后才会保存到卡片</p>}
     </form>}
-    {!verifying && view.options.candidates.length > 0 && <div className="nova-transfer-candidates" role="group" aria-label="候选账户">
+    {showForm && resolutionMessages.map(message => <p key={message} className="hint">{message}</p>)}
+    {showForm && !verifying && view.options.candidates.length > 0 && <div className="nova-transfer-candidates" role="group" aria-label="候选账户">
       <p>请选择一个账户{dirty ? '（请先保存或撤销上方修改）' : ''}，也可以在对话中告诉 NOVA：</p>
       {view.options.candidates.map(candidate => <button type="button" className="secondary" key={candidate.option_id}
         disabled={disabled || busy || !canSave || dirty} onClick={() => void choose(candidate.option_id)}>{candidate.label}</button>)}
     </div>}
-    {visible?.confirmation_card && !editingVerification && <TransferConfirmation task={visible} />}
+    {visible?.confirmation_card && !showForm && <NovaTransferReview task={visible} />}
     <div className="nova-transfer-actions">
-      {verifying && canSave && <button type="button" className="secondary" disabled={disabled || busy} onClick={() => {
-        setCode(''); setEditingVerification(value => !value);
-      }}>{editingVerification ? '返回身份验证' : '修改转账信息'}</button>}
-      {visible?.allowed_actions.includes('confirm') && <button type="button" disabled={disabled || busy || dirty}
+      {!showForm && canSave && visible?.confirmation_card && <button type="button" className="secondary" disabled={disabled || busy}
+        onClick={() => { setReviewedPlan(null); setEditingVerification(verifying); setCode(''); setNotice(''); }}>修改</button>}
+      {!showForm && visible?.confirmation_card && visible.allowed_actions.includes('confirm') && <button type="button" disabled={disabled || busy || dirty}
         onClick={() => void confirm()}>{visible.scheduled_at ? '确认定时转账' : '确认转账'}</button>}
       {visible?.allowed_actions.includes('accept') && <button type="button" disabled={disabled || busy || dirty}
         onClick={() => void continueTransfer('accept')}>继续提交转账</button>}
       {visible?.allowed_actions.includes('reconcile') && <button type="button" disabled={disabled || busy}
         onClick={() => void continueTransfer('reconcile')}>核对银行结果</button>}
     </div>
-    {visible && verifying && !editingVerification && <form ref={verificationPanel} className="nova-transfer-verify" onSubmit={event => void verify(event)}>
-      <strong>身份验证</strong><SecondFactor purpose="transfer" referenceId={visible.task_id} factor={factor} onChange={setFactor} disabled={disabled || busy} />
+    {visible && verifying && !showForm && <form ref={verificationPanel} className="nova-transfer-verify" onSubmit={event => void verify(event)}>
+      <strong>身份验证</strong><SecondFactor purpose="transfer" referenceId={visible.task_id} factor={factor} onChange={setFactor} onCode={setCode} disabled={disabled || busy} />
       <input aria-label="转账验证码" inputMode="numeric" autoComplete="one-time-code" maxLength={6}
         value={code} disabled={disabled || busy} onChange={event => setCode(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="6 位验证码" />
       <button type="submit" disabled={disabled || busy || !factor || code.length !== 6}>{visible.scheduled_at ? '验证并安排定时转账' : '验证并执行'}</button>
     </form>}
     {notice && <p className="hint" role="status">{notice}</p>}
     {(error || editor.error) && <p className="nova-error" role="alert">{error || editor.error}</p>}
-    </>}
   </article>;
+}
+
+function ContactNumber({id,label,value,saved,disabled,missing,inputMode,placeholder,onChange,onBlur,onClear}: {
+  id:string; label:string; value:string; saved:string; disabled:boolean; inputMode:'tel'|'numeric';
+  missing:boolean; placeholder:string; onChange:(value:string)=>void; onBlur:()=>void; onClear:()=>void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  return <div className="nova-transfer-contact">
+    <label htmlFor={id}><span>{missing && missingMark}{label}</span></label>
+    <div className="nova-wire-number">
+      <input id={id} ref={input} value={value} aria-invalid={missing || undefined} inputMode={inputMode} autoComplete="off" maxLength={32}
+        placeholder={placeholder} disabled={disabled} onFocus={event => { if (value && value === saved) event.target.select(); }}
+        onChange={event => onChange(event.target.value)} onBlur={onBlur}/>
+      {value && !disabled && <button type="button" aria-label={'清空'+label} onMouseDown={event => event.preventDefault()}
+        onClick={() => { onClear(); input.current?.focus(); }}><span aria-hidden="true">×</span></button>}
+    </div>
+  </div>;
 }

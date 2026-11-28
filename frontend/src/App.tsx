@@ -417,7 +417,7 @@ function App() {
   const [mfaOpen, setMfaOpen] = useState(false);
   const [mfaCode, setMfaCode] = useState('');
   const [mfaError, setMfaError] = useState('');
-  const [mfaFactor, setMfaFactor] = useState<bank.SecondFactor | null>({ method: 'totp' });
+  const [mfaFactor, setMfaFactor] = useState<bank.SecondFactor | null>(null);
   const [enrollOpen, setEnrollOpen] = useState(false);
   const [enrollData, setEnrollData] = useState<bank.TotpEnroll | null>(null);
   const [enrollCode, setEnrollCode] = useState('');
@@ -918,7 +918,7 @@ function App() {
     (error as { response?: { data?: { detail?: { code?: string } } } })?.response?.data?.detail?.code;
 
   const openTransferVerification = () => {
-    setMfaCode(''); setMfaError(''); setMfaFactor({ method: 'totp' }); setMfaOpen(true);
+    setMfaCode(''); setMfaError(''); setMfaFactor(null); setMfaOpen(true);
   };
 
   // 提交 TOTP 验证码完成红色路径强验证。
@@ -1370,11 +1370,11 @@ function App() {
     {enrollOpen && enrollData && <Modal role="dialog" aria-modal="true" aria-label="绑定验证器"
       onDismiss={() => { setEnrollOpen(false); setEnrollData(null); setEnrollCode(''); }} dismissDisabled={isActing}
       onClick={() => { if (!isActing) { setEnrollOpen(false); setEnrollData(null); setEnrollCode(''); } }}>
-      <div className="card" style={{ width: 400, maxWidth: '90vw' }} onClick={e => e.stopPropagation()}>
+      <div className="card authenticator-enrollment" style={{ width: 400, maxWidth: '90vw' }} onClick={e => e.stopPropagation()}>
         <h2>🔐 绑定验证器</h2>
-        <p className="hint">用 Google Authenticator 扫描二维码，或手动输入下方密钥，然后回填一次验证码完成绑定。</p>
+        <p className="hint">请使用 Google Authenticator 或其他OTP验证器扫描二维码，或手动输入下方密钥，输入六位验证码完成绑定。</p>
         <div style={{ textAlign: 'center' }}><img src={enrollData.qr_data_uri} alt="TOTP 二维码" style={{ width: 200, height: 200 }} /></div>
-        <p className="hint">手动输入密钥：<code>{enrollData.secret}</code></p>
+        <p className="hint enrollment-key"><code>{enrollData.secret}</code></p>
         <input inputMode="numeric" maxLength={6} value={enrollCode} placeholder="输入 App 显示的 6 位验证码" onChange={e => setEnrollCode(e.target.value.replace(/\D/g, '').slice(0, 6))} onKeyDown={e => e.key === 'Enter' && submitEnroll()} />
         <div className="confirm">
           <button className="secondary" disabled={isActing} onClick={() => { setEnrollOpen(false); setEnrollData(null); setEnrollCode(''); }}>取消</button>

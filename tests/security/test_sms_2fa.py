@@ -185,6 +185,9 @@ async def test_card_red_path_accepts_sms_instead_of_authenticator(client, db, pr
     assert inbox.status_code == 200 and "卡片管理" in inbox.json()[0]["content"]
     assert (await client.get("/api/v1/auth/sms/dev-inbox", headers=headers("U2"))).json() == []
     code = last_code(provider)
+    await send_sms_challenge(db, "U1", "wealth", "preview-in-parallel")
+    scoped = await client.get("/api/v1/auth/sms/dev-inbox", headers=headers(), params={"challenge_id": challenge_id})
+    assert scoped.json() == inbox.json()
 
     wrong = await client.post("/api/v1/cards/operations/op-lost-1/verify", headers=headers(),
                               json={"proof": other(code), "method": "sms", "challenge_id": challenge_id})

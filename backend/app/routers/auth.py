@@ -139,12 +139,13 @@ async def sms_send(
 
 @router.get("/sms/dev-inbox", response_model=list[SmsInboxMessage])
 async def sms_dev_inbox_endpoint(
+    challenge_id: str | None = None,
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> list[SmsInboxMessage]:
     """仅模拟短信通道：查看本人最近收到的模拟短信，生产通道下不可用。"""
     try:
-        return [SmsInboxMessage(**m) for m in await sms_dev_inbox(db, current_user["user_id"])]
+        return [SmsInboxMessage(**m) for m in await sms_dev_inbox(db, current_user["user_id"], challenge_id)]
     except BankError as error:
         _raise_bank_error(error)
 
