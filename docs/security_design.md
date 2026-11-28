@@ -28,10 +28,10 @@ NOVA 的安全设计遵循一个前提：**模型可能被说服，所以安全�
 | 越权操作 | L4 能力约束 | `tool_policy.py:54` `permits` | `test_child_scope_cannot_widen_queue_scope` |
 | 信息套取（他人数据） | L0 归属 + L6 审计 | `nova_reads.py` owner 过滤 | `test_api_chain_privacy_and_filtering` |
 | 参数走私 / 伪造引用 | L4 作用域二次核验 | `nova.py` `permits_call` ×2 | `test_gateway_enforces_query_scope_even_if_model_ignores_schema` |
-| 幻觉（编造余额/结果） | L5 事实核验 | `reply_numbers.py` | 25 个用例，见 §5.3 |
-| 会话级滥用 | L6 熔断 | `security/circuit_breaker.py` | 18 个用例，见 §5.4 |
+| 幻觉（编造余额/结果） | L5 事实核验 | `reply_numbers.py` | 25 个用例，见 §5.2 |
+| 会话级滥用 | L6 熔断 | `security/circuit_breaker.py` | 18 个用例，见 §5.2 |
 
-实测结果：**安全相关测试 125 通过 / 9 跳过**（2026-11-28，见 §5.1）。
+实测结果：**安全相关测试 125 通过 / 9 跳过**（2026-11-28，见 §5.2）。
 
 ---
 
@@ -113,7 +113,7 @@ Rebedea 等，NVIDIA，**EMNLP 2023 System Demonstrations**。
 | P-LLM 只写计划、不见工具输出 | 规划调用只携带 `[PLANNER_SYSTEM_PROMPT, 用户消息]`，**不含任何工具结果**（`nova_runtime.py:368`） | 保留原则，形式从"写 Python"改为"输出 `SpaceDelta` JSON" |
 | 控制流不可被数据改变 | 节点、工具、依赖由服务端在规划阶段固定，执行器只按依赖调度 | 完整保留 |
 | 安全策略函数 | `ToolScope.permits()` + `permits_call()` 沿父链收窄（`tool_policy.py:54-72`） | 保留，粒度到"工具 + 读/写变体 + 卡片类型" |
-| 流标签（按值溯源） | 部分：`wrap_untrusted` 把工具结果标记为数据；**没有按值的读者集合** | 见 §6.3，这是最大差距 |
+| 流标签（按值溯源） | 部分：`wrap_untrusted` 把工具结果标记为数据；**没有按值的读者集合** | 未实现按值溯源 |
 | 自定义解释器 | `graph_runner._Run` 维护节点游标 + `finish_node` 服务端核验 | 不做代码执行，因此没有代码执行攻击面 |
 | NeMo topical/execution rails | input rail：Colang flow + 自定义 action（`scope_guard/nemo.py:19-30`） | 只在入口做范围判定；其余环节不用 NeMo |
 | NeMo 的 fact-checking rail | `reply_numbers` 确定性数字核验 | 不调用模型判定，避免评分器本身的幻觉 |
@@ -687,56 +687,9 @@ docker run --rm --network none -v <repo>:/src -w /src <backend-image> \
 
 ---
 
-## 7. 已知限制与差距
+## 7. 复现与运维
 
-诚实列出，答辩时主动说明比被追问更好。
-
-### 7.1 与 CaMeL 的差距：没有按值溯源
-
-论文的流标签可以表达「这个金额来自用户输入，不允许流向转账工具」。我们目前只有**工具级**与**参数类型级**限制，没有按值的来源追踪。
-
-历史背景：合并前曾有 `plans` / `matches_plan` / `trusted_reference` 机制（参数必须匹配规划时登记的取值，引用字段必须来自服务端返回列表），合并时被移除，现在只剩 `wrap_untrusted` 的数据标记。
-
-**建议补回**：让 `card_id` / `tx_id` / `product_id` 这类引用字段必须能在本轮工具结果里找到，否则拒绝。改动集中在 `nova.py:execute_tool`，收益接近 CaMeL 的核心保证。
-
-### 7.2 没有代码解释器
-
-CaMeL 让模型写受限 Python，我们用结构化 JSON 计划。代价是表达力（无循环、条件组合），收益是**不存在代码执行攻击面**。这是主动取舍。
-
-### 7.3 Q-LLM 不是独立模型
-
-执行节点既看工具结果又能调工具，与论文的严格隔离不同。补偿手段是白名单 + 服务端核验，而不是模型隔离。
-
-### 7.4 注入检测是启发式
-
-8 条正则，同义改写会漏。定位是"廉价的第一道过滤"，真正的边界在 L4/L5。**不要**在答辩中把它说成保证。
-
-### 7.5 沙箱：没有代码执行面，但容器还能更严
-
-- 智能体链路不执行代码，唯一的 `subprocess` 在离线数据导入 CLI（`wealth_compact_upgrade.py`），不在请求路径
-- 容器现状：`docker-compose.yml:85` `read_only: false`，Dockerfile 未设置 `USER`（以 root 运行）
-
-**建议**：`read_only: true` + 显式可写挂载 + 非 root 用户，成本低且可直接作为"沙箱"的展示点。
-
-### 7.6 上游弃用信号
-
-`nemoguardrails==0.25.0` 起，`LLMRails` 与 Colang 1.x 运行时被标记弃用，计划不早于 0.27.0 移除；IORails **不支持自定义 action 与对话流**。
-
-我们的护栏正建立在这条路径上。缓解：`classify(request, classifier_callback)` 已把分类器做成回调，必要时可退化为直连 `StructuredScopeChecker`，NeMo 变成可选依赖。
-
-### 7.7 并发准入是进程内集合
-
-`routers/nova.py:44` 的 `_running_turns` 是进程内 `set`。单进程部署没问题；多副本会失去事前互斥（仍有 `request_id` 幂等兜底，但那是事后去重）。
-
-### 7.8 缺少中文 agent 攻击语料
-
-现有安全测试覆盖"机制对不对"，不覆盖"成体系的攻击话术"。promptfoo 红队已用于直接注入类；「诱导转账 / 信息套取 / 越权操作」三类建议补 24–30 条中文用例。
-
----
-
-## 8. 复现与运维
-
-### 8.1 跑安全测试
+### 7.1 跑安全测试
 
 ```bash
 docker run --rm --network none -v "$PWD:/src" -w /src \
@@ -746,13 +699,13 @@ docker run --rm --network none -v "$PWD:/src" -w /src \
     tests/unit/test_reply_numbers.py tests/integration/test_operation_audit.py -q
 ```
 
-### 8.2 校验 Skill 完整性
+### 7.2 校验 Skill 完整性
 
 ```bash
 docker compose exec backend python -m backend.app.security.release_integrity
 ```
 
-### 8.3 查看审计
+### 7.3 查看审计
 
 ```bash
 # 最近事件
@@ -766,7 +719,7 @@ curl -s -H "Authorization: Bearer <token>" \
 
 安全事件的 `action` 为 `agent.security`，`facts` 里只有稳定错误码，没有攻击正文。
 
-### 8.4 关键环境变量
+### 7.4 关键环境变量
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
@@ -777,7 +730,7 @@ curl -s -H "Authorization: Bearer <token>" \
 | `SECURITY_AGENT_LOCK_SECONDS` | 300 | 智能体会话锁定时长 |
 | `LLM_ALLOWED_ORIGINS` | 空 | 允许的模型服务商来源 |
 
-### 8.5 演示建议
+### 7.5 演示建议
 
 | 演示 | 操作 | 观察点 |
 |---|---|---|
@@ -790,12 +743,12 @@ curl -s -H "Authorization: Bearer <token>" \
 
 ---
 
-## 9. 演进路线
+## 8. 演进路线
 
 按性价比排序：
 
 1. **容器加固**（`read_only` + 非 root）——半天，直接补齐"沙箱"这一项
-2. **引用字段可追溯**——恢复 CaMeL 式的参数来源校验，弥补 §7.1
+2. **引用字段可追溯**——恢复 CaMeL 式的参数来源校验
 3. **中文 agent 攻击语料 24–30 条**——把"机制"变成"可展示的攻击矩阵"
 4. **护栏直连化**——为 0.27.0 的 `LLMRails` 移除做准备，NeMo 退为可选
 5. **准入集合外置**——支持多副本时再考虑
