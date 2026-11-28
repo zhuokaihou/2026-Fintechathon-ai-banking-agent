@@ -1,2 +1,2 @@
 # Input-only rails. No optional [all], LangChain or local model weights.
-nemoguardrails==0.24.1
+nemoguardrails==0.25.0
