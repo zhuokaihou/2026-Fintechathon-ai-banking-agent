@@ -70,6 +70,8 @@ export default function FinancialOverview({userId,revision,accounts,subscription
   const active=subscriptions.filter(item=>item.status==='ACTIVE').sort((a,b)=>Date.parse(a.next_charge_at)-Date.parse(b.next_charge_at));
   const categories=report?.categories.filter(item=>item.amount_fen>0)||[];
   const categoryTotal=categories.reduce((sum,item)=>sum+item.amount_fen,0);
+  // 与卡片页默认视图一致：已挂失、已注销的卡不在概览中列出。
+  const openCards=cards?.filter(card=>card.status!=='LOST'&&card.status!=='CANCELLED');
   const sourceState=error?<div role="alert"><p>{error}</p><button className="text-button" onClick={onRetry}>重新读取</button></div>
     :loading&&!accounts.length&&!subscriptions.length?<p role="status">正在读取账户与订阅…</p>:null;
   return <section className="financial-overview" aria-label="财务概要">
@@ -81,8 +83,8 @@ export default function FinancialOverview({userId,revision,accounts,subscription
           <div><strong>{account.account_type==='savings'?'活期账户':account.account_type==='credit'?'信用账户':account.account_type}</strong><small>{account.card_number}</small></div>
           <div className="home-money"><strong>{money(account.balance)}</strong><small>{account.account_type==='credit'?'信用账户余额 · 不计入总资产':'账户余额'}</small></div>
           <div className="home-account-cards">
-            {cardLoading&&!cards?<small role="status">正在读取卡片…</small>:cardError?<small role="alert">{cardError}</small>:cards?.filter(card=>card.account_id===account.account_id).map(card=><small key={card.card_id}>{card.is_virtual?'虚拟':''}{card.card_type==='CREDIT'?'信用卡':'借记卡'} · {card.card_number} · {{ACTIVE:'正常',LOCKED:'已锁定',LOST:'已挂失',CANCELLED:'已注销'}[card.status]}{card.card_type==='CREDIT'&&<span className="home-credit-fields"><span>总授信 {card.credit_limit_fen==null?'暂无':money(card.credit_limit_fen/100)}</span><span>已用 {money(card.used_credit_fen/100)}</span><span>可用 {card.available_credit_fen==null?'暂无':money(card.available_credit_fen/100)}</span></span>}</small>)}
-            {cards&&!cards.some(card=>card.account_id===account.account_id)&&<small>暂无关联卡片</small>}</div>
+            {cardLoading&&!cards?<small role="status">正在读取卡片…</small>:cardError?<small role="alert">{cardError}</small>:openCards?.filter(card=>card.account_id===account.account_id).map(card=><small key={card.card_id}>{card.is_virtual?'虚拟':''}{card.card_type==='CREDIT'?'信用卡':'借记卡'} · {card.card_number} · {{ACTIVE:'正常',LOCKED:'已锁定',LOST:'已挂失',CANCELLED:'已注销'}[card.status]}{card.card_type==='CREDIT'&&<span className="home-credit-fields"><span>总授信 {card.credit_limit_fen==null?'暂无':money(card.credit_limit_fen/100)}</span><span>已用 {money(card.used_credit_fen/100)}</span><span>可用 {card.available_credit_fen==null?'暂无':money(card.available_credit_fen/100)}</span></span>}</small>)}
+            {openCards&&!openCards.some(card=>card.account_id===account.account_id)&&<small>暂无关联卡片</small>}</div>
         </div>):<p className="hint">暂无账户记录</p>)}
         <button className="text-button" hidden={!cardError} onClick={()=>setCardRetry(value=>value+1)}>重试卡片</button>
         </div>

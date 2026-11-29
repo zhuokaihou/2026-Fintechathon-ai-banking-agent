@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from backend.app.models import AccountORM, Base, TransactionORM, UserORM
 from backend.app.models.bill_features import BillBudgetORM
 from backend.app.models.bill_foundation import BillMetadataEventORM
+from backend.app.models.card import CardORM
 from backend.app.schemas.bill_features import BudgetUpdate, ClassificationUpdate
 from backend.app.schemas.bill_foundation import AnnotationUpdate
 from backend.app.schemas.bill_insights import CashflowScenario
@@ -188,6 +189,21 @@ async def test_seed_opt_in_and_restarts(store, monkeypatch):
     await seed_service.seed_bank_data()
     async with store() as db:
         assert await db.scalar(select(func.count()).select_from(TransactionORM)) == 353
+
+
+@pytest.mark.asyncio
+async def test_every_demo_user_account_has_a_matching_card(store, monkeypatch):
+    """概览按账户列出卡片，卡片页按卡片列出；本人每个账户都要有一张卡号一致的卡，两处才能对上。"""
+    monkeypatch.setenv("BANK_SEED_BILL_HISTORY", "true")
+    await seed_service.seed_bank_data()
+    await seed_service.seed_bank_data()
+    async with store() as db:
+        accounts = {a.account_id: a.card_number for a in
+                    await db.scalars(select(AccountORM).where(AccountORM.user_id == USER_ID))}
+        cards = list(await db.scalars(select(CardORM).where(CardORM.user_id == USER_ID)))
+    assert RESERVE in accounts
+    assert sorted(c.account_id for c in cards) == sorted(accounts)
+    assert all(c.card_number == accounts[c.account_id] for c in cards)
 
 
 @pytest.mark.asyncio

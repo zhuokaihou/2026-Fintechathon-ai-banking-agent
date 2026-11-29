@@ -212,7 +212,19 @@ async def seed_bank_data() -> None:
              1_000_000, 5_000_000, 5_000_000, 10_000_000, "2029-08"),
             ("CARD002", "U001", "A002", "CREDIT", "6225****3301", "LOCKED", "连续输错密码已被风控锁定",
              2_000_000, 5_000_000, 320_000, 500_000, 2_000_000, 2_000_000, 5_000_000, "2028-12"),
+            ("CARD003", "U001", "A011", "DEBIT", "6222****8843", "ACTIVE", None, None, None, 0,
+             1_000_000, 5_000_000, 5_000_000, 10_000_000, "2030-03"),
         ]
+        if history_mode == "true":
+            from .bill_demo import import_history
+            result = await import_history(session)
+            logger.info("虚构账单历史：imported=%s transactions=%s", result["imported"], result["transactions"])
+        # 账单演示历史会为本人建一个储蓄账户；每个本人账户都要有对应的卡，概览与卡片页才能一致。
+        from .bill_demo_data import RESERVE
+        reserve = await session.get(AccountORM, RESERVE)
+        if reserve is not None:
+            card_specs.append(("CARD004", reserve.user_id, RESERVE, "DEBIT", reserve.card_number, "ACTIVE",
+                               None, None, None, 0, 1_000_000, 5_000_000, 5_000_000, 10_000_000, "2030-03"))
         for (card_id, user_id, account_id, card_type, card_number, card_status, lock_reason,
              credit_limit_fen, credit_cap_fen, used_credit_fen, single_fen, daily_fen, single_cap_fen,
              daily_cap_fen, valid_thru) in card_specs:
@@ -226,10 +238,6 @@ async def seed_bank_data() -> None:
                     daily_txn_cap_fen=daily_cap_fen, used_credit_fen=used_credit_fen,
                     valid_thru=valid_thru, state_version=1,
                 ))
-        if history_mode == "true":
-            from .bill_demo import import_history
-            result = await import_history(session)
-            logger.info("虚构账单历史：imported=%s transactions=%s", result["imported"], result["transactions"])
         await session.commit()
         logger.info("模拟银行种子数据同步完成")
 
