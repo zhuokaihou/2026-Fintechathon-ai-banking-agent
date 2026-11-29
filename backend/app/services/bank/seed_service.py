@@ -15,7 +15,7 @@ from ...models.user import UserORM
 from ...models.user_phone_registry import UserPhoneRegistryORM
 from ...models.bill_foundation import (
     BillRecurringOccurrenceORM, BillTransactionMetaORM, BillTransactionTagORM,
-    BillTransferPairORM,
+    BillMetadataEventORM, BillTransferPairORM,
 )
 from ...models.bill_features import BillClassificationORM
 from ...security.passwords import hash_password
@@ -62,6 +62,81 @@ async def remove_legacy_seed_transactions(session) -> None:
         SubscriptionORM.source_transaction_id.in_(seed_ids)).values(source_transaction_id=None))
     await session.execute(delete(TransactionORM).where(TransactionORM.tx_id.in_(seed_ids)))
     logger.info("已移除 %d 条旧版默认演示流水", len(seed_ids))
+
+
+# 张三早期版本另有两个储蓄账户：种子账户 A011，以及账单演示里"本人储蓄互转"建的 BD1-SAVINGS。
+# 现在演示账户只保留一张借记卡（A001）和一张信用卡（A002）；旧库启动时把这两个账户并入 A001。
+LEGACY_DEMO_ACCOUNTS = ("A011", "BD1-SAVINGS")
+DEMO_PRIMARY_ACCOUNT, DEMO_USER = "A001", "U001"
+LEGACY_INTERNAL_TX_IDS = ("BD1-11-internal-out", "BD1-11-internal-in")
+LEGACY_INTERNAL_OPERATION_ID = "BD1-internal-op"
+# 直接改挂到 A001 的账户引用列（含外键列与记录转账双方的字符串列）。
+ACCOUNT_REFERENCE_COLUMNS = (
+    ("transactions", "account_id"), ("transactions", "counterparty"),
+    ("subscriptions", "debit_account_id"), ("bill_recurring_streams", "account_id"),
+    ("bill_budgets", "account_id"), ("bill_forecast_snapshots", "account_id"),
+    ("scheduled_cash_holds", "account_id"), ("payment_requests", "receive_account_id"),
+    ("payment_request_payments", "payer_account_id"),
+    ("merchant_refunds", "customer_account_id"), ("merchant_refunds", "merchant_account_id"),
+    ("merchant_refund_parts", "customer_account_id"), ("merchant_refund_parts", "merchant_account_id"),
+    ("wealth_cash_holds", "account_id"), ("wealth_ledger_reviews", "account_id"),
+    ("wealth_lots", "account_id"), ("wealth_orders", "account_id"),
+    ("bank_operations", "from_account"), ("bank_operations", "to_account"),
+    ("transfer_operations", "from_account"), ("transfer_operations", "to_account"),
+)
+
+
+async def merge_legacy_demo_accounts(session) -> None:
+    """把张三的旧储蓄账户并入 A001：余额相加，流水、订阅等引用改挂，审计记录保持原样。"""
+    from sqlalchemy import bindparam, text
+    from .bill_demo import MANIFEST_ID, preview_history
+
+    primary = await session.get(AccountORM, DEMO_PRIMARY_ACCOUNT)
+    legacy = [account for account in (await session.scalars(select(AccountORM).where(
+        AccountORM.account_id.in_(LEGACY_DEMO_ACCOUNTS)))).all() if account.user_id == DEMO_USER]
+    if primary is None or primary.user_id != DEMO_USER or not legacy:
+        return
+    legacy_ids = [account.account_id for account in legacy]
+    # 旧账单演示里 A001 → BD1-SAVINGS 的互转在两个账户之间正负抵消，合并后直接移除这对流水。
+    internal = (await session.scalars(select(TransactionORM.tx_id).where(
+        TransactionORM.tx_id.in_(LEGACY_INTERNAL_TX_IDS)))).all()
+    if internal:
+        pair_ids = (await session.scalars(select(BillTransferPairORM.pair_id).where(
+            BillTransferPairORM.debit_tx_id.in_(internal) | BillTransferPairORM.credit_tx_id.in_(internal)))).all()
+        if pair_ids:
+            await session.execute(update(BillTransactionMetaORM).where(
+                BillTransactionMetaORM.transfer_pair_id.in_(pair_ids)).values(transfer_pair_id=None))
+            await session.execute(delete(BillTransferPairORM).where(BillTransferPairORM.pair_id.in_(pair_ids)))
+        for model in (BillRecurringOccurrenceORM, BillTransactionTagORM, BillClassificationORM, BillTransactionMetaORM):
+            await session.execute(delete(model).where(model.tx_id.in_(internal)))
+        await session.execute(delete(TransactionORM).where(TransactionORM.tx_id.in_(internal)))
+    await session.execute(text("DELETE FROM bank_operations WHERE operation_id = :op"),
+                          {"op": LEGACY_INTERNAL_OPERATION_ID})
+    ids = bindparam("ids", expanding=True)
+    for table, column in ACCOUNT_REFERENCE_COLUMNS:
+        await session.execute(text(f"UPDATE {table} SET {column} = :primary WHERE {column} IN :ids")
+                              .bindparams(ids), {"primary": DEMO_PRIMARY_ACCOUNT, "ids": legacy_ids})
+    # A001 已有自己的理财上下文与卡片；旧账户上的这两类记录不再需要。
+    legacy_cards = (await session.scalars(select(CardORM.card_id).where(CardORM.account_id.in_(legacy_ids)))).all()
+    if legacy_cards:
+        for table in ("card_authorizations", "card_operations"):
+            await session.execute(text(f"DELETE FROM {table} WHERE card_id IN :ids").bindparams(ids),
+                                  {"ids": list(legacy_cards)})
+        await session.execute(delete(CardORM).where(CardORM.card_id.in_(legacy_cards)))
+    await session.execute(text("DELETE FROM wealth_contexts WHERE account_id IN :ids").bindparams(ids),
+                          {"ids": legacy_ids})
+    primary.balance_fen += sum(account.balance_fen for account in legacy)
+    for account in legacy:
+        await session.delete(account)
+    # 账单演示数据集去掉了互转流水，导入记录同步为新数据集，避免下次启动判定为不匹配。
+    manifest = await session.get(BillMetadataEventORM, MANIFEST_ID)
+    if manifest is not None and internal:
+        preview = preview_history()
+        manifest.after = {**manifest.after, **{k: preview[k] for k in (
+            "transactions", "customer_transactions", "dataset_sha256")},
+            "demo_net_change_fen": manifest.after.get("demo_net_change_fen", 0) + 200000}
+    await session.flush()
+    logger.info("已将旧演示账户 %s 并入 %s", "、".join(legacy_ids), DEMO_PRIMARY_ACCOUNT)
 
 
 async def seed_bank_data() -> None:
@@ -119,7 +194,7 @@ async def seed_bank_data() -> None:
         await session.flush()
 
         account_specs = [
-            ("A001", "U001", "savings", "6222****8842", 50000.0),
+            ("A001", "U001", "savings", "6222****8842", 60000.0),
             ("A002", "U001", "credit", "6225****3301", 20000.0),
             ("A003", "U002", "savings", "6222****7756", 30000.0),
             ("A004", "U003", "savings", "6222****7757", 30000.0),
@@ -129,7 +204,6 @@ async def seed_bank_data() -> None:
             ("A008", "U007", "savings", "6222****7788", 10000.0),
             ("A009", "U008", "savings", "6222****7799", 10000.0),
             ("A010", "U002", "savings", "6222****7761", 10000.0),
-            ("A011", "U001", "savings", "6222****8843", 10000.0),
         ]
         for account_id, user_id, kind, card_number, balance in account_specs:
             if await session.get(AccountORM, account_id) is None:
@@ -146,6 +220,7 @@ async def seed_bank_data() -> None:
                     )
                 )
         await session.flush()
+        await merge_legacy_demo_accounts(session)
 
         await remove_legacy_seed_transactions(session)
 
@@ -185,15 +260,15 @@ async def seed_bank_data() -> None:
         # 新增记录首次扣费相对初始化日期错开，避免旧日期触发补扣；已有状态和日期不重置。
         subscription_specs = [
             ("SUB003", "A001", "爱奇艺", 2500, 1, "ACTIVE"),
-            ("SUB004", "A011", "优酷视频", 2500, 3, "ACTIVE"),
+            ("SUB004", "A001", "优酷视频", 2500, 3, "ACTIVE"),
             ("SUB005", "A001", "哔哩哔哩大会员", 2500, 5, "ACTIVE"),
             ("SUB006", "A001", "QQ音乐", 1500, 7, "ACTIVE"),
-            ("SUB007", "A011", "百度网盘", 3000, 10, "ACTIVE"),
-            ("SUB008", "A011", "WPS办公", 1500, 14, "ACTIVE"),
+            ("SUB007", "A001", "百度网盘", 3000, 10, "ACTIVE"),
+            ("SUB008", "A001", "WPS办公", 1500, 14, "ACTIVE"),
             ("SUB009", "A001", "喜马拉雅", 1800, 21, "ACTIVE"),
-            ("SUB010", "A011", "Keep健身", 2900, 28, "ACTIVE"),
+            ("SUB010", "A001", "Keep健身", 2900, 28, "ACTIVE"),
             ("SUB011", "A001", "微信读书", 1900, 30, "CANCELLED"),
-            ("SUB012", "A011", "芒果TV", 2200, 35, "CANCELLED"),
+            ("SUB012", "A001", "芒果TV", 2200, 35, "CANCELLED"),
         ]
         seeded_at = datetime.now(timezone.utc)
         charge_anchor = seeded_at.replace(hour=2, minute=0, second=0, microsecond=0)
@@ -212,19 +287,7 @@ async def seed_bank_data() -> None:
              1_000_000, 5_000_000, 5_000_000, 10_000_000, "2029-08"),
             ("CARD002", "U001", "A002", "CREDIT", "6225****3301", "LOCKED", "连续输错密码已被风控锁定",
              2_000_000, 5_000_000, 320_000, 500_000, 2_000_000, 2_000_000, 5_000_000, "2028-12"),
-            ("CARD003", "U001", "A011", "DEBIT", "6222****8843", "ACTIVE", None, None, None, 0,
-             1_000_000, 5_000_000, 5_000_000, 10_000_000, "2030-03"),
         ]
-        if history_mode == "true":
-            from .bill_demo import import_history
-            result = await import_history(session)
-            logger.info("虚构账单历史：imported=%s transactions=%s", result["imported"], result["transactions"])
-        # 账单演示历史会为本人建一个储蓄账户；每个本人账户都要有对应的卡，概览与卡片页才能一致。
-        from .bill_demo_data import RESERVE
-        reserve = await session.get(AccountORM, RESERVE)
-        if reserve is not None:
-            card_specs.append(("CARD004", reserve.user_id, RESERVE, "DEBIT", reserve.card_number, "ACTIVE",
-                               None, None, None, 0, 1_000_000, 5_000_000, 5_000_000, 10_000_000, "2030-03"))
         for (card_id, user_id, account_id, card_type, card_number, card_status, lock_reason,
              credit_limit_fen, credit_cap_fen, used_credit_fen, single_fen, daily_fen, single_cap_fen,
              daily_cap_fen, valid_thru) in card_specs:
@@ -238,6 +301,10 @@ async def seed_bank_data() -> None:
                     daily_txn_cap_fen=daily_cap_fen, used_credit_fen=used_credit_fen,
                     valid_thru=valid_thru, state_version=1,
                 ))
+        if history_mode == "true":
+            from .bill_demo import import_history
+            result = await import_history(session)
+            logger.info("虚构账单历史：imported=%s transactions=%s", result["imported"], result["transactions"])
         await session.commit()
         logger.info("模拟银行种子数据同步完成")
 

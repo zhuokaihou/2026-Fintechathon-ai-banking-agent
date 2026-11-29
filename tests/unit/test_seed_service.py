@@ -53,7 +53,7 @@ async def test_seed_has_contacts_and_shop_merchants(monkeypatch) -> None:
         "13800000008",
     ]
     assert contacts == []
-    assert account_count == 11
+    assert account_count == 10
     assert transaction_count == 0
     assert all(subscription.source_transaction_id is None for subscription in subscriptions)
     assert users[-1].name == "甜时光蛋糕店"
@@ -66,7 +66,7 @@ async def test_seed_has_contacts_and_shop_merchants(monkeypatch) -> None:
     assert len({item.merchant_name for item in added}) == 10
     assert sum(item.status == "ACTIVE" for item in added) == 8
     assert sum(item.status == "CANCELLED" for item in added) == 2
-    assert {item.debit_account_id for item in added} == {"A001", "A011"}
+    assert {item.debit_account_id for item in added} == {"A001"}
     assert all(item.user_id == "U001" and item.billing_cycle == "MONTHLY"
                and item.currency == "CNY" and item.amount_fen > 0 for item in added)
     assert len({item.next_charge_at for item in added}) == 10
@@ -117,8 +117,8 @@ async def test_subscription_seed_preserves_existing_state_and_dates(monkeypatch)
     assert await snapshot() == before
     async with sessions() as session:
         assert await session.scalar(select(func.count()).select_from(TransactionORM)) == 0
-        assert (await session.get(AccountORM, "A001")).balance_fen == 5_000_000
-        assert (await session.get(AccountORM, "A011")).balance_fen == 1_000_000
+        assert (await session.get(AccountORM, "A001")).balance_fen == 6_000_000
+        assert await session.get(AccountORM, "A011") is None
     await engine.dispose()
 
 

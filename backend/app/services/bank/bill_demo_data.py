@@ -7,7 +7,7 @@ TZ = ZoneInfo("Asia/Shanghai")
 AS_OF = datetime(2026, 11, 24, tzinfo=TZ)
 PREFIX = "BD1-"
 USER_ID, PRIMARY = "U001", "A001"
-RESERVE, SHOP_USER, SHOP_ACCOUNT = "BD1-SAVINGS", "BD1-SHOP", "BD1-SHOP-ACCOUNT"
+SHOP_USER, SHOP_ACCOUNT = "BD1-SHOP", "BD1-SHOP-ACCOUNT"
 SHOP_NAME, MARKER = "演示生活百货", "虚构账单演示 v1"
 
 
@@ -97,8 +97,6 @@ def demo_transactions():
     add("11-refund-part", 11, 21, 20100, "shopping", SHOP_NAME, kind="refund", note="10月运动鞋部分退款")
     add("11-friend", 11, 9, 80000, "transfer", "演示朋友（他行）", kind="transfer_in", note="朋友归还借款")
     add("11-family", 11, 13, 150000, "transfer", "演示家人（他行）", kind="transfer_out", note="家庭转账")
-    add("11-internal-out", 11, 18, 200000, "transfer", RESERVE, kind="transfer_out", note="本人储蓄账户互转")
-    add("11-internal-in", 11, 18, 200000, "transfer", PRIMARY, kind="transfer_in", account=RESERVE, note="本人储蓄账户互转")
     add("11-failed", 11, 14, 88800, "shopping", "演示数码店", status="failed", note="失败交易不计入统计")
     add("11-cancelled", 11, 15, 58800, "shopping", "演示日用商城", status="cancelled", note="取消交易不计入统计")
     for original in ("10-shoes", "11-clothes", "11-refund-full", "11-refund-part"):

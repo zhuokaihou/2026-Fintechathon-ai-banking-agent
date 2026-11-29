@@ -22,7 +22,7 @@ from ...schemas.bill_features import BudgetUpdate
 from ...schemas.bill_foundation import AnnotationUpdate
 from ...security.passwords import hash_password
 from . import bill_budgets
-from .bill_demo_data import AS_OF, PREFIX, PRIMARY, RESERVE, SHOP_ACCOUNT, SHOP_NAME, SHOP_USER, USER_ID, demo_transactions
+from .bill_demo_data import AS_OF, PREFIX, PRIMARY, SHOP_ACCOUNT, SHOP_NAME, SHOP_USER, USER_ID, demo_transactions
 from .bill_foundation import annotate, key, lock_users, sync_users, utc
 from .phone import normalize_phone
 from .transfer_service import BankError
@@ -85,9 +85,6 @@ async def payment_evidence(db, by_id):
             merchant_account_id=SHOP_ACCOUNT, customer_account_id=PRIMARY, amount_fen=refund.amount_fen,
             merchant_tx_id=refund.tx_id+"-m", customer_tx_id=refund.tx_id, status="SUCCEEDED",
             created_at=refund.timestamp, updated_at=refund.timestamp))
-    tx = by_id[PREFIX+"11-internal-out"]
-    tx.operation_id = PREFIX+"internal-op"
-    db.add(operation(tx, tx.operation_id, RESERVE))
     await db.flush()
 
 
@@ -138,9 +135,8 @@ async def import_history(db, *, now=None):
         password_hash=hash_password(secrets.token_urlsafe(32)), risk_level="stable", status="active"))
     await db.flush()
     db.add(UserPhoneRegistryORM(canonical_phone=phone, user_id=SHOP_USER))
-    for account_id, owner, card in [(RESERVE, USER_ID, "6222****9901"), (SHOP_ACCOUNT, SHOP_USER, "6222****9902")]:
-        db.add(AccountORM(account_id=account_id, user_id=owner, account_type="savings", card_number=card,
-            balance_fen=net[account_id], daily_transfer_used_fen=0, daily_transfer_limit_fen=5000000, status="active"))
+    db.add(AccountORM(account_id=SHOP_ACCOUNT, user_id=SHOP_USER, account_type="savings", card_number="6222****9902",
+        balance_fen=net[SHOP_ACCOUNT], daily_transfer_used_fen=0, daily_transfer_limit_fen=5000000, status="active"))
     await db.flush()
     by_id = {}
     for row in rows:

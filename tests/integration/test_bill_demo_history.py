@@ -20,7 +20,7 @@ from backend.app.schemas.bills import BillQuery
 from backend.app.services.bank import bill_budgets, bill_classification, seed_service
 from backend.app.services.bank.bill_cashflow import project_cashflow
 from backend.app.services.bank.bill_demo import MANIFEST_ID, import_history, preview_history
-from backend.app.services.bank.bill_demo_data import AS_OF, PREFIX, PRIMARY, RESERVE, SHOP_ACCOUNT, USER_ID, demo_transactions
+from backend.app.services.bank.bill_demo_data import AS_OF, PREFIX, PRIMARY, SHOP_ACCOUNT, USER_ID, demo_transactions
 from backend.app.services.bank.bill_foundation import annotate, list_tags, metadata_views, sync_users
 from backend.app.services.bank.bill_recurring import list_recurring
 from backend.app.services.bank.bill_service import analyze
@@ -55,8 +55,8 @@ async def imported(store):
 def test_frozen_dataset():
     result = preview_history()
     assert result == preview_history()
-    assert result["transactions"] == 353
-    assert result["customer_transactions"] == 349
+    assert result["transactions"] == 351
+    assert result["customer_transactions"] == 347
     assert result["november_consumption_count"] == 100
     assert result["november_consumption_fen"] == 1000000
     rows = demo_transactions()
@@ -77,16 +77,14 @@ async def test_reports_refunds_transfers_and_ownership(store):
         assert report["previous_totals"]["consumption_fen"] == 652500
         assert {c["category"]: c["amount_fen"] for c in report["categories"]} == result["november_categories_fen"]
         assert sum(p["consumption_fen"] for p in report["trend"]) == 1000000
-        meta = await metadata_views(db, USER_ID, ["BD1-11-refund-full", "BD1-11-refund-part", "BD1-11-internal-out"])
+        meta = await metadata_views(db, USER_ID, ["BD1-11-refund-full", "BD1-11-refund-part"])
         assert meta["BD1-11-refund-full"]["original_tx_id"] == "BD1-11-clothes"
         assert meta["BD1-11-refund-part"]["original_tx_id"] == "BD1-10-shoes"
-        assert meta["BD1-11-internal-out"]["paired_tx_id"] == "BD1-11-internal-in"
         single = await analyze(db, USER_ID, QUERY.model_copy(update={"account_id": PRIMARY}), now=AS_OF)
-        assert single["totals"]["transfer_out_fen"] == 350000
+        assert single["totals"]["transfer_out_fen"] == 150000
         assert totals["transfer_out_fen"] == 150000
         assert (await analyze(db, "U002", QUERY, now=AS_OF))["totals"]["count"] == 0
-        assert (await db.get(AccountORM, PRIMARY)).balance_fen == 5000000
-        assert (await db.get(AccountORM, RESERVE)).balance_fen == 200000
+        assert (await db.get(AccountORM, PRIMARY)).balance_fen == 6000000
         assert (await db.get(AccountORM, SHOP_ACCOUNT)).balance_fen == 49800
         assert result["opening_balance_fen"]+result["demo_net_change_fen"] == result["closing_balance_fen"]
         first = report["anomalies"][0]
@@ -129,7 +127,7 @@ async def test_budgets_tags_subscriptions_and_forecast(store):
             reductions=[{"category": "dining", "percent": 20}]), now=AS_OF)
         assert any(e["source"] == "salary_estimate" for e in baseline["events"])
         assert scenario["scenario_end_fen"] > baseline["baseline_end_fen"]
-        assert (await db.get(AccountORM, PRIMARY)).balance_fen == 5000000
+        assert (await db.get(AccountORM, PRIMARY)).balance_fen == 6000000
 
 
 @pytest.mark.asyncio
@@ -178,7 +176,7 @@ async def test_conflicts_roll_back(store, conflict):
                 await import_history(db, now=AS_OF-timedelta(days=1) if conflict == "future" else AS_OF)
     async with store() as db:
         assert await db.get(BillMetadataEventORM, MANIFEST_ID) is None
-        assert await db.get(AccountORM, RESERVE) is None
+        assert await db.get(AccountORM, SHOP_ACCOUNT) is None
         assert await db.get(TransactionORM, "BD1-11-headphones") is None
 
 
@@ -188,12 +186,12 @@ async def test_seed_opt_in_and_restarts(store, monkeypatch):
     await seed_service.seed_bank_data()
     await seed_service.seed_bank_data()
     async with store() as db:
-        assert await db.scalar(select(func.count()).select_from(TransactionORM)) == 353
+        assert await db.scalar(select(func.count()).select_from(TransactionORM)) == 351
 
 
 @pytest.mark.asyncio
-async def test_every_demo_user_account_has_a_matching_card(store, monkeypatch):
-    """概览按账户列出卡片，卡片页按卡片列出；本人每个账户都要有一张卡号一致的卡，两处才能对上。"""
+async def test_demo_user_has_exactly_one_debit_and_one_credit_card(store, monkeypatch):
+    """概览按账户列出卡片，卡片页按卡片列出；张三只有一个借记账户和一个信用账户，各一张卡，两处才能对上。"""
     monkeypatch.setenv("BANK_SEED_BILL_HISTORY", "true")
     await seed_service.seed_bank_data()
     await seed_service.seed_bank_data()
@@ -201,8 +199,8 @@ async def test_every_demo_user_account_has_a_matching_card(store, monkeypatch):
         accounts = {a.account_id: a.card_number for a in
                     await db.scalars(select(AccountORM).where(AccountORM.user_id == USER_ID))}
         cards = list(await db.scalars(select(CardORM).where(CardORM.user_id == USER_ID)))
-    assert RESERVE in accounts
-    assert sorted(c.account_id for c in cards) == sorted(accounts)
+    assert sorted(accounts) == ["A001", "A002"]
+    assert sorted((c.account_id, c.card_type) for c in cards) == [("A001", "DEBIT"), ("A002", "CREDIT")]
     assert all(c.card_number == accounts[c.account_id] for c in cards)
 
 
@@ -221,7 +219,7 @@ async def test_late_failure_rolls_back_everything(store, monkeypatch):
     async with store() as db:
         for model, count in before.items():
             assert await db.scalar(select(func.count()).select_from(model)) == count
-        assert (await db.get(AccountORM, PRIMARY)).balance_fen == 5000000
+        assert (await db.get(AccountORM, PRIMARY)).balance_fen == 6000000
 
 
 def test_cli_requires_explicit_database():
@@ -229,3 +227,53 @@ def test_cli_requires_explicit_database():
     result = subprocess.run([sys.executable, "-m", "scripts.import_bill_demo", "--apply"], env=env,
                             capture_output=True, text=True, timeout=15)
     assert result.returncode != 0 and "DATABASE_URL" in result.stderr
+
+
+@pytest.mark.asyncio
+async def test_seed_merges_legacy_savings_accounts_into_primary(store, monkeypatch):
+    """旧库里张三的 A011 与账单演示储蓄账户 BD1-SAVINGS 在启动时并入 A001，资金总额不变。"""
+    from backend.app.models.subscription import SubscriptionORM
+    monkeypatch.setenv("BANK_SEED_BILL_HISTORY", "true")
+    await seed_service.seed_bank_data()
+    async with store() as db:
+        primary = await db.get(AccountORM, PRIMARY)
+        manifest = await db.get(BillMetadataEventORM, MANIFEST_ID)
+        old_after = dict(manifest.after)
+        manifest.after = {**old_after, "dataset_sha256": "legacy", "demo_net_change_fen": old_after["demo_net_change_fen"] - 200000}
+        primary.balance_fen -= 200000
+        for account_id, card, balance in (("A011", "6222****8843", 800000), ("BD1-SAVINGS", "6222****9901", 200000)):
+            db.add(AccountORM(account_id=account_id, user_id=USER_ID, account_type="savings", card_number=card,
+                              balance_fen=balance, daily_transfer_used_fen=0, daily_transfer_limit_fen=5000000,
+                              status="active"))
+        await db.flush()
+        db.add(CardORM(card_id="CARD003", user_id=USER_ID, account_id="A011", card_type="DEBIT", is_virtual=False,
+                       card_number="6222****8843", status="ACTIVE", single_txn_limit_fen=1, daily_txn_limit_fen=1,
+                       single_txn_cap_fen=1, daily_txn_cap_fen=1, used_credit_fen=0, state_version=1))
+        (await db.get(SubscriptionORM, "SUB004")).debit_account_id = "A011"
+        at = AS_OF - timedelta(days=6)
+        db.add_all([
+            TransactionORM(tx_id="BD1-11-internal-out", account_id=PRIMARY, type="transfer_out", amount_fen=200000,
+                           counterparty="BD1-SAVINGS", category="transfer", timestamp=at, status="completed", channel="app"),
+            TransactionORM(tx_id="BD1-11-internal-in", account_id="BD1-SAVINGS", type="transfer_in", amount_fen=200000,
+                           counterparty=PRIMARY, category="transfer", timestamp=at, status="completed", channel="app"),
+            TransactionORM(tx_id="LEGACY-A011-TX", account_id="A011", type="transfer_out", amount_fen=200000,
+                           counterparty="A003", category="transfer", timestamp=at, status="completed", channel="app"),
+        ])
+        await db.commit()
+        before_total = await db.scalar(select(func.sum(AccountORM.balance_fen)).where(AccountORM.user_id == USER_ID))
+
+    await seed_service.seed_bank_data()
+    await seed_service.seed_bank_data()
+    async with store() as db:
+        accounts = list(await db.scalars(select(AccountORM).where(AccountORM.user_id == USER_ID)))
+        assert sorted(a.account_id for a in accounts) == ["A001", "A002"]
+        assert sum(a.balance_fen for a in accounts) == before_total
+        assert (await db.get(AccountORM, PRIMARY)).balance_fen == 6000000 + 800000
+        assert (await db.get(SubscriptionORM, "SUB004")).debit_account_id == PRIMARY
+        assert (await db.get(TransactionORM, "LEGACY-A011-TX")).account_id == PRIMARY
+        assert await db.get(TransactionORM, "BD1-11-internal-out") is None
+        assert await db.get(CardORM, "CARD003") is None
+        assert (await db.get(BillMetadataEventORM, MANIFEST_ID)).after == old_after
+    async with store() as db:
+        async with db.begin():
+            assert (await import_history(db, now=AS_OF))["imported"] is False
